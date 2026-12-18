@@ -202,14 +202,19 @@ function buildDesaAwal(): RegionState {
       dialogue: ['Welcome to the Warm Dawn Inn! A good night’s rest will fully restore your HP, MP, Stamina, Hunger, and Thirst.'],
     },
     {
+      id: 'npc_quest_board', name: 'Valdris Quest Board', title: 'Quest Board', role: 'quest_board',
+      spriteKey: 'prop_quest_board', x: 18, y: 12, level: 1, hp: 999, maxHp: 999, atk: 0, def: 99, range: 1,
+      dialogue: ['Official Valdris Bounty & Contract Board. Contracts automatically scale with your Level and current journey — finish a quest to generate a fresh tailored order!'],
+    },
+    {
       id: 'npc_guild', name: 'Commander Eldrin', title: 'Adventurers Guild Master', role: 'guild_master',
       spriteKey: 'npc_guild', x: 30, y: 5, level: 20, hp: 300, maxHp: 300, atk: 30, def: 20, range: 1,
-      dialogue: ['The Valdris Guild always welcomes brave souls. Check the Quest Board or train a new Job here!'],
+      dialogue: ['Welcome to the Valdris Guild! Train new Jobs and Passive Skills with me — and check the Quest Board in the central plaza for level-scaled bounties!'],
     },
     {
       id: 'npc_smith', name: 'Master Torin', title: 'Valdris Blacksmith', role: 'blacksmith',
       spriteKey: 'npc_blacksmith', x: 9, y: 24, level: 15, hp: 200, maxHp: 200, atk: 24, def: 18, range: 1,
-      dialogue: ['Good steel keeps you alive inside the Ancient Ruins and Sunken Citadel. Need weapons or repairs?'],
+      dialogue: ['Good steel keeps you alive inside deep dungeons. Bring me Runestone Shards, Aether Crystals, or Celestial Soulstones to Enchant your weapons and armor up to +10!'],
     },
     {
       id: 'npc_merch', name: 'Lady Lyra', title: 'Apothecary & Provisions', role: 'merchant',

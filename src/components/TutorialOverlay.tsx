@@ -13,6 +13,10 @@ import {
   ChevronLeft,
   Check,
   X,
+  AlertTriangle,
+  Flame,
+  Skull,
+  Zap,
 } from 'lucide-react';
 import { KeybindConfig, formatKeyCode } from '../engine/keybinds';
 
@@ -39,7 +43,7 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
   const ow = keybinds.overworld;
   const bt = keybinds.battle;
 
-  const totalSteps = mode === 'overworld' ? 3 : 2;
+  const totalSteps = 3;
 
   return (
     <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
@@ -78,7 +82,7 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
           {mode === 'overworld' && step === 0 && (
             <>
               <div className="text-xs text-stone-300 leading-relaxed">
-                Welcome to <span className="text-amber-300 font-semibold">Chronicles of Valdris</span>! Explore towns, wildlands, and multi-floor dungeons while growing stronger across 12 playable jobs.
+                Welcome to <span className="text-amber-300 font-semibold">Arthelgard of Valdris</span>! Explore towns, wildlands, and multi-floor dungeons while growing stronger across 10 playable jobs.
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="p-3 rounded-xl bg-stone-900/80 border border-stone-700/70 space-y-1.5">
@@ -102,7 +106,7 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
                     <KeyBadge code={ow.interact} />
                   </div>
                   <p className="text-[11px] text-stone-400 leading-relaxed">
-                    Talk to villagers, shops, Guild Masters, open chests, enter portals, or harvest glowing resource nodes marked with ground rings.
+                    Press within 1 tile around you to talk to villagers, shops, Guild Masters, open chests, or gather glowing resource nodes (otherwise passes 1 turn).
                   </p>
                 </div>
 
@@ -320,6 +324,58 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
 
           {mode === 'battle' && step === 1 && (
             <>
+              <div className="text-xs text-stone-300 leading-relaxed flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>
+                  Beware of <span className="text-rose-300 font-semibold">dangerous enemy attacks</span>! Reading enemy threats lets you Guard, heal, or break targets before lethal hits land.
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-xl bg-rose-950/35 border border-rose-600/50 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 flex-1">
+                    <span className="text-xs font-bold text-rose-200">Piercing Strikes (PIERCE)</span>
+                    <p className="text-[11px] text-stone-300 leading-relaxed">
+                      Ignores <span className="text-amber-300 font-semibold">25%–45% + flat DEF</span> (stronger on Elites &amp; Bosses). Against a Player Shield, only <span className="text-cyan-300 font-semibold">50%</span> is absorbed by Shield — the remaining <span className="text-rose-300 font-semibold">50% pierces directly to HP</span>! Guard (-35% DMG) still reduces total damage.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-600/50 flex items-start gap-2.5">
+                  <Skull className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 flex-1">
+                    <span className="text-xs font-bold text-amber-200">Boss Arts &amp; Elite Arts</span>
+                    <p className="text-[11px] text-stone-300 leading-relaxed">
+                      Bosses unleash signature <span className="text-rose-300 font-semibold">BOSS ARTS</span> every 2nd round and Elites strike with <span className="text-amber-300 font-semibold">ELITE ARTS</span> every 3rd round. These heavy/AoE strikes <span className="text-rose-200 font-semibold">cannot be dodged</span> — Guard or heal before those rounds!
+                    </p>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-sky-950/30 border border-sky-600/45 flex items-start gap-2.5">
+                  <Flame className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 flex-1">
+                    <span className="text-xs font-bold text-sky-200">Stun, Freeze &amp; Debuffs</span>
+                    <p className="text-[11px] text-stone-300 leading-relaxed">
+                      <span className="text-sky-300 font-semibold">Stun/Freeze</span> skip your turn — press <span className="text-sky-200 font-semibold">Guard</span> to block &amp; clear them. Watch out for <span className="text-amber-300 font-semibold">Armor Break</span> (-DEF), <span className="text-purple-300 font-semibold">Curse</span> (-ATK/MAG), and <span className="text-orange-300 font-semibold">Bleed / Poison / Burn</span> damage over time.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-purple-950/30 border border-purple-600/45 flex items-start gap-2.5">
+                  <Zap className="w-4 h-4 text-purple-300 shrink-0 mt-0.5" />
+                  <div className="space-y-1 flex-1">
+                    <span className="text-xs font-bold text-purple-200">MP Drain, Lifesteal &amp; Buffs</span>
+                    <p className="text-[11px] text-stone-300 leading-relaxed">
+                      Casters, Undead, and high-tier Bosses can <span className="text-purple-300 font-semibold">drain your MP</span>, <span className="text-rose-300 font-semibold">leech HP</span> from hits, or buff their own ATK/DEF. Carry potions and focus dangerous casters down early.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {mode === 'battle' && step === 2 && (
+            <>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="p-3 rounded-xl bg-stone-900/80 border border-stone-700/70 space-y-1.5">
                   <div className="flex items-center justify-between">
@@ -340,7 +396,7 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
                     Boss Base Shield &amp; Player Shield
                   </span>
                   <p className="text-[11px] text-stone-400 leading-relaxed">
-                    Bosses begin combat with a cyan <span className="text-cyan-300 font-semibold">Boss Shield</span> (5%–15% of Max HP). Break their shield to damage their HP! Cast Shield skills to block enemy hits too.
+                    Bosses begin combat with a cyan <span className="text-cyan-300 font-semibold">Boss Shield</span> (5%–15% of Max HP). Break their shield to damage their HP! Cast Shield skills to block non-piercing hits (and 50% of Piercing strikes).
                   </p>
                 </div>
 

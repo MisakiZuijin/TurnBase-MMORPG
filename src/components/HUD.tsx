@@ -100,6 +100,30 @@ export const HUD: React.FC<HUDProps> = ({
     region.isSafeZone ||
     region.torches.some((t) => t.kind === 'campfire' && Math.hypot(t.x - player.x, t.y - player.y) <= 3);
 
+  const isOneTileAway = (x: number, y: number) =>
+    Math.max(Math.abs(x - player.x), Math.abs(y - player.y)) <= 1;
+  const nearbyNpc = region.npcs.find((n) => isOneTileAway(n.x, n.y));
+  const nearbyChest = !nearbyNpc ? region.chests.find((c) => !c.opened && isOneTileAway(c.x, c.y)) : undefined;
+  const nearbyRes =
+    !nearbyNpc && !nearbyChest
+      ? region.resources.find((r) => r.depletedTurns === 0 && isOneTileAway(r.x, r.y))
+      : undefined;
+  const nearbyInteractLabel = nearbyNpc
+    ? 'Talk'
+    : nearbyChest
+      ? 'Open'
+      : nearbyRes
+        ? 'Gather'
+        : 'Wait';
+  const nearbyInteractTitle = nearbyNpc
+    ? `Talk to ${nearbyNpc.name} (${formatKeyCode(ow.interact)})`
+    : nearbyChest
+      ? `Open Chest (${formatKeyCode(ow.interact)})`
+      : nearbyRes
+        ? `Gather ${nearbyRes.name} (${formatKeyCode(ow.interact)})`
+        : `Wait / Interact (${formatKeyCode(ow.interact)})`;
+  const hasNearbyInteract = !!(nearbyNpc || nearbyChest || nearbyRes);
+
   const learnedSkillsCount = job.skills.filter((sk) => getSkillLevel(player, sk.id) > 0).length;
   const equippedSkillsCount = getEquippedBattleSkills(player).length;
   const activeLogList = logTab === 'action' ? world.actionLog : world.worldFeed;
@@ -406,14 +430,18 @@ export const HUD: React.FC<HUDProps> = ({
 
             <div className="w-px h-8 bg-[#3d2f20]" />
 
-            {/* Overworld Actions: Wait & Camp */}
+            {/* Overworld Actions: Interact (1-Tile) / Wait & Camp */}
             <button
               onClick={onWaitTurn}
-              title={`Wait / Interact (${formatKeyCode(ow.interact)})`}
-              className="h-11 px-2.5 rounded border border-[#4b3b29] bg-[#1c1611] hover:bg-[#2a2118] hover:border-[#d4a24c] flex flex-col items-center justify-center text-[#e2d3ba] cursor-pointer"
+              title={nearbyInteractTitle}
+              className={`h-11 px-2.5 rounded border flex flex-col items-center justify-center cursor-pointer transition-colors ${
+                hasNearbyInteract
+                  ? 'border-amber-400 bg-amber-950/60 hover:bg-amber-900/70 text-amber-100 shadow-[0_0_10px_rgba(245,158,11,0.35)]'
+                  : 'border-[#4b3b29] bg-[#1c1611] hover:bg-[#2a2118] hover:border-[#d4a24c] text-[#e2d3ba]'
+              }`}
             >
-              <Hourglass className="w-3.5 h-3.5 text-amber-300" />
-              <span className="text-[9px] mt-0.5 font-medium">Wait</span>
+              <Hourglass className={`w-3.5 h-3.5 ${hasNearbyInteract ? 'text-amber-300' : 'text-amber-300/80'}`} />
+              <span className="text-[9px] mt-0.5 font-medium">{nearbyInteractLabel}</span>
             </button>
             <button
               onClick={onRestCampfire}

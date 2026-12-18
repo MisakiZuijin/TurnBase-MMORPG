@@ -38,6 +38,7 @@ import {
   RARITY_CONFIG,
 } from '../data/items';
 import {
+  acceptBoardQuest,
   addItemToInventory,
   allocatePlayerStat,
   canUnlockOrSwitchJob,
@@ -45,13 +46,16 @@ import {
   canUpgradeSelectablePassive,
   canUpgradeSkill,
   checkGearRequirements,
+  claimCompletedQuest,
   countItem,
   craftRecipe,
   dismissPartyAlly,
+  enchantEquipmentItem,
   equipItem,
   formatStatusValue,
   getDerivedStats,
   getEffectiveSkill,
+  getEnchantPreview,
   getEquippedBattleSkills,
   getEquippedPassiveBonuses,
   getKeyForTier,
@@ -60,8 +64,8 @@ import {
   getPassiveSummaryChips,
   getScaledPassiveEffects,
   getSkillLevel,
-  grantExperience,
   hasPassive,
+  MAX_ENCHANT_LEVEL,
   MAX_EQUIPPED_PASSIVES,
   MAX_EQUIPPED_SKILLS,
   MAX_PLAYER_LEVEL,
@@ -70,6 +74,7 @@ import {
   recruitNpcToParty,
   restAtCampfireOrInn,
   setAllyTactic,
+  syncQuestBoardForPlayer,
   toggleEquipSelectablePassive,
   toggleEquipSkill,
   unlockOrSwitchJob,
@@ -136,7 +141,7 @@ const STAT_META: Record<StatKey, { label: string; title: string; desc: string }>
   dex: { label: 'DEX', title: 'Dexterity', desc: 'Increases Critical Rate, Critical DMG (base 125%), bow/dagger damage, and lockpicking.' },
   int: { label: 'INT', title: 'Intelligence', desc: 'Increases Magic MAG, spell power, and Max MP.' },
   vit: { label: 'VIT', title: 'Vitality', desc: 'Increases Max HP, Armor DEF (+1 DEF per 5 VIT), and physical resilience.' },
-  agi: { label: 'AGI', title: 'Agility', desc: 'Increases Dodge chance, speed, and Max Stamina.' },
+  agi: { label: 'AGI', title: 'Agility', desc: 'Increases Dodge chance, Speed (base 10, +1 SPD per 10 AGI for Swift Turn Gauge), Flee rate, and Max Stamina.' },
   wis: { label: 'WIS', title: 'Wisdom', desc: 'Increases MP recovery, healing power, and buff potency.' },
   luk: { label: 'LUK', title: 'Luck', desc: 'Increases Critical Rate, Critical DMG, loot drops, and crafted gear rarity.' },
 };
@@ -244,6 +249,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const [partyNotice, setPartyNotice] = useState<string | null>(null);
   const [confirmDismissId, setConfirmDismissId] = useState<string | null>(null);
   const [npcNotice, setNpcNotice] = useState<string | null>(null);
+  const [blacksmithTab, setBlacksmithTab] = useState<'trade' | 'enchant'>('trade');
+  const [selectedEnchantUid, setSelectedEnchantUid] = useState<string | null>(null);
   const [chestResult, setChestResult] = useState<string | null>(null);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const [confirmExit, setConfirmExit] = useState(false);
@@ -253,6 +260,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
     setInvCategory('all');
     setShopBuyCategory('all');
     setShopSellCategory('all');
+    setBlacksmithTab('trade');
+    setSelectedEnchantUid(null);
     setOpenStatInfo(null);
     setCraftNotice(null);
     setLastCraftedItem(null);
@@ -352,31 +361,18 @@ export const GameModals: React.FC<GameModalsProps> = ({
   };
 
   const acceptQuest = (q: Quest) => {
-    if (player.quests.some((pq) => pq.id === q.id)) return;
-    player.quests.push({ ...q });
-    world.guildBoardQuests = world.guildBoardQuests.filter((gq) => gq.id !== q.id);
-    audio.uiClick();
-    pushLog(world, `Accepted Guild quest: "${q.title}".`, 'quest');
-    onMutate();
+    if (acceptBoardQuest(player, world, q.id)) {
+      setNpcNotice(`Accepted contract: "${q.title}".`);
+      onMutate();
+    }
   };
 
   const claimQuest = (q: Quest) => {
-    if (!q.completed || q.claimed) return;
-    q.claimed = true;
-    player.gold += q.rewardGold;
-    grantExperience(player, world, q.rewardExp, q.rewardJobExp);
-    if (q.rewardItemId) {
-      addItemToInventory(player, createItemInstance(q.rewardItemId, 1));
+    const claimed = claimCompletedQuest(player, world, q.id);
+    if (claimed) {
+      setNpcNotice(`Claimed "${claimed.title}"! A new Lv.${player.baseLevel} contract has been posted on the Quest Board.`);
+      onMutate();
     }
-    audio.levelUp();
-    pushLog(
-      world,
-      `Claimed reward for "${q.title}": +${q.rewardGold} Gold, +${q.rewardExp} EXP${
-        q.rewardItemId ? `, +${ITEM_TEMPLATES[q.rewardItemId]?.name}` : ''
-      }!`,
-      'quest'
-    );
-    onMutate();
   };
 
   const buyItem = (templateId: string) => {
@@ -420,22 +416,6 @@ export const GameModals: React.FC<GameModalsProps> = ({
     if (inst.quantity <= 0) player.inventory.splice(idx, 1);
     audio.coin();
     setNpcNotice(`Sold ${inst.name} (+${sellPrice} Gold).`);
-    onMutate();
-  };
-
-  const repairAllGear = () => {
-    const cost = Math.round(25 * discountMult);
-    if (player.gold < cost) {
-      audio.error();
-      setNpcNotice(`Not enough Gold to repair gear (${cost} Gold).`);
-      return;
-    }
-    player.gold -= cost;
-    Object.values(player.equipment).forEach((eq) => {
-      if (eq && eq.maxDurability) eq.durability = eq.maxDurability;
-    });
-    audio.chestOpen();
-    setNpcNotice(`All weapons and armor repaired to 100% durability (-${cost} Gold).`);
     onMutate();
   };
 
@@ -641,7 +621,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 </div>
 
                 {/* Core Combat Stats Strip */}
-                <div className="grid grid-cols-3 sm:grid-cols-9 gap-1.5 text-center">
+                <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5 text-center">
                   <StatBox label="HP" value={`${player.hp}/${player.maxHp}`} />
                   <StatBox label="MP" value={`${player.mp}/${player.maxMp}`} />
                   <StatBox label="ATK" value={derived.atk} />
@@ -650,6 +630,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   <StatBox label="CRIT" value={`${derived.critChance}%`} />
                   <StatBox label="CDMG" value={`${derived.critDamagePct}%`} />
                   <StatBox label="DODGE" value={`${derived.dodgeChance}%`} />
+                  <StatBox label="SPD" value={derived.speed} />
                   <StatBox label="RANGE" value={`${derived.attackRange}T`} />
                 </div>
 
@@ -883,8 +864,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
                           </div>
                           {eq && tpl && rar ? (
                             <>
-                              <div className="text-xs font-bold truncate" style={{ color: rar.color }}>
-                                {eq.name}
+                              <div className="text-xs font-bold truncate flex items-center gap-1" style={{ color: rar.color }}>
+                                <span className="truncate">{eq.name}</span>
+                                {(eq.enchantLevel || 0) > 0 && (
+                                  <span className="text-[10px] font-mono-num text-cyan-300 shrink-0">+{eq.enchantLevel}</span>
+                                )}
                               </div>
                               <div className="text-[11px] font-mono-num text-[#bfb097] flex flex-wrap gap-x-2">
                                 {(tpl.atk || eq.bonusAtk) ? <span>ATK+{(tpl.atk || 0) + eq.bonusAtk}</span> : null}
@@ -1013,6 +997,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                 <span className="text-xs font-bold truncate" style={{ color: rar.color }}>
                                   {inst.name}
                                 </span>
+                                {(inst.enchantLevel || 0) > 0 && (
+                                  <span className="text-[10px] font-mono-num font-bold text-cyan-300">
+                                    +{inst.enchantLevel}
+                                  </span>
+                                )}
                                 {inst.quantity > 1 && (
                                   <span className="text-[11px] font-mono-num text-[#f3e6cf]">x{inst.quantity}</span>
                                 )}
@@ -1836,10 +1825,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 <div className="pt-3 border-t border-[#2e241a] space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-[#c8b392]">
-                      Party &amp; Summons ({player.allies.length})
+                      Party &amp; Summons ({1 + player.allies.length}/3 Total)
                     </span>
                     <span className="text-[10px] text-[#9b886e]">
-                      Dismissable anytime
+                      Max 2 companions + You
                     </span>
                   </div>
                   {partyNotice && (
@@ -1849,19 +1838,23 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   )}
                   {player.allies.length === 0 ? (
                     <div className="text-xs text-[#8a7962]">
-                      Speak with Adventurer NPCs (Alden, Sera, Mira, Doran, Vex) across the world to recruit allies into your party!
+                      Speak with Adventurer NPCs (Alden, Sera, Mira, Corin, Vex) across the world to recruit up to 2 allies who cast their own Job Skills in battle!
                     </div>
                   ) : (
                     player.allies.map((al) => {
                       const tactic = al.tactic || 'aggressive';
                       const isConfirming = confirmDismissId === al.id;
+                      const alJobName = al.jobId ? JOBS[al.jobId]?.name : 'Summon';
                       return (
                         <div key={al.id} className="p-2.5 bg-[#1b1510] border border-[#34291d] rounded space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2.5">
                               <img src={getSpriteDataUrl(al.spriteKey)} alt={al.name} className="w-8 h-9 pixelated" />
                               <div>
-                                <div className="text-xs font-bold text-[#f4e6cc]">{al.name}</div>
+                                <div className="text-xs font-bold text-[#f4e6cc]">
+                                  {al.name}{' '}
+                                  <span className="text-[10px] font-normal text-amber-300">({alJobName})</span>
+                                </div>
                                 <div className="text-[11px] font-mono-num text-sky-300">
                                   HP {al.hp}/{al.maxHp} · ATK {al.atk} · DEF {al.def}
                                 </div>
@@ -1899,7 +1892,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
                           {/* Ally Tactic Selector */}
                           <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#2b2117] text-[10px]">
-                            <span className="text-[#9b886e]">Combat Tactic:</span>
+                            <span className="text-[#9b886e]">Combat Tactic &amp; Skill AI:</span>
                             <div className="flex items-center gap-1">
                               {(
                                 [
@@ -1933,21 +1926,36 @@ export const GameModals: React.FC<GameModalsProps> = ({
               </div>
 
               <div className="space-y-2.5">
-                <div className="text-xs font-semibold text-[#c8b392]">Valdris Guild Bounty Board</div>
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-semibold text-[#c8b392]">Valdris Town Quest Board</div>
+                  <span className="text-[10px] font-mono-num text-amber-300">Scaled to Lv.{player.baseLevel}</span>
+                </div>
+                {player.regionId !== 'desa_awal' && (
+                  <div className="p-2.5 rounded bg-amber-950/35 border border-amber-700/50 text-[11px] text-amber-200/90">
+                    Visit the <span className="font-bold text-amber-300">Quest Board</span> in Valdris Village Central Plaza to accept new contracts. Current board preview:
+                  </div>
+                )}
                 {world.guildBoardQuests.map((q) => (
                   <div key={q.id} className="p-3 bg-[#1a140f] border border-[#34291d] rounded space-y-1.5">
-                    <div className="text-xs font-bold text-[#fbbf24]">{q.title}</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#fbbf24]">{q.title}</span>
+                      {q.categoryTag && (
+                        <span className="text-[10px] font-semibold text-sky-300 shrink-0">{q.categoryTag}</span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-[#b8a58a]">{q.description}</p>
                     <div className="text-[11px] text-[#9c8a70]">
-                      Reward: {q.rewardGold}G · {q.rewardExp} EXP
+                      Location: {q.regionHint} · Reward: {q.rewardGold}G · {q.rewardExp} EXP
                       {q.rewardItemId ? ` · ${ITEM_TEMPLATES[q.rewardItemId]?.name}` : ''}
                     </div>
-                    <button
-                      onClick={() => acceptQuest(q)}
-                      className="px-3 py-1 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] text-xs font-bold rounded cursor-pointer"
-                    >
-                      Accept Quest
-                    </button>
+                    {player.regionId === 'desa_awal' && (
+                      <button
+                        onClick={() => acceptQuest(q)}
+                        className="px-3 py-1 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] text-xs font-bold rounded cursor-pointer"
+                      >
+                        Accept Contract
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -2270,22 +2278,112 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 </div>
               )}
 
+              {/* Valdris Town Quest Board */}
+              {activeNpc.role === 'quest_board' && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded bg-[#1d1610] border border-[#5a4326] text-[11px]">
+                    <span className="text-amber-200">
+                      Tailored for <span className="font-bold text-amber-300">Lv.{player.baseLevel} {activeJob.name}</span> · Auto-updates on Level Up &amp; Quest Completion
+                    </span>
+                    <button
+                      onClick={() => {
+                        syncQuestBoardForPlayer(player, world);
+                        audio.uiClick();
+                        setNpcNotice(`Quest Board synchronized to Lv.${player.baseLevel} contracts.`);
+                        onMutate();
+                      }}
+                      className="px-2.5 py-1 rounded bg-[#2a2016] hover:bg-[#3a2b1c] border border-[#6b5336] text-amber-200 font-semibold cursor-pointer"
+                    >
+                      Refresh Board
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Active Contracts */}
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-[#c8b392]">
+                        Your Active Contracts ({player.quests.length})
+                      </div>
+                      <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                        {player.quests.length === 0 && (
+                          <div className="p-4 rounded bg-[#1a140f] border border-[#2d2319] text-xs text-[#8a7962]">
+                            No active contracts. Pick a quest from the board on the right!
+                          </div>
+                        )}
+                        {player.quests.map((q) => (
+                          <div key={q.id} className="p-3 bg-[#1b1510] border border-[#3a2d1f] rounded space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-[#f4e6cc]">{q.title}</span>
+                              <span className="font-mono-num text-xs text-amber-300 shrink-0">
+                                {q.progress}/{q.required}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#a8957a]">{q.description}</p>
+                            <div className="text-[10px] text-[#8f7d64]">
+                              Location: {q.regionHint} · Reward: {q.rewardGold}G, {q.rewardExp} EXP
+                              {q.rewardItemId ? `, ${ITEM_TEMPLATES[q.rewardItemId]?.name}` : ''}
+                            </div>
+                            {q.completed && !q.claimed && (
+                              <button
+                                onClick={() => claimQuest(q)}
+                                className="mt-1 px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded cursor-pointer"
+                              >
+                                Claim Reward &amp; Post New Contract
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Posted Contracts */}
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-[#c8b392]">
+                        Available Contracts ({world.guildBoardQuests.length})
+                      </div>
+                      <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                        {world.guildBoardQuests.length === 0 && (
+                          <div className="p-4 rounded bg-[#1a140f] border border-[#2d2319] text-xs text-[#8a7962]">
+                            All posted contracts accepted! Complete &amp; claim one to generate fresh contracts.
+                          </div>
+                        )}
+                        {world.guildBoardQuests.map((q) => (
+                          <div key={q.id} className="p-3 bg-[#1a140f] border border-[#34291d] rounded space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-[#fbbf24]">{q.title}</span>
+                              {q.categoryTag && (
+                                <span className="text-[10px] font-semibold text-sky-300 shrink-0">{q.categoryTag}</span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-[#b8a58a]">{q.description}</p>
+                            <div className="text-[10px] text-[#9c8a70]">
+                              Location: {q.regionHint} · Reward: {q.rewardGold}G · {q.rewardExp} EXP
+                              {q.rewardItemId ? ` · ${ITEM_TEMPLATES[q.rewardItemId]?.name}` : ''}
+                            </div>
+                            <button
+                              onClick={() => acceptQuest(q)}
+                              className="px-3 py-1 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] text-xs font-bold rounded cursor-pointer"
+                            >
+                              Accept Contract
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Guild Master */}
               {activeNpc.role === 'guild_master' && (
                 <div className="space-y-3">
                   <div className="text-xs text-[#b8a58a]">
-                    Select a Valdris Adventurer&apos;s Guild service below:
+                    Select a Valdris Adventurer&apos;s Guild training service below (visit the <span className="text-amber-300 font-semibold">Quest Board</span> in the central plaza for dynamic bounties):
                   </div>
                   <div className="flex flex-wrap gap-3">
                     <button
-                      onClick={() => onSwitchModal('quests')}
-                      className="px-4 py-2 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] text-xs font-bold rounded cursor-pointer"
-                    >
-                      Open Quest &amp; Bounty Board
-                    </button>
-                    <button
                       onClick={() => onSwitchModal('jobs')}
-                      className="px-4 py-2 bg-[#251d15] hover:bg-[#34291d] border border-[#6b5336] text-[#f4e6cc] text-xs font-bold rounded cursor-pointer"
+                      className="px-4 py-2 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] text-xs font-bold rounded cursor-pointer"
                     >
                       Skill Tree, Switch Job &amp; Passives
                     </button>
@@ -2298,9 +2396,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 <div className="space-y-3">
                   <div className="text-xs text-[#cbbba0] font-mono-num">
                     HP: {activeNpc.maxHp} · ATK: {activeNpc.atk} · DEF: {activeNpc.def} · Range: {activeNpc.range} Tile{activeNpc.range > 1 ? 's' : ''}
+                    {activeNpc.jobId ? ` · Job: ${JOBS[activeNpc.jobId]?.name}` : ''}
                   </div>
                   <div className="text-[11px] text-[#9c8a70]">
-                    You can adjust tactics or dismiss party members anytime from the Quests &amp; Party menu (Q).
+                    Party limit: max 3 total (You + 2 allies). Companions cast their own Job Skills in battle and can be configured anytime in Quests &amp; Party (Q).
                   </div>
                   <div className="flex flex-wrap gap-2.5">
                     <button
@@ -2324,8 +2423,234 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 </div>
               )}
 
+              {/* Blacksmith Mode Tabs: Trade vs Enchant Gear */}
+              {activeNpc.role === 'blacksmith' && (
+                <div className="flex items-center gap-2 border-b border-[#33271b] pb-2">
+                  <button
+                    onClick={() => {
+                      audio.uiClick();
+                      setBlacksmithTab('trade');
+                    }}
+                    className={`px-3.5 py-1.5 text-xs font-bold rounded cursor-pointer transition ${
+                      blacksmithTab === 'trade'
+                        ? 'bg-[#c88d32] text-[#140f0a]'
+                        : 'bg-[#1c150f] text-[#cbb89b] hover:bg-[#2a2016] border border-[#3a2d1f]'
+                    }`}
+                  >
+                    Forge &amp; Trade
+                  </button>
+                  <button
+                    onClick={() => {
+                      audio.uiClick();
+                      setBlacksmithTab('enchant');
+                    }}
+                    className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded cursor-pointer transition ${
+                      blacksmithTab === 'enchant'
+                        ? 'bg-cyan-500 text-stone-950'
+                        : 'bg-[#1c150f] text-cyan-200 hover:bg-[#261d14] border border-cyan-800/60'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Enchant Gear (+1–+{MAX_ENCHANT_LEVEL})
+                  </button>
+                </div>
+              )}
+
+              {/* Blacksmith Enchanting Forge Panel */}
+              {activeNpc.role === 'blacksmith' && blacksmithTab === 'enchant' && (() => {
+                const equipEntries: { inst: ItemInstance; equipped: boolean; slotLabel?: string }[] = [];
+                (Object.entries(player.equipment) as [EquipSlot, ItemInstance | undefined][]).forEach(
+                  ([slot, eq]) => {
+                    if (eq) equipEntries.push({ inst: eq, equipped: true, slotLabel: SLOT_LABELS[slot] });
+                  }
+                );
+                player.inventory.forEach((inst) => {
+                  const tpl = ITEM_TEMPLATES[inst.templateId];
+                  if (tpl && ['weapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category)) {
+                    equipEntries.push({ inst, equipped: false });
+                  }
+                });
+
+                const selectedEntry =
+                  equipEntries.find((e) => e.inst.uid === selectedEnchantUid) || equipEntries[0] || null;
+                const preview = selectedEntry ? getEnchantPreview(selectedEntry.inst, discountMult) : null;
+                const ownedMatCount = preview ? countItem(player, preview.materialId) : 0;
+
+                const shardCount = countItem(player, 'mat_enchant_shard');
+                const crystalCount = countItem(player, 'mat_enchant_crystal');
+                const soulstoneCount = countItem(player, 'mat_enchant_soulstone');
+
+                return (
+                  <div className="space-y-3">
+                    {/* Owned Enchanting Stones & Drop Rate Guide */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded bg-[#16120e] border border-cyan-900/50 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="flex items-center gap-1 text-sky-300 font-mono-num">
+                          <img src={getSpriteDataUrl('icon_enchant_shard')} alt="Shard" className="w-4 h-4 pixelated" />
+                          Runestone Shard: <b>{shardCount}</b>
+                        </span>
+                        <span className="flex items-center gap-1 text-purple-300 font-mono-num">
+                          <img src={getSpriteDataUrl('icon_enchant_crystal')} alt="Crystal" className="w-4 h-4 pixelated" />
+                          Aether Crystal: <b>{crystalCount}</b>
+                        </span>
+                        <span className="flex items-center gap-1 text-amber-300 font-mono-num">
+                          <img src={getSpriteDataUrl('icon_enchant_soulstone')} alt="Soulstone" className="w-4 h-4 pixelated" />
+                          Celestial Soulstone: <b>{soulstoneCount}</b>
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-[#a7957b]">
+                        Drop Rate: Mob 2–4% · Mini-Boss 10–15% · Boss 20–25%
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {/* Equipment Selector */}
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-semibold text-[#c8b392]">
+                          Select Equipment ({equipEntries.length})
+                        </div>
+                        <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                          {equipEntries.length === 0 && (
+                            <div className="p-4 rounded bg-[#1a140f] border border-[#2d2319] text-xs text-[#8a7962]">
+                              No weapons, armor, or accessories available to enchant.
+                            </div>
+                          )}
+                          {equipEntries.map(({ inst, equipped, slotLabel }) => {
+                            const tpl = ITEM_TEMPLATES[inst.templateId];
+                            if (!tpl) return null;
+                            const isSel = selectedEntry?.inst.uid === inst.uid;
+                            const enchLv = inst.enchantLevel || 0;
+                            return (
+                              <button
+                                key={inst.uid}
+                                onClick={() => {
+                                  audio.uiClick();
+                                  setSelectedEnchantUid(inst.uid);
+                                }}
+                                className={`w-full flex items-center justify-between gap-2 p-2 rounded border text-left cursor-pointer transition ${
+                                  isSel
+                                    ? 'bg-[#251d14] border-cyan-400/80'
+                                    : 'bg-[#18120d] border-[#30251a] hover:bg-[#221a12]'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <img src={getSpriteDataUrl(tpl.spriteKey)} alt={inst.name} className="w-7 h-7 pixelated shrink-0" />
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-xs font-bold truncate" style={{ color: RARITY_CONFIG[inst.rarity].color }}>
+                                        {inst.name}
+                                      </span>
+                                      {enchLv > 0 && (
+                                        <span className="text-[10px] font-mono-num font-bold text-cyan-300">+{enchLv}</span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-[#9b896f]">
+                                      {equipped ? `Equipped (${slotLabel})` : 'In Backpack'}
+                                    </div>
+                                  </div>
+                                </div>
+                                <span className="text-[10px] font-mono-num text-cyan-300 shrink-0">
+                                  +{enchLv}/{MAX_ENCHANT_LEVEL}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Enchanting Anvil Preview */}
+                      <div className="p-3.5 rounded bg-[#18120e] border border-[#3d3022] space-y-3">
+                        {!selectedEntry || !preview ? (
+                          <div className="text-xs text-[#8a7962] py-10 text-center">
+                            Choose a piece of equipment on the left to inspect its enchantment bonuses.
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex items-center justify-between gap-2 border-b border-[#2e2318] pb-2">
+                              <div>
+                                <div className="text-sm font-bold text-[#f7ebd4]">
+                                  {selectedEntry.inst.name}{' '}
+                                  <span className="font-mono-num text-cyan-300">
+                                    +{preview.currentLevel}
+                                    {preview.canEnchant ? ` → +${preview.nextLevel}` : ' (MAX)'}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-[#9b896f]">
+                                  Safe Enchant: failed attempts never break or downgrade your gear.
+                                </div>
+                              </div>
+                              <span className="font-mono-num text-xs text-amber-300 shrink-0">
+                                Gold: {player.gold}G
+                              </span>
+                            </div>
+
+                            {preview.canEnchant ? (
+                              <>
+                                <div className="space-y-1 text-xs">
+                                  <div className="text-[11px] font-semibold text-cyan-300">Next Level Stat Gains:</div>
+                                  <div className="flex flex-wrap gap-2 font-mono-num text-[11px] text-emerald-300">
+                                    {preview.gainAtk > 0 && <span>+{preview.gainAtk} ATK</span>}
+                                    {preview.gainMag > 0 && <span>+{preview.gainMag} MAG</span>}
+                                    {preview.gainDef > 0 && <span>+{preview.gainDef} DEF</span>}
+                                    {preview.gainCrit > 0 && <span>+{preview.gainCrit}% CRIT</span>}
+                                    {preview.gainCritDmg > 0 && <span>+{preview.gainCritDmg}% CDMG</span>}
+                                    {preview.gainMaxHp > 0 && <span>+{preview.gainMaxHp} Max HP</span>}
+                                    {preview.gainMaxMp > 0 && <span>+{preview.gainMaxMp} Max MP</span>}
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1.5 text-xs bg-[#120e0a] p-2.5 rounded border border-[#2a2016]">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[#b8a58a]">Material Required</span>
+                                    <span className={`font-mono-num font-bold ${ownedMatCount >= preview.materialQty ? 'text-cyan-300' : 'text-rose-400'}`}>
+                                      {preview.materialName} ({ownedMatCount}/{preview.materialQty})
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[#b8a58a]">Forge Fee</span>
+                                    <span className={`font-mono-num font-bold ${player.gold >= preview.goldCost ? 'text-amber-300' : 'text-rose-400'}`}>
+                                      {preview.goldCost} Gold
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[#b8a58a]">Success Rate</span>
+                                    <span className="font-mono-num font-bold text-emerald-300">
+                                      {preview.successRate}%
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <button
+                                  onClick={() => {
+                                    const res = enchantEquipmentItem(player, world, selectedEntry.inst.uid, discountMult);
+                                    setNpcNotice(res.msg);
+                                    onMutate();
+                                  }}
+                                  disabled={ownedMatCount < preview.materialQty || player.gold < preview.goldCost}
+                                  className={`w-full py-2 rounded text-xs font-bold transition ${
+                                    ownedMatCount >= preview.materialQty && player.gold >= preview.goldCost
+                                      ? 'bg-cyan-500 hover:bg-cyan-400 text-stone-950 cursor-pointer'
+                                      : 'bg-[#261e16] text-[#7c6d58] border border-[#382b1e] cursor-not-allowed'
+                                  }`}
+                                >
+                                  Enchant to +{preview.nextLevel} ({preview.successRate}%)
+                                </button>
+                              </>
+                            ) : (
+                              <div className="p-3 rounded bg-emerald-950/35 border border-emerald-700/50 text-xs text-emerald-300 font-semibold text-center">
+                                Maximum Enchantment (+{MAX_ENCHANT_LEVEL}) Reached!
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Merchant, Equipment Merchant & Blacksmith Shops with Category Filtering */}
-              {(activeNpc.role === 'merchant' || activeNpc.role === 'blacksmith' || activeNpc.role === 'equip_merchant') && (() => {
+              {(activeNpc.role === 'merchant' || activeNpc.role === 'equip_merchant' || (activeNpc.role === 'blacksmith' && blacksmithTab === 'trade')) && (() => {
                 const rawStock =
                   activeNpc.role === 'merchant'
                     ? MERCHANT_SHOP_STOCK
@@ -2365,15 +2690,6 @@ export const GameModals: React.FC<GameModalsProps> = ({
                         </span>
                         <span className="font-mono-num text-amber-300">Your Gold: {player.gold}G</span>
                       </div>
-
-                      {activeNpc.role === 'blacksmith' && (
-                        <button
-                          onClick={repairAllGear}
-                          className="w-full py-2 bg-[#2b2015] hover:bg-[#3a2b1c] border border-amber-600/60 text-amber-200 text-xs font-bold rounded cursor-pointer"
-                        >
-                          Repair All Equipment ({Math.round(25 * discountMult)} Gold)
-                        </button>
-                      )}
 
                       {/* Buy Category Filter Bar */}
                       <div className="flex flex-wrap gap-1 pb-1 border-b border-[#2e2318]">
@@ -2945,6 +3261,23 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       <p className="text-[11px] text-[#c4b299] leading-relaxed">
                         Each Level Up grants Stat Points &amp; 1 Skill Point (up to Lv. 50). Active &amp; Passive skills scale up to Lv. 10 (unlocking the next tier requires Lv. 5 in the prior node). Craft gear, potions, and hearty meals in Crafting; forged equipment rolls bonus rarity &amp; +1-10% bonus stats.
                       </p>
+                    </div>
+                    <div className="sm:col-span-2 p-3 rounded bg-[#1f1212] border border-rose-900/70 space-y-1.5">
+                      <div className="font-bold text-rose-300">5. Dangerous Enemy Attacks &amp; Counterplay</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-[#d6c2b0] leading-relaxed">
+                        <p>
+                          <span className="text-amber-300 font-semibold">Piercing Strikes:</span> Ignores 25%–45% + flat DEF (higher on Elites &amp; Bosses). Only <span className="text-cyan-300 font-semibold">50%</span> is blocked by Player Shield — the remaining <span className="text-rose-300 font-semibold">50% pierces straight to HP</span>. Guard (-35% DMG) still reduces total damage.
+                        </p>
+                        <p>
+                          <span className="text-rose-300 font-semibold">Boss &amp; Elite Arts:</span> Signature heavy or AoE attacks (Boss every 2nd round, Elite every 3rd) that <span className="text-rose-200 font-semibold">cannot be dodged</span>. Watch the round count and Guard or heal beforehand.
+                        </p>
+                        <p>
+                          <span className="text-sky-300 font-semibold">Stun, Freeze &amp; Debuffs:</span> Stun/Freeze skip your turn — <span className="text-sky-200 font-semibold">Guard</span> blocks incoming Stun/Freeze and clears them. Watch for Armor Break (-DEF), Curse (-ATK/MAG), and Bleed/Poison/Burn damage over time.
+                        </p>
+                        <p>
+                          <span className="text-purple-300 font-semibold">MP Drain, Lifesteal &amp; Buffs:</span> Casters, Undead, and Bosses can drain MP, leech HP from hits, or cast ATK/DEF self-buffs. Carry potions and eliminate casters early.
+                        </p>
+                      </div>
                     </div>
                   </div>
                 </div>

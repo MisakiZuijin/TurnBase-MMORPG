@@ -216,6 +216,7 @@ export interface JobDef {
   compatibleWeapons: WeaponType[];
   preferredArmorClasses: ArmorClass[];
   baseStats: Stats;
+  baseDef: number;
   growth: Partial<Stats>;
   starterWeaponId: string;
   accentColor: string;
@@ -307,6 +308,7 @@ export interface ItemInstance {
   bonusMaxHp?: number;
   bonusMaxMp?: number;
   gachaRollPct?: number; // 0..10% random bonus roll from base stats
+  enchantLevel?: number; // 0..10 Blacksmith enchantment tier
   durability?: number;
   maxDurability?: number;
 }
@@ -427,7 +429,7 @@ export interface MonsterEntity {
   homeY: number;
 }
 
-export type NpcRole = 'innkeeper' | 'guild_master' | 'blacksmith' | 'merchant' | 'equip_merchant' | 'adventurer';
+export type NpcRole = 'innkeeper' | 'guild_master' | 'blacksmith' | 'merchant' | 'equip_merchant' | 'adventurer' | 'quest_board';
 
 export type PartyTactic = 'aggressive' | 'defensive' | 'support';
 
@@ -469,6 +471,7 @@ export interface AllyEntity {
   range: number;
   turnsRemaining?: number; // for summons
   statuses: ActiveStatus[];
+  skillCooldowns?: Record<string, number>;
   hitFlash: number;
 }
 
@@ -532,6 +535,9 @@ export interface BattleEncounter {
   turnSeq?: number;
   phase?: 'player_turn' | 'enemy_pending';
   pendingPlayerWasHardCC?: boolean;
+  pendingEnemyQueue?: string[];
+  pendingAllyDefensiveCover?: boolean;
+  swiftGauge?: number; // 0..100 fills by +SPD per turn for a bonus Swift Turn
   status: 'active' | 'victory' | 'fled' | 'defeat';
   victorySummary?: {
     exp: number;
@@ -605,6 +611,9 @@ export interface Quest {
   rewardExp: number;
   rewardJobExp: number;
   rewardItemId?: string;
+  recommendedLevel?: number;
+  maxLevel?: number;
+  categoryTag?: string;
 }
 
 export interface JobProgress {

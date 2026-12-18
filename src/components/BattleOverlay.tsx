@@ -270,6 +270,12 @@ export const BattleOverlay: React.FC<BattleOverlayProps> = ({
               </span>
             ) : null}
             <span className="font-bold">Round #{battle.round}</span>
+            <span
+              className="text-[11px] text-cyan-300 font-semibold hidden sm:inline"
+              title={`Speed ${derived.speed} (Base 10 + 1 per 10 AGI). Gains +${derived.speed} Swift Gauge per turn — at 100 grants a free bonus Swift Turn!`}
+            >
+              SPD {derived.speed} · Swift {battle.swiftGauge || 0}/100
+            </span>
             {derived.gearPenalties.length > 0 && (
               <span className="text-red-400 font-semibold hidden sm:inline">Gear Penalty</span>
             )}

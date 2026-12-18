@@ -607,16 +607,19 @@ export function renderHD2DWorld(
         const py = npc.y * TILE_H;
         const cx = px + TILE_W / 2;
         const footY = py + TILE_H - 5;
-        const idle = computeIdleTransform('npc', npc.spriteKey, time, npcIdx * 7 + npc.x * 3 + npc.y);
+        const isBoard = npc.role === 'quest_board';
+        const idle = isBoard
+          ? { offsetX: 0, offsetY: 0, tiltRad: 0, scaleX: 1, scaleY: 1, shadowScaleX: 1 }
+          : computeIdleTransform('npc', npc.spriteKey, time, npcIdx * 7 + npc.x * 3 + npc.y);
 
         ctx.fillStyle = 'rgba(0,0,0,0.36)';
         ctx.beginPath();
-        ctx.ellipse(cx, footY, 14 * idle.shadowScaleX, 6, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, footY, (isBoard ? 18 : 14) * idle.shadowScaleX, 6, 0, 0, Math.PI * 2);
         ctx.fill();
 
         const sp = getSpriteCanvas(npc.spriteKey);
-        const w = 40;
-        const h = 44;
+        const w = isBoard ? 44 : 40;
+        const h = isBoard ? 44 : 44;
         ctx.save();
         ctx.translate(cx + idle.offsetX * w, footY + idle.offsetY * h);
         ctx.rotate(idle.tiltRad);
@@ -624,14 +627,27 @@ export function renderHD2DWorld(
         ctx.drawImage(sp, -w / 2, -h, w, h);
         ctx.restore();
 
-        // Clean label above NPC
+        // Clean label above NPC / Quest Board
         ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
-        const tag = npc.role === 'adventurer' ? `${npc.name} [Party]` : npc.title.split(' ')[0];
-        ctx.fillStyle = 'rgba(13, 11, 9, 0.78)';
+        const hasClaimableQuest = isBoard && player.quests.some((q) => q.completed && !q.claimed);
+        const tag = isBoard
+          ? hasClaimableQuest
+            ? 'Quest Board [!]'
+            : 'Quest Board'
+          : npc.role === 'adventurer'
+            ? `${npc.name} [Party]`
+            : npc.title.split(' ')[0];
+        ctx.fillStyle = hasClaimableQuest ? 'rgba(6, 78, 59, 0.92)' : 'rgba(13, 11, 9, 0.78)';
         const tw = ctx.measureText(tag).width + 10;
         ctx.fillRect(cx - tw / 2, py - 24, tw, 15);
-        ctx.fillStyle = npc.role === 'adventurer' ? '#38bdf8' : '#fbbf24';
+        ctx.fillStyle = hasClaimableQuest
+          ? '#4ade80'
+          : isBoard
+            ? '#fde047'
+            : npc.role === 'adventurer'
+              ? '#38bdf8'
+              : '#fbbf24';
         ctx.fillText(tag, cx, py - 13);
       },
     });

@@ -489,15 +489,15 @@ export const ITEM_TEMPLATES: Record<string, ItemTemplate> = {
   // === POTIONS & BUFF ELIXIRS ===
   pot_hp_small: {
     id: 'pot_hp_small', name: 'Minor Healing Potion', category: 'potion', spriteKey: 'icon_potion_red',
-    description: 'Instantly restores 45 HP.', baseValue: 20, stackable: true, rarity: 'common', healHp: 45,
+    description: 'Instantly restores 75 HP.', baseValue: 20, stackable: true, rarity: 'common', healHp: 75,
   },
   pot_hp_med: {
     id: 'pot_hp_med', name: 'Greater Healing Potion', category: 'potion', spriteKey: 'icon_potion_red',
-    description: 'Instantly restores 100 HP.', baseValue: 55, stackable: true, rarity: 'uncommon', healHp: 100,
+    description: 'Instantly restores 160 HP.', baseValue: 55, stackable: true, rarity: 'uncommon', healHp: 160,
   },
   pot_hp_large: {
     id: 'pot_hp_large', name: 'Superior Healing Potion', category: 'potion', spriteKey: 'icon_potion_red',
-    description: 'Instantly restores 210 HP.', baseValue: 110, stackable: true, rarity: 'rare', healHp: 210,
+    description: 'Instantly restores 320 HP.', baseValue: 110, stackable: true, rarity: 'rare', healHp: 320,
   },
   pot_mp_small: {
     id: 'pot_mp_small', name: 'Azure Mana Potion', category: 'potion', spriteKey: 'icon_potion_blue',
@@ -510,17 +510,17 @@ export const ITEM_TEMPLATES: Record<string, ItemTemplate> = {
   pot_full_elixir: {
     id: 'pot_full_elixir', name: 'Sovereign Elixir', category: 'potion', spriteKey: 'icon_potion_gold',
     description: 'Fully restores HP, MP, and Stamina while cleansing major ailments.', baseValue: 240, stackable: true, rarity: 'epic',
-    healHp: 999, healMp: 999, healStamina: 999, cureStatus: ['poison', 'burn', 'bleed', 'curse', 'slow'],
+    healHp: 9999, healMp: 9999, healStamina: 9999, cureStatus: ['poison', 'burn', 'bleed', 'curse', 'slow'],
   },
   pot_antidote: {
     id: 'pot_antidote', name: 'Venom Antidote', category: 'potion', spriteKey: 'icon_potion_green',
-    description: 'Immediately cures Poison & Curse and heals 15 HP.', baseValue: 24, stackable: true, rarity: 'common',
-    cureStatus: ['poison', 'curse'], healHp: 15,
+    description: 'Immediately cures Poison & Curse and heals 30 HP.', baseValue: 24, stackable: true, rarity: 'common',
+    cureStatus: ['poison', 'curse'], healHp: 30,
   },
   pot_bandage: {
     id: 'pot_bandage', name: 'Herbal Bandage', category: 'potion', spriteKey: 'icon_potion_red',
-    description: 'Stops Bleeding & Burn while restoring 25 HP.', baseValue: 22, stackable: true, rarity: 'common',
-    cureStatus: ['bleed', 'burn'], healHp: 25,
+    description: 'Stops Bleeding & Burn while restoring 45 HP.', baseValue: 22, stackable: true, rarity: 'common',
+    cureStatus: ['bleed', 'burn'], healHp: 45,
   },
   pot_buff_str: {
     id: 'pot_buff_str', name: 'Draught of Might', category: 'potion', spriteKey: 'icon_potion_gold',
@@ -783,6 +783,22 @@ export const ITEM_TEMPLATES: Record<string, ItemTemplate> = {
     id: 'mat_spice', name: 'Frontier Aromatic Spice', category: 'material', spriteKey: 'icon_material',
     description: 'Rare fragrant spices that amplify culinary dishes and vintage brews.', baseValue: 26, stackable: true, rarity: 'uncommon',
   },
+  // === ENCHANTING MATERIALS (RARE MONSTER DROPS) ===
+  mat_enchant_shard: {
+    id: 'mat_enchant_shard', name: 'Runestone Shard', category: 'material', spriteKey: 'icon_enchant_shard',
+    description: 'Rare runic catalyst (Mob 2–4%, Mini-Boss 10–15%, Boss 20–25%). Used at the Blacksmith to enchant gear +1 to +3.',
+    baseValue: 48, stackable: true, rarity: 'uncommon',
+  },
+  mat_enchant_crystal: {
+    id: 'mat_enchant_crystal', name: 'Aether Enchant Crystal', category: 'material', spriteKey: 'icon_enchant_crystal',
+    description: 'Concentrated enchanting crystal dropped by mid-to-high tier monsters. Used at the Blacksmith to enchant gear +4 to +6.',
+    baseValue: 135, stackable: true, rarity: 'rare',
+  },
+  mat_enchant_soulstone: {
+    id: 'mat_enchant_soulstone', name: 'Celestial Soulstone', category: 'material', spriteKey: 'icon_enchant_soulstone',
+    description: 'Mythic enchanting core forged from powerful elites and bosses. Used at the Blacksmith to enchant gear +7 to +10.',
+    baseValue: 280, stackable: true, rarity: 'epic',
+  },
 };
 
 export const CRAFTING_RECIPES: CraftingRecipe[] = [
@@ -921,7 +937,7 @@ export const CRAFTING_RECIPES: CraftingRecipe[] = [
     id: 'rec_hp_pot', name: 'Greater Healing Potion', station: 'alchemy', requiredLifeSkill: 'alchemy',
     minSkillLevel: 1, outputItemId: 'pot_hp_med', outputQty: 1,
     ingredients: [{ itemId: 'mat_alch_catalyst', qty: 1 }, { itemId: 'mat_herb', qty: 1 }],
-    description: 'Brew a restorative flask recovering 100 HP.',
+    description: 'Brew a restorative flask recovering 160 HP.',
   },
   {
     id: 'rec_mp_pot', name: 'Azure Mana Potion (x2)', station: 'alchemy', requiredLifeSkill: 'alchemy',
@@ -957,7 +973,7 @@ export const CRAFTING_RECIPES: CraftingRecipe[] = [
     id: 'rec_hp_large', name: 'Superior Healing Potion', station: 'alchemy', requiredLifeSkill: 'alchemy',
     minSkillLevel: 3, outputItemId: 'pot_hp_large', outputQty: 1,
     ingredients: [{ itemId: 'mat_alch_catalyst', qty: 2 }, { itemId: 'mat_arcane_essence', qty: 1 }],
-    description: 'High-grade brew restoring 210 HP.',
+    description: 'High-grade brew restoring 320 HP.',
   },
   {
     id: 'rec_full_elixir', name: 'Sovereign Elixir', station: 'alchemy', requiredLifeSkill: 'alchemy',
@@ -1180,8 +1196,7 @@ export function createItemInstance(
     bonusMaxHp: isEquip ? bonusMaxHp : undefined,
     bonusMaxMp: isEquip ? bonusMaxMp : undefined,
     gachaRollPct,
-    durability: isEquip ? 100 : undefined,
-    maxDurability: isEquip ? 100 : undefined,
+    enchantLevel: isEquip ? 0 : undefined,
   };
 }
 

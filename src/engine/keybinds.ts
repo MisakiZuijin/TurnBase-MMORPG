@@ -77,7 +77,7 @@ export const OVERWORLD_ACTION_META: { action: OverworldAction; label: string; gr
   { action: 'moveDown', label: 'Move Down', group: 'Movement' },
   { action: 'moveLeft', label: 'Move Left', group: 'Movement' },
   { action: 'moveRight', label: 'Move Right', group: 'Movement' },
-  { action: 'interact', label: 'Wait / Pass 1 Turn', group: 'Field Actions' },
+  { action: 'interact', label: 'Interact (1-Tile) / Wait', group: 'Field Actions' },
   { action: 'rest', label: 'Campfire Rest', group: 'Field Actions' },
   { action: 'openCharacter', label: 'Character Stats', group: 'Menus' },
   { action: 'openInventory', label: 'Inventory & Gear', group: 'Menus' },

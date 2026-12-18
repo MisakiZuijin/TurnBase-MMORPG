@@ -66,7 +66,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </svg>
 
           <h1 className="font-display text-5xl md:text-6xl font-extrabold tracking-wider text-[#f7ebd4] drop-shadow-[0_4px_18px_rgba(0,0,0,0.85)]">
-            CHRONICLES OF VALDRIS
+            ARTHELGARD OF VALDRIS
           </h1>
           <p className="mt-3 text-sm md:text-base text-[#d5c5ab] max-w-lg leading-relaxed">
             Explore six open regions and multi-floor dungeons, master ten distinct Jobs with branching Skill Trees, craft supplies, unlock chests, and lead your party against ancient bosses.

@@ -40,7 +40,6 @@ import { createItemInstance, ITEM_TEMPLATES, RARITY_CONFIG, rollCraftRarity, rol
 import { MONSTER_TEMPLATES } from '../data/monsters';
 import {
   applyDungeonFloor,
-  createGuildBoardQuests,
   createInitialRegions,
   isTileWalkable,
   MAP_H,
@@ -86,6 +85,7 @@ export interface DerivedStats {
   critChance: number;
   critDamagePct: number;
   dodgeChance: number;
+  speed: number;
   lifeStealPct: number;
   mpCostReductionPct: number;
   healPowerPct: number;
@@ -856,7 +856,8 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
           ? 0.85
           : 1)
   );
-  let def = Math.round(4 + lv * 0.95 + Math.floor(s.vit / 5) + equipDef);
+  const jobBaseDef = JOBS[player.activeJob]?.baseDef ?? 3;
+  let def = Math.round(4 + jobBaseDef + lv * 0.95 + Math.floor(s.vit / 5) + equipDef);
 
   // Cross-class signature passives
   if (hasPassive(player, 'knight')) def += 4;
@@ -918,6 +919,8 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
     0,
     Math.min(38, Math.round(statDodge - armorDodgePenalty + passives.dodgeChance + agiDodgeBonus))
   );
+  // Base Speed = 10, +1 Speed per 10 AGI (modest turn speed scaling for Swift Turn Gauge)
+  const speed = 10 + Math.floor(s.agi / 10);
 
   let maxHp = Math.round(117 + lv * 7 + s.vit * 4.8 + equipHp + (hasPassive(player, 'berserker') ? 10 : 0));
   let maxMp = Math.round(20 + lv * 4 + s.int * 2.2 + s.wis * 2.5 + equipMp);
@@ -938,6 +941,7 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
     critChance,
     critDamagePct,
     dodgeChance,
+    speed,
     lifeStealPct: passives.lifeStealPct,
     mpCostReductionPct: passives.mpCostReductionPct,
     healPowerPct: passives.healPowerPct,
@@ -1106,18 +1110,19 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
     hour: 8,
     minute: 0,
     regions,
-    guildBoardQuests: createGuildBoardQuests(),
+    guildBoardQuests: [],
     worldFeed: [
-      makeLog(1, 'Welcome to the Realm of Valdris! Fellow adventurers are gathering around the village plaza.', 'world'),
+      makeLog(1, 'Welcome to the Realm of Valdris! Visit the Quest Board in the village plaza for your first contracts.', 'world'),
       makeLog(1, 'Guild Rumor: King Slime of the Glade has been spotted in eastern Whispering Meadows.', 'world'),
       makeLog(1, 'Warning: Obsidian Dragon Ignis still slumbers within the Volcanic Cavern Caldera.', 'world'),
     ],
     actionLog: [
       makeLog(1, `${player.name} begins their journey as a ${job.name} in Valdris Village.`, 'system'),
-      makeLog(1, 'Tip: Use WASD/Arrows or click tiles to move. Open Skills & Jobs (K) to invest your starting Skill Points!', 'system'),
+      makeLog(1, 'Tip: Check the Quest Board in the central plaza for level-scaled contracts, or visit Master Torin to Enchant gear!', 'system'),
     ],
   };
 
+  syncQuestBoardForPlayer(player, world);
   revealFog(world.regions.desa_awal, player.x, player.y, 8);
   return { player, world };
 }
@@ -1241,18 +1246,8 @@ export function loadGame(): GameBundle | null {
       parsed.player.y = 2;
     }
 
-    // Add newly introduced Guild Board quests to existing saves
-    const freshBoardQuests = createGuildBoardQuests();
     if (!Array.isArray(parsed.world.guildBoardQuests)) {
-      parsed.world.guildBoardQuests = freshBoardQuests;
-    } else {
-      const existingIds = new Set([
-        ...parsed.world.guildBoardQuests.map((q) => q.id),
-        ...(parsed.player.quests || []).map((q) => q.id),
-      ]);
-      freshBoardQuests.forEach((fq) => {
-        if (!existingIds.has(fq.id)) parsed.world.guildBoardQuests.push(fq);
-      });
+      parsed.world.guildBoardQuests = [];
     }
 
     if (!parsed.world.regions[parsed.player.regionId]) {
@@ -1292,23 +1287,27 @@ export function loadGame(): GameBundle | null {
     if (freshEquipNpc && !townNpcs.some((n) => n.id === 'npc_equip_merch')) {
       townNpcs.push(freshEquipNpc);
     }
+    const freshQuestBoard = freshRegions.desa_awal.npcs.find((n) => n.id === 'npc_quest_board');
+    if (freshQuestBoard && !townNpcs.some((n) => n.id === 'npc_quest_board')) {
+      townNpcs.unshift(freshQuestBoard);
+    }
 
-    // Refresh Guild board quests & active quest labels to English
-    const freshQuests = createGuildBoardQuests();
-    parsed.world.guildBoardQuests = (parsed.world.guildBoardQuests || freshQuests).map((q) => {
-      const fq = freshQuests.find((x) => x.id === q.id);
-      return fq ? { ...q, title: fq.title, description: fq.description, targetName: fq.targetName, regionHint: fq.regionHint } : q;
-    });
-    parsed.player.quests = (parsed.player.quests || []).map((q) => {
-      const fq = freshQuests.find((x) => x.id === q.id);
-      return fq ? { ...q, title: fq.title, description: fq.description, targetName: fq.targetName, regionHint: fq.regionHint } : q;
-    });
+    // Ensure Quest Board has level-scaled & status-tailored contracts for the player
+    if (!Array.isArray(parsed.world.guildBoardQuests)) {
+      parsed.world.guildBoardQuests = [];
+    }
+    if (!Array.isArray(parsed.player.quests)) {
+      parsed.player.quests = [];
+    }
+    syncQuestBoardForPlayer(parsed.player, parsed.world);
 
-    // Migrate item names to English
+    // Migrate item names to English (preserve enchantLevel cleanly)
     const syncItemName = (inst?: ItemInstance) => {
       if (!inst) return;
       const tpl = ITEM_TEMPLATES[inst.templateId];
       if (!tpl) return;
+      const isEquip = ['weapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category);
+      if (isEquip && inst.enchantLevel === undefined) inst.enchantLevel = 0;
       inst.name = inst.affixes?.length ? `${tpl.name} [${inst.affixes[0].label}]` : tpl.name;
     };
     (parsed.player.inventory || []).forEach(syncItemName);
@@ -1352,9 +1351,10 @@ export function loadGame(): GameBundle | null {
     }
     ensureJobStarterSkill(parsed.player, parsed.player.activeJob);
 
-    parsed.player.allies = (parsed.player.allies || []).map((a) => ({
+    parsed.player.allies = (parsed.player.allies || []).slice(0, 2).map((a) => ({
       ...a,
       tactic: a.tactic || 'aggressive',
+      skillCooldowns: a.skillCooldowns || {},
     }));
 
     return { player: parsed.player, world: parsed.world };
@@ -1511,6 +1511,7 @@ export function grantExperience(
   const finalJobExp = Math.max(1, Math.round(jobExp * expMult));
 
   let leveled = false;
+  let baseLeveled = false;
   if (player.baseLevel < MAX_PLAYER_LEVEL) {
     player.baseExp += finalBaseExp;
     while (player.baseLevel < MAX_PLAYER_LEVEL && player.baseExp >= player.baseNextExp) {
@@ -1529,6 +1530,7 @@ export function grantExperience(
       player.mp = player.maxMp;
       player.stamina = player.maxStamina;
       leveled = true;
+      baseLeveled = true;
       pushLog(
         world,
         player.baseLevel >= MAX_PLAYER_LEVEL
@@ -1558,11 +1560,515 @@ export function grantExperience(
     );
   }
 
+  if (baseLeveled) {
+    const refreshed = syncQuestBoardForPlayer(player, world);
+    if (refreshed) {
+      pushLog(world, `Valdris Quest Board updated with new Lv. ${player.baseLevel} contracts!`, 'quest');
+    }
+  }
+
   if (leveled) {
     audio.levelUp();
     fx?.floatText(player.x, player.y, 'LEVEL UP!', '#facc15', true);
     fx?.vfx(player.x, player.y, 'levelup', '#facc15', 1.5);
   }
+}
+
+interface DynamicHuntEntry {
+  targetId: string;
+  regionHint: string;
+  minLv: number;
+  maxLv: number;
+  tier: 'normal' | 'elite' | 'boss';
+}
+
+const DYNAMIC_HUNT_POOL: DynamicHuntEntry[] = [
+  { targetId: 'slime_green', regionHint: 'Whispering Meadows', minLv: 1, maxLv: 4, tier: 'normal' },
+  { targetId: 'wild_wolf', regionHint: 'Whispering Meadows', minLv: 1, maxLv: 5, tier: 'normal' },
+  { targetId: 'goblin_scout', regionHint: 'Whispering Meadows / Ironfang Warren', minLv: 2, maxLv: 6, tier: 'normal' },
+  { targetId: 'coral_crab', regionHint: 'Sunbreak Coast', minLv: 3, maxLv: 7, tier: 'normal' },
+  { targetId: 'coast_corsair', regionHint: 'Sunbreak Coast', minLv: 3, maxLv: 8, tier: 'normal' },
+  { targetId: 'slime_king', regionHint: 'Whispering Meadows (East)', minLv: 3, maxLv: 7, tier: 'boss' },
+  { targetId: 'forest_bandit', regionHint: 'Shadowed Woods', minLv: 4, maxLv: 8, tier: 'normal' },
+  { targetId: 'bandit_archer', regionHint: 'Shadowed Woods', minLv: 4, maxLv: 9, tier: 'normal' },
+  { targetId: 'mist_stalker', regionHint: 'Silver Mist Valley', minLv: 5, maxLv: 9, tier: 'normal' },
+  { targetId: 'giant_spider', regionHint: 'Shadowed Woods', minLv: 5, maxLv: 10, tier: 'normal' },
+  { targetId: 'tide_serpent', regionHint: 'Sunbreak Coast', minLv: 5, maxLv: 10, tier: 'elite' },
+  { targetId: 'bandit_chief', regionHint: 'Shadowed Woods', minLv: 6, maxLv: 11, tier: 'elite' },
+  { targetId: 'canyon_raider', regionHint: 'Crimson Canyon', minLv: 7, maxLv: 12, tier: 'normal' },
+  { targetId: 'skeleton_warrior', regionHint: 'Ancient Ruins of Valdris', minLv: 7, maxLv: 13, tier: 'normal' },
+  { targetId: 'goblin_warlord', regionHint: 'Ironfang Goblin Warren (F10)', minLv: 8, maxLv: 13, tier: 'boss' },
+  { targetId: 'canyon_wyvern', regionHint: 'Crimson Canyon', minLv: 9, maxLv: 14, tier: 'normal' },
+  { targetId: 'minotaur_chief', regionHint: 'Crimson Canyon', minLv: 10, maxLv: 15, tier: 'elite' },
+  { targetId: 'cursed_knight_boss', regionHint: 'Ancient Ruins of Valdris (F10)', minLv: 10, maxLv: 16, tier: 'boss' },
+  { targetId: 'swamp_ghoul', regionHint: 'Cursed Mire', minLv: 11, maxLv: 16, tier: 'normal' },
+  { targetId: 'swamp_witch', regionHint: 'Cursed Mire', minLv: 12, maxLv: 17, tier: 'normal' },
+  { targetId: 'frost_wraith', regionHint: 'Northern Frostlands', minLv: 12, maxLv: 18, tier: 'normal' },
+  { targetId: 'dune_scorpion', regionHint: 'Sunscorched Dunes', minLv: 13, maxLv: 19, tier: 'normal' },
+  { targetId: 'frost_king', regionHint: 'Northern Frostlands', minLv: 14, maxLv: 20, tier: 'boss' },
+  { targetId: 'mire_queen', regionHint: 'Cursed Mire', minLv: 14, maxLv: 20, tier: 'boss' },
+  { targetId: 'fire_salamander', regionHint: 'Ignis Volcanic Cavern', minLv: 15, maxLv: 21, tier: 'normal' },
+  { targetId: 'sand_revenant', regionHint: 'Sunscorched Dunes', minLv: 15, maxLv: 22, tier: 'normal' },
+  { targetId: 'pharaoh_sentinel', regionHint: 'Sunscorched Dunes', minLv: 16, maxLv: 23, tier: 'boss' },
+  { targetId: 'thorn_boar', regionHint: 'Emerald Canopy Wilds', minLv: 17, maxLv: 24, tier: 'normal' },
+  { targetId: 'canopy_druid', regionHint: 'Emerald Canopy Wilds', minLv: 18, maxLv: 25, tier: 'normal' },
+  { targetId: 'obsidian_dragon', regionHint: 'Ignis Volcanic Cavern (F10)', minLv: 18, maxLv: 26, tier: 'boss' },
+  { targetId: 'storm_harpy', regionHint: 'Stormpeak Highlands', minLv: 20, maxLv: 27, tier: 'normal' },
+  { targetId: 'tempest_wolf', regionHint: 'Stormpeak Highlands', minLv: 22, maxLv: 29, tier: 'normal' },
+  { targetId: 'emerald_warden_boss', regionHint: 'Emerald Canopy Wilds', minLv: 20, maxLv: 28, tier: 'boss' },
+  { targetId: 'crystal_stalker', regionHint: 'Prism Caverns', minLv: 24, maxLv: 31, tier: 'normal' },
+  { targetId: 'thunder_lord_boss', regionHint: 'Stormpeak Highlands', minLv: 24, maxLv: 32, tier: 'boss' },
+  { targetId: 'ash_stalker', regionHint: 'Ashen Badlands', minLv: 27, maxLv: 35, tier: 'normal' },
+  { targetId: 'cinder_knight', regionHint: 'Ashen Badlands', minLv: 29, maxLv: 37, tier: 'normal' },
+  { targetId: 'crystal_leviathan_boss', regionHint: 'Prism Caverns (F10)', minLv: 30, maxLv: 38, tier: 'boss' },
+  { targetId: 'blood_reaper', regionHint: 'Crimson Bloodwoods', minLv: 31, maxLv: 39, tier: 'normal' },
+  { targetId: 'molten_stalker', regionHint: 'Titan Caldera', minLv: 34, maxLv: 42, tier: 'normal' },
+  { targetId: 'sanguine_count_boss', regionHint: 'Crimson Bloodwoods', minLv: 35, maxLv: 43, tier: 'boss' },
+  { targetId: 'sky_wyrmling', regionHint: 'Dragonspine Spire', minLv: 36, maxLv: 45, tier: 'normal' },
+  { targetId: 'umbral_assassin', regionHint: 'Umbral Rift', minLv: 38, maxLv: 46, tier: 'normal' },
+  { targetId: 'astral_sentinel', regionHint: 'Astral Sanctum', minLv: 40, maxLv: 48, tier: 'normal' },
+  { targetId: 'obsidian_wyrm_boss', regionHint: 'Dragonspine Spire (F10)', minLv: 41, maxLv: 50, tier: 'boss' },
+  { targetId: 'void_knight', regionHint: 'Eternal Abyssal Labyrinth', minLv: 44, maxLv: 50, tier: 'normal' },
+  { targetId: 'void_behemoth', regionHint: 'Eternal Abyssal Labyrinth', minLv: 46, maxLv: 50, tier: 'elite' },
+  { targetId: 'eternal_sovereign_boss', regionHint: 'Eternal Abyssal Labyrinth', minLv: 47, maxLv: 50, tier: 'boss' },
+];
+
+const DYNAMIC_GATHER_POOL: { itemId: string; name: string; regionHint: string; minLv: number; maxLv: number }[] = [
+  { itemId: 'mat_herb', name: 'Wild Green Herb', regionHint: 'Valdris Village / Whispering Meadows', minLv: 1, maxLv: 10 },
+  { itemId: 'mat_wood_plank', name: 'Seasoned Timber', regionHint: 'Whispering Meadows / Shadowed Woods', minLv: 1, maxLv: 14 },
+  { itemId: 'mat_iron_ore', name: 'Raw Iron Ore', regionHint: 'Whispering Meadows / Sunbreak Coast / Shadowed Woods', minLv: 2, maxLv: 18 },
+  { itemId: 'mat_swamp_shroom', name: 'Luminous Mire Cap', regionHint: 'Cursed Mire', minLv: 10, maxLv: 28 },
+  { itemId: 'mat_mana_crystal', name: 'Aether Crystal', regionHint: 'Silver Mist Valley / Northern Frostlands / Prism Caverns', minLv: 6, maxLv: 50 },
+  { itemId: 'mat_obsidian', name: 'Volcanic Obsidian', regionHint: 'Crimson Canyon / Ignis Volcanic Cavern / Titan Caldera', minLv: 14, maxLv: 50 },
+];
+
+let dynamicQuestCounter = 1;
+
+function pickEnchantStoneForLevel(lv: number): string {
+  if (lv >= 22) return 'mat_enchant_soulstone';
+  if (lv >= 10) return 'mat_enchant_crystal';
+  return 'mat_enchant_shard';
+}
+
+function generateDynamicQuestForPlayer(
+  player: PlayerState,
+  excludeTargetKeys: Set<string>,
+  preferredKind?: 'hunt' | 'boss_hunt' | 'gather' | 'chest'
+): Quest {
+  const lv = Math.max(1, player.baseLevel);
+  const jobName = JOBS[player.activeJob]?.name || 'Adventurer';
+  const uid = `dq_${lv}_${Date.now().toString(36)}_${dynamicQuestCounter++}`;
+
+  // Analyze player's current condition to tailor quest type & reward
+  const lowGold = player.gold < 90 + lv * 20;
+  const hpPotionCount = countItem(player, 'pot_hp_small') + countItem(player, 'pot_hp_med') + countItem(player, 'pot_hp_large');
+  const lowPotions = hpPotionCount <= 1;
+  const hasUnenchantedGear = Object.values(player.equipment).some((eq) => eq && (eq.enchantLevel || 0) < 3);
+
+  const rewardGoldBase = Math.round(65 + lv * 28 + (lowGold ? 35 : 0));
+  const rewardExpBase = Math.round(70 + lv * 34 + lv * lv * 1.4);
+  const rewardJobExpBase = Math.round(rewardExpBase * 0.78);
+
+  const defaultSupplyReward =
+    lowPotions
+      ? lv >= 16
+        ? 'pot_hp_large'
+        : lv >= 7
+          ? 'pot_hp_med'
+          : 'pot_hp_small'
+      : hasUnenchantedGear && Math.random() < 0.55
+        ? pickEnchantStoneForLevel(lv)
+        : lv >= 20
+          ? 'key_gold'
+          : lv >= 9
+            ? 'key_silver'
+            : 'key_bronze';
+
+  // 1. Boss / Elite Bounty (recommended for Lv. 3+)
+  if (preferredKind === 'boss_hunt' && lv >= 3) {
+    const elitePool = DYNAMIC_HUNT_POOL.filter(
+      (h) =>
+        (h.tier === 'boss' || h.tier === 'elite') &&
+        lv >= h.minLv - 1 &&
+        lv <= h.maxLv + 3 &&
+        !excludeTargetKeys.has(`hunt:${h.targetId}`)
+    );
+    const chosen =
+      elitePool.length > 0
+        ? elitePool[Math.floor(Math.random() * elitePool.length)]
+        : DYNAMIC_HUNT_POOL.filter((h) => h.tier === 'boss' || h.tier === 'elite').sort(
+            (a, b) => Math.abs((a.minLv + a.maxLv) / 2 - lv) - Math.abs((b.minLv + b.maxLv) / 2 - lv)
+          )[0];
+
+    if (chosen) {
+      const mobTpl = MONSTER_TEMPLATES[chosen.targetId];
+      const mobName = mobTpl?.name || chosen.targetId;
+      const isBoss = chosen.tier === 'boss';
+      return {
+        id: uid,
+        title: isBoss ? `Boss Bounty: ${mobName}` : `Elite Hunt: ${mobName}`,
+        description: `Tailored for Lv.${lv} ${jobName}: defeat ${mobName} in ${chosen.regionHint} to claim a high bounty and enchanting catalyst.`,
+        type: 'hunt',
+        targetId: chosen.targetId,
+        targetName: mobName,
+        regionHint: chosen.regionHint,
+        required: isBoss ? 1 : 2,
+        progress: 0,
+        completed: false,
+        claimed: false,
+        rewardGold: Math.round(rewardGoldBase * (isBoss ? 1.85 : 1.45)),
+        rewardExp: Math.round(rewardExpBase * (isBoss ? 1.9 : 1.45)),
+        rewardJobExp: Math.round(rewardJobExpBase * (isBoss ? 1.8 : 1.4)),
+        rewardItemId: pickEnchantStoneForLevel(lv),
+        recommendedLevel: chosen.minLv,
+        maxLevel: chosen.maxLv,
+        categoryTag: isBoss ? 'Boss Bounty' : 'Elite Bounty',
+      };
+    }
+  }
+
+  // 2. Gather Material / Provision Order
+  if (preferredKind === 'gather') {
+    const gPool = DYNAMIC_GATHER_POOL.filter(
+      (g) => lv >= g.minLv && lv <= g.maxLv && !excludeTargetKeys.has(`gather:${g.itemId}`)
+    );
+    const chosen = gPool.length > 0 ? gPool[Math.floor(Math.random() * gPool.length)] : DYNAMIC_GATHER_POOL[0];
+    const reqQty = lv >= 12 ? 3 : 2;
+    return {
+      id: uid,
+      title: lowPotions ? `Apothecary Supply: ${chosen.name}` : `Guild Order: ${chosen.name}`,
+      description: `Gather ${reqQty} ${chosen.name} from glowing nodes in ${chosen.regionHint} to restock the Valdris Guild.`,
+      type: 'gather',
+      targetId: chosen.itemId,
+      targetName: chosen.name,
+      regionHint: chosen.regionHint,
+      required: reqQty,
+      progress: 0,
+      completed: false,
+      claimed: false,
+      rewardGold: Math.round(rewardGoldBase * 0.95),
+      rewardExp: Math.round(rewardExpBase * 0.85),
+      rewardJobExp: Math.round(rewardJobExpBase * 0.85),
+      rewardItemId: lowPotions ? (lv >= 15 ? 'pot_hp_large' : lv >= 6 ? 'pot_hp_med' : 'pot_hp_small') : defaultSupplyReward,
+      recommendedLevel: chosen.minLv,
+      maxLevel: Math.max(lv + 6, chosen.maxLv),
+      categoryTag: lowPotions ? 'Survival Supply' : 'Resource Order',
+    };
+  }
+
+  // 3. Treasure Chest Expedition
+  if (preferredKind === 'chest' && !excludeTargetKeys.has('chest:any_chest')) {
+    const reqChests = lv >= 15 ? 3 : 2;
+    return {
+      id: uid,
+      title: lowGold ? `Emergency Treasury Run (Lv.${lv})` : `Relic Expedition (Lv.${lv})`,
+      description: `Discover and open ${reqChests} treasure chests across the realm or dungeons. Ideal for earning extra Gold and gear upgrades.`,
+      type: 'chest',
+      targetId: 'any_chest',
+      targetName: 'Treasure Chest',
+      regionHint: 'Any Region or Dungeon',
+      required: reqChests,
+      progress: 0,
+      completed: false,
+      claimed: false,
+      rewardGold: Math.round(rewardGoldBase * 1.25),
+      rewardExp: Math.round(rewardExpBase * 0.95),
+      rewardJobExp: Math.round(rewardJobExpBase * 0.95),
+      rewardItemId: lowGold ? 'util_lockpick' : defaultSupplyReward,
+      recommendedLevel: lv,
+      maxLevel: lv + 6,
+      categoryTag: lowGold ? 'Gold Relief' : 'Expedition',
+    };
+  }
+
+  // 4. Standard Level-Matched Monster Hunt (default)
+  const normalPool = DYNAMIC_HUNT_POOL.filter(
+    (h) =>
+      h.tier === 'normal' &&
+      lv >= h.minLv - 1 &&
+      lv <= h.maxLv + 2 &&
+      !excludeTargetKeys.has(`hunt:${h.targetId}`)
+  );
+  const fallbackPool = DYNAMIC_HUNT_POOL.filter(
+    (h) => h.tier === 'normal' && !excludeTargetKeys.has(`hunt:${h.targetId}`)
+  ).sort((a, b) => Math.abs((a.minLv + a.maxLv) / 2 - lv) - Math.abs((b.minLv + b.maxLv) / 2 - lv));
+
+  const chosen =
+    normalPool.length > 0
+      ? normalPool[Math.floor(Math.random() * normalPool.length)]
+      : fallbackPool[0] || DYNAMIC_HUNT_POOL[0];
+  const mobTpl = MONSTER_TEMPLATES[chosen.targetId];
+  const mobName = mobTpl?.name || chosen.targetId;
+  const reqCount = lv <= 3 ? 3 : lv <= 12 ? 4 : 5;
+
+  return {
+    id: uid,
+    title: `Hunt: ${mobName} (Lv.${chosen.minLv}–${chosen.maxLv})`,
+    description: `Matched to your Lv.${lv} ${jobName}: defeat ${reqCount} ${mobName} patrolling ${chosen.regionHint}.`,
+    type: 'hunt',
+    targetId: chosen.targetId,
+    targetName: mobName,
+    regionHint: chosen.regionHint,
+    required: reqCount,
+    progress: 0,
+    completed: false,
+    claimed: false,
+    rewardGold: rewardGoldBase,
+    rewardExp: rewardExpBase,
+    rewardJobExp: rewardJobExpBase,
+    rewardItemId: defaultSupplyReward,
+    recommendedLevel: chosen.minLv,
+    maxLevel: chosen.maxLv,
+    categoryTag: 'Level Hunt',
+  };
+}
+
+export function syncQuestBoardForPlayer(player: PlayerState, world: WorldState): boolean {
+  const TARGET_BOARD_SIZE = 4;
+  const lv = Math.max(1, player.baseLevel);
+  const prevIds = (world.guildBoardQuests || []).map((q) => q.id).join(',');
+
+  // Drop stale quests that are too far below or way too high above current player level
+  const kept = (world.guildBoardQuests || []).filter((q) => {
+    if (player.quests.some((pq) => pq.id === q.id)) return false;
+    const minLv = q.recommendedLevel ?? 1;
+    const maxLv = q.maxLevel ?? minLv + 5;
+    return lv >= minLv - 2 && lv <= maxLv + 2;
+  });
+
+  const usedTargets = new Set<string>();
+  [...player.quests.filter((q) => !q.claimed), ...kept].forEach((q) => {
+    usedTargets.add(`${q.type}:${q.targetId}`);
+  });
+
+  // Ensure a balanced mix tailored to the player's current level & status
+  const desiredSlots: ('hunt' | 'boss_hunt' | 'gather' | 'chest')[] =
+    lv >= 3
+      ? ['hunt', 'boss_hunt', 'gather', 'chest']
+      : ['hunt', 'hunt', 'gather', 'chest'];
+
+  let slotCursor = 0;
+  while (kept.length < TARGET_BOARD_SIZE && slotCursor < 10) {
+    const desiredKind = desiredSlots[kept.length % desiredSlots.length];
+    const q = generateDynamicQuestForPlayer(player, usedTargets, desiredKind);
+    usedTargets.add(`${q.type}:${q.targetId}`);
+    kept.push(q);
+    slotCursor += 1;
+  }
+
+  world.guildBoardQuests = kept.slice(0, TARGET_BOARD_SIZE);
+  const nextIds = world.guildBoardQuests.map((q) => q.id).join(',');
+  return prevIds !== nextIds;
+}
+
+export function acceptBoardQuest(player: PlayerState, world: WorldState, questId: string): boolean {
+  const q = world.guildBoardQuests.find((gq) => gq.id === questId);
+  if (!q) return false;
+  if (player.quests.some((pq) => pq.id === q.id)) return false;
+  player.quests.push({ ...q });
+  world.guildBoardQuests = world.guildBoardQuests.filter((gq) => gq.id !== q.id);
+  audio.uiClick();
+  pushLog(world, `Accepted Quest Board contract: "${q.title}".`, 'quest');
+  return true;
+}
+
+export function claimCompletedQuest(player: PlayerState, world: WorldState, questId: string): Quest | null {
+  const q = player.quests.find((pq) => pq.id === questId);
+  if (!q || !q.completed || q.claimed) return null;
+  q.claimed = true;
+  player.gold += q.rewardGold;
+  grantExperience(player, world, q.rewardExp, q.rewardJobExp);
+  if (q.rewardItemId) {
+    addItemToInventory(player, createItemInstance(q.rewardItemId, 1));
+  }
+  // Remove claimed quest from active list so active quests stay clean & immediately generate a fresh replacement on the Town Quest Board
+  player.quests = player.quests.filter((pq) => pq.id !== q.id);
+  syncQuestBoardForPlayer(player, world);
+  audio.levelUp();
+  pushLog(
+    world,
+    `Claimed "${q.title}": +${q.rewardGold}G, +${q.rewardExp} EXP${
+      q.rewardItemId ? `, +${ITEM_TEMPLATES[q.rewardItemId]?.name}` : ''
+    }! A fresh contract has been posted on the Valdris Quest Board.`,
+    'quest'
+  );
+  return q;
+}
+
+export const MAX_ENCHANT_LEVEL = 10;
+
+export interface EnchantPreview {
+  canEnchant: boolean;
+  currentLevel: number;
+  nextLevel: number;
+  materialId: string;
+  materialName: string;
+  materialQty: number;
+  goldCost: number;
+  successRate: number;
+  gainAtk: number;
+  gainMag: number;
+  gainDef: number;
+  gainCrit: number;
+  gainCritDmg: number;
+  gainMaxHp: number;
+  gainMaxMp: number;
+}
+
+export function getEnchantPreview(inst: ItemInstance, discountMult = 1): EnchantPreview | null {
+  const tpl = ITEM_TEMPLATES[inst.templateId];
+  if (!tpl) return null;
+  const isEquip = ['weapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category);
+  if (!isEquip) return null;
+
+  const currentLevel = inst.enchantLevel || 0;
+  const nextLevel = currentLevel + 1;
+  const canEnchant = currentLevel < MAX_ENCHANT_LEVEL;
+
+  const materialId =
+    nextLevel <= 3
+      ? 'mat_enchant_shard'
+      : nextLevel <= 6
+        ? 'mat_enchant_crystal'
+        : 'mat_enchant_soulstone';
+  const materialQty =
+    nextLevel === 3 || nextLevel === 5 || nextLevel === 6 || nextLevel === 8 || nextLevel === 9
+      ? 2
+      : nextLevel === 10
+        ? 3
+        : 1;
+  const materialName = ITEM_TEMPLATES[materialId]?.name || 'Runestone Shard';
+
+  const tierFactor = Math.max(1, Math.min(6, Math.ceil((tpl.minLevel || 1) / 8)));
+  const rawGold = 35 + nextLevel * 32 + tierFactor * 18;
+  const goldCost = Math.max(15, Math.round(rawGold * discountMult));
+
+  const successRate =
+    nextLevel <= 3 ? 100 : nextLevel <= 5 ? 85 : nextLevel <= 7 ? 70 : nextLevel <= 9 ? 60 : 50;
+
+  let gainAtk = 0;
+  let gainMag = 0;
+  let gainDef = 0;
+  let gainCrit = 0;
+  let gainCritDmg = 0;
+  let gainMaxHp = 0;
+  let gainMaxMp = 0;
+
+  if (tpl.category === 'weapon') {
+    if ((tpl.atk || 0) >= (tpl.mag || 0)) {
+      gainAtk = Math.max(2, Math.round(2 + tierFactor * 0.9 + (nextLevel >= 6 ? 1 : 0)));
+      if ((tpl.mag || 0) > 0) gainMag = Math.max(1, Math.round(1 + tierFactor * 0.5));
+    } else {
+      gainMag = Math.max(2, Math.round(2 + tierFactor * 0.9 + (nextLevel >= 6 ? 1 : 0)));
+      if ((tpl.atk || 0) > 0) gainAtk = Math.max(1, Math.round(1 + tierFactor * 0.5));
+    }
+    if (nextLevel % 2 === 1) gainCrit = 1;
+    gainCritDmg = nextLevel >= 5 ? 3 : 2;
+  } else if (tpl.category === 'armor' || tpl.category === 'helm' || tpl.category === 'boots') {
+    const slotScale = tpl.category === 'armor' ? 1.25 : 1.0;
+    gainDef = Math.max(1, Math.round((1.5 + tierFactor * 0.5) * slotScale));
+    gainMaxHp = Math.max(8, Math.round((8 + tierFactor * 4) * slotScale));
+    if ((tpl.maxMp || 0) > 0) gainMaxMp = 5;
+  } else if (tpl.category === 'accessory') {
+    if ((tpl.atk || 0) > 0) gainAtk = Math.max(1, Math.round(1 + tierFactor * 0.5));
+    if ((tpl.mag || 0) > 0) gainMag = Math.max(1, Math.round(1 + tierFactor * 0.5));
+    if ((tpl.def || 0) > 0) gainDef = Math.max(1, Math.round(1 + tierFactor * 0.4));
+    if ((tpl.crit || 0) > 0 || gainAtk === 0 && gainMag === 0) gainCrit = 1;
+    if ((tpl.maxHp || 0) > 0 || gainDef > 0) gainMaxHp = 10;
+    if ((tpl.maxMp || 0) > 0 || gainMag > 0) gainMaxMp = 6;
+  }
+
+  return {
+    canEnchant,
+    currentLevel,
+    nextLevel,
+    materialId,
+    materialName,
+    materialQty,
+    goldCost,
+    successRate,
+    gainAtk,
+    gainMag,
+    gainDef,
+    gainCrit,
+    gainCritDmg,
+    gainMaxHp,
+    gainMaxMp,
+  };
+}
+
+export function enchantEquipmentItem(
+  player: PlayerState,
+  world: WorldState,
+  itemUid: string,
+  discountMult = 1
+): { ok: boolean; success?: boolean; msg: string } {
+  const equippedEntry = (Object.values(player.equipment) as (ItemInstance | undefined)[]).find(
+    (e) => e?.uid === itemUid
+  );
+  const bagEntry = player.inventory.find((i) => i.uid === itemUid);
+  const inst = equippedEntry || bagEntry;
+  if (!inst) return { ok: false, msg: 'Selected equipment not found.' };
+
+  const preview = getEnchantPreview(inst, discountMult);
+  if (!preview) return { ok: false, msg: 'This item cannot be enchanted.' };
+  if (!preview.canEnchant) {
+    return { ok: false, msg: `${inst.name} is already at maximum enchantment (+${MAX_ENCHANT_LEVEL})!` };
+  }
+
+  if (player.gold < preview.goldCost) {
+    audio.error();
+    return { ok: false, msg: `Not enough Gold! Requires ${preview.goldCost}G.` };
+  }
+  const ownedMats = countItem(player, preview.materialId);
+  if (ownedMats < preview.materialQty) {
+    audio.error();
+    return {
+      ok: false,
+      msg: `Missing ${preview.materialName}! Need ${preview.materialQty} (you have ${ownedMats}).`,
+    };
+  }
+
+  player.gold -= preview.goldCost;
+  removeItemByTemplate(player, preview.materialId, preview.materialQty);
+
+  const succeeded = Math.random() * 100 < preview.successRate;
+  if (!succeeded) {
+    audio.error();
+    const msg = `Enchant failed (${preview.successRate}% chance)! ${inst.name} remains safely at +${preview.currentLevel} (materials & ${preview.goldCost}G consumed).`;
+    pushLog(world, msg, 'system');
+    return { ok: true, success: false, msg };
+  }
+
+  inst.enchantLevel = preview.nextLevel;
+  inst.bonusAtk += preview.gainAtk;
+  inst.bonusMag += preview.gainMag;
+  inst.bonusDef += preview.gainDef;
+  inst.bonusCrit += preview.gainCrit;
+  inst.bonusCritDmg = (inst.bonusCritDmg || 0) + preview.gainCritDmg;
+  inst.bonusMaxHp = (inst.bonusMaxHp || 0) + preview.gainMaxHp;
+  inst.bonusMaxMp = (inst.bonusMaxMp || 0) + preview.gainMaxMp;
+
+  const d = getDerivedStats(player);
+  player.maxHp = d.maxHp;
+  player.maxMp = d.maxMp;
+  player.maxStamina = d.maxStamina;
+  player.hp = Math.min(player.maxHp, player.hp + preview.gainMaxHp);
+  player.mp = Math.min(player.maxMp, player.mp + preview.gainMaxMp);
+
+  audio.levelUp();
+  const gains: string[] = [];
+  if (preview.gainAtk) gains.push(`+${preview.gainAtk} ATK`);
+  if (preview.gainMag) gains.push(`+${preview.gainMag} MAG`);
+  if (preview.gainDef) gains.push(`+${preview.gainDef} DEF`);
+  if (preview.gainCrit) gains.push(`+${preview.gainCrit}% CRIT`);
+  if (preview.gainCritDmg) gains.push(`+${preview.gainCritDmg}% CDMG`);
+  if (preview.gainMaxHp) gains.push(`+${preview.gainMaxHp} HP`);
+  if (preview.gainMaxMp) gains.push(`+${preview.gainMaxMp} MP`);
+
+  const msg = `ENCHANT SUCCESS! ${inst.name} is now +${preview.nextLevel} (${gains.join(', ')})!`;
+  pushLog(world, msg, 'loot');
+  return { ok: true, success: true, msg };
 }
 
 export function updateQuestProgress(player: PlayerState, world: WorldState, type: Quest['type'], targetId: string, qty = 1) {
@@ -1572,7 +2078,7 @@ export function updateQuestProgress(player: PlayerState, world: WorldState, type
       q.progress = Math.min(q.required, q.progress + qty);
       if (q.progress >= q.required) {
         q.completed = true;
-        pushLog(world, `Quest "${q.title}" completed! Claim your reward in the Quests panel (Q).`, 'quest');
+        pushLog(world, `Quest "${q.title}" completed! Claim your reward at the Valdris Quest Board or Quests panel (Q).`, 'quest');
         audio.levelUp();
       }
     }
@@ -1631,6 +2137,34 @@ function handleMonsterDeath(
       fx?.floatText(mob.x, mob.y, `+${inst.name}`, RARITY_CONFIG[inst.rarity].color);
     }
   });
+
+  // Rare Enchanting Material Drop:
+  // Normal Mob: 2%–4%, Mini-Boss (Elite): 10%–15%, Boss: 20%–25%
+  const enchantDropChance =
+    mob.tier === 'boss'
+      ? 0.2 + Math.min(1, Math.max(0, mob.level - 4) / 40) * 0.05
+      : mob.tier === 'elite'
+        ? 0.1 + Math.min(1, Math.max(0, mob.level - 4) / 36) * 0.05
+        : 0.02 + Math.min(1, Math.max(0, mob.level - 1) / 35) * 0.02;
+
+  if (Math.random() < enchantDropChance) {
+    let matId: string;
+    if (mob.level >= 22) {
+      const highChance = mob.tier === 'normal' ? 0.25 : 0.5;
+      matId = Math.random() < highChance ? 'mat_enchant_soulstone' : 'mat_enchant_crystal';
+    } else if (mob.level >= 10) {
+      const midChance = mob.tier === 'normal' ? 0.55 : 0.7;
+      matId = Math.random() < midChance ? 'mat_enchant_crystal' : 'mat_enchant_shard';
+    } else {
+      const bonusMid = mob.tier !== 'normal' && Math.random() < 0.2;
+      matId = bonusMid ? 'mat_enchant_crystal' : 'mat_enchant_shard';
+    }
+    const matInst = createItemInstance(matId, 1);
+    addItemToInventory(player, matInst);
+    drops.push(`${matInst.name} [Enchant Material]`);
+    pushLog(world, `RARE DROP: obtained ${matInst.name} for Blacksmith Enchanting!`, 'loot');
+    fx?.floatText(mob.x, mob.y - 0.35, `+${matInst.name}`, '#38bdf8', true);
+  }
 
   if (mob.tier === 'boss') {
     pushWorldFeed(world, `ANNOUNCEMENT: ${player.name} has vanquished ${mob.name} in ${region.name}!`);
@@ -1867,8 +2401,14 @@ export function performSkill(
 
   if (skill.special === 'summon_skeleton') {
     const skeletons = player.allies.filter((a) => a.kind === 'skeleton');
-    if (skeletons.length >= 2) {
-      player.allies = player.allies.filter((a) => a.id !== skeletons[0].id);
+    if (player.allies.length >= 2) {
+      if (skeletons.length > 0) {
+        player.allies = player.allies.filter((a) => a.id !== skeletons[0].id);
+      } else {
+        audio.error();
+        pushLog(world, 'Party is full (max 3 members including you). Dismiss a companion to summon.', 'system');
+        return false;
+      }
     }
     const skel: AllyEntity = {
       id: `skel_${Date.now()}`,
@@ -1884,6 +2424,7 @@ export function performSkill(
       range: 1,
       turnsRemaining: 12,
       statuses: [],
+      skillCooldowns: {},
       hitFlash: 0,
     };
     player.allies.push(skel);
@@ -2360,6 +2901,65 @@ export function repositionAlliesNearPlayer(player: PlayerState, region: RegionSt
     ally.x = player.x;
     ally.y = player.y;
   });
+}
+
+export function interactNearby(
+  player: PlayerState,
+  world: WorldState,
+  fx?: FxSink
+): { acted: boolean; openedChest?: ChestEntity; talkedNpc?: NpcEntity; nothingNearby?: boolean } {
+  const region = world.regions[player.regionId];
+  const facingDx = player.facing === 'left' ? -1 : 1;
+
+  const isWithinOneTile = (x: number, y: number) =>
+    Math.max(Math.abs(x - player.x), Math.abs(y - player.y)) <= 1;
+
+  const scoreTarget = (x: number, y: number) => {
+    const dx = x - player.x;
+    const dy = y - player.y;
+    if (dx === facingDx && dy === 0) return 0; // directly in front
+    const manhattan = Math.abs(dx) + Math.abs(dy);
+    if (manhattan === 1) return 1; // 4 cardinal neighbors
+    return 2; // 4 diagonal neighbors (still 1 tile around player)
+  };
+
+  // 1. Nearby NPC within 1 tile around player
+  const nearbyNpcs = region.npcs
+    .filter((n) => isWithinOneTile(n.x, n.y))
+    .sort((a, b) => scoreTarget(a.x, a.y) - scoreTarget(b.x, b.y));
+  if (nearbyNpcs.length > 0) {
+    const npc = nearbyNpcs[0];
+    if (npc.x < player.x) player.facing = 'left';
+    else if (npc.x > player.x) player.facing = 'right';
+    audio.uiClick();
+    return { acted: false, talkedNpc: npc };
+  }
+
+  // 2. Nearby unopened Chest within 1 tile around player
+  const nearbyChests = region.chests
+    .filter((c) => !c.opened && isWithinOneTile(c.x, c.y))
+    .sort((a, b) => scoreTarget(a.x, a.y) - scoreTarget(b.x, b.y));
+  if (nearbyChests.length > 0) {
+    const chest = nearbyChests[0];
+    if (chest.x < player.x) player.facing = 'left';
+    else if (chest.x > player.x) player.facing = 'right';
+    audio.uiClick();
+    return { acted: false, openedChest: chest };
+  }
+
+  // 3. Nearby active Resource Node within 1 tile around player
+  const nearbyResources = region.resources
+    .filter((r) => r.depletedTurns === 0 && isWithinOneTile(r.x, r.y))
+    .sort((a, b) => scoreTarget(a.x, a.y) - scoreTarget(b.x, b.y));
+  if (nearbyResources.length > 0) {
+    const res = nearbyResources[0];
+    if (res.x < player.x) player.facing = 'left';
+    else if (res.x > player.x) player.facing = 'right';
+    const ok = gatherResource(player, world, res, fx);
+    return { acted: ok };
+  }
+
+  return { acted: false, nothingNearby: true };
 }
 
 export function movePlayerStep(
@@ -2876,10 +3476,9 @@ export function restAtCampfireOrInn(player: PlayerState, world: WorldState, isIn
 }
 
 export function recruitNpcToParty(player: PlayerState, world: WorldState, npc: NpcEntity): { ok: boolean; msg: string } {
-  const partyNpcs = player.allies.filter((a) => a.kind === 'party_npc');
-  if (partyNpcs.length >= 2) {
+  if (player.allies.length >= 2) {
     audio.error();
-    return { ok: false, msg: 'Your party is full (max 2 adventurer companions).' };
+    return { ok: false, msg: 'Your party is full (max 3 total members including you).' };
   }
   const cost = Math.round((npc.recruitCost || 60) * (hasPassive(player, 'bard') ? 0.8 : 1));
   if (player.gold < cost) {
@@ -2906,13 +3505,14 @@ export function recruitNpcToParty(player: PlayerState, world: WorldState, npc: N
     def: npc.def,
     range: npc.range,
     statuses: [],
+    skillCooldowns: {},
     hitFlash: 0,
   });
 
   audio.levelUp();
-  pushLog(world, `${npc.name} joined your Party!`, 'system');
+  pushLog(world, `${npc.name} joined your Party! (${player.allies.length + 1}/3)`, 'system');
   pushWorldFeed(world, `${npc.name} officially joined ${player.name}'s party.`);
-  return { ok: true, msg: `${npc.name} now fights by your side!` };
+  return { ok: true, msg: `${npc.name} now fights by your side! (${player.allies.length + 1}/3 Party)` };
 }
 
 export function setAllyTactic(player: PlayerState, allyId: string, tactic: PartyTactic) {
@@ -2976,14 +3576,22 @@ export function createBattleEncounter(
   const enemies: MonsterEntity[] = [leadMob];
 
   const isDeepDungeon = (region.dungeonFloor || 0) >= 2;
-  let desiredCount = 2;
-  if (leadMob.tier === 'boss') {
+  let desiredCount = 1;
+  if (region.dangerLevel <= 1 && !isDeepDungeon) {
+    // Starting wild zone (Tier 1, Lv. 1–4): strictly 1 enemy so new players aren't overwhelmed
+    desiredCount = 1;
+  } else if (region.dangerLevel === 2 && !isDeepDungeon) {
+    // Second-tier zones (Shadowed Woods, Sunbreak Coast, Silver Mist Valley, Goblin Warren F1): max 2 enemies
+    desiredCount = leadMob.tier === 'boss' ? 2 : Math.random() < 0.55 ? 2 : 1;
+  } else if (leadMob.tier === 'boss') {
+    // Tier 3+ / deeper dungeon Bosses: 2–3 enemies
     desiredCount = region.dangerLevel >= 4 || isDeepDungeon ? 3 : 2;
-  } else if (region.dangerLevel <= 1) {
-    desiredCount = Math.random() < 0.65 ? 2 : 1;
-  } else if (region.dangerLevel <= 3 && !isDeepDungeon) {
-    desiredCount = Math.random() < 0.45 ? 3 : 2;
+  } else if (region.dangerLevel === 3 && !isDeepDungeon) {
+    // Tier 3 zones (Crimson Canyon & Ruins F1): 1–3 enemies (max 3)
+    const r = Math.random();
+    desiredCount = r < 0.35 ? 3 : r < 0.8 ? 2 : 1;
   } else {
+    // Tier 4+ & deeper dungeon floors: 2–3 enemies (max 3)
     desiredCount = Math.random() < 0.62 ? 3 : 2;
   }
 
@@ -3647,8 +4255,30 @@ export function executeBattlePlayerPhase(
       processDeaths();
     } else if (skill.special === 'summon_skeleton') {
       const skeletons = player.allies.filter((a) => a.kind === 'skeleton');
-      if (skeletons.length >= 2) {
-        player.allies = player.allies.filter((a) => a.id !== skeletons[0].id);
+      if (player.allies.length >= 2) {
+        if (skeletons.length > 0) {
+          player.allies = player.allies.filter((a) => a.id !== skeletons[0].id);
+        } else {
+          audio.error();
+          addLine('Party is full (max 3 total members including you)! Could not summon Undead Ally.', 'system');
+          skillHits.push({ targetId: 'player', statusText: 'Party Full (3/3)', color: '#fb923c' });
+          pushEvent({
+            actorSide: 'player',
+            actorId: 'player',
+            actorName: player.name,
+            label: skill.name,
+            motion: 'cast',
+            vfx: 'dark',
+            color: skill.color,
+            hits: skillHits,
+          });
+          return {
+            ...battle,
+            lastTurnEvents: turnEvents,
+            turnSeq: (battle.turnSeq || 0) + 1,
+            log: newLog.slice(-40),
+          };
+        }
       }
       const newSkelId = `skel_${Date.now()}`;
       const skelHp = 54 + player.baseLevel * 10 + eff.summonBonus * 2;
@@ -3668,6 +4298,7 @@ export function executeBattlePlayerPhase(
         range: 1,
         turnsRemaining: 8 + Math.floor(eff.level / 2),
         statuses: [],
+        skillCooldowns: {},
         hitFlash: 0,
       });
       audio.magic();
@@ -3861,12 +4492,39 @@ export function executeBattlePlayerPhase(
     ? selectedTarget.id
     : aliveEnemies[0].id;
 
+  // Per-Turn Speed System: Base 10 SPD (+1 SPD per 10 AGI) fills Swift Gauge toward 100 for an immediate bonus Swift Turn!
+  let nextSwiftGauge = (battle.swiftGauge || 0) + d.speed;
+  if (!playerWasHardCC && nextSwiftGauge >= 100) {
+    nextSwiftGauge -= 100;
+    addLine(
+      `SWIFT TURN! Your Speed (${d.speed} SPD) grants an immediate bonus action before enemies respond!`,
+      'player'
+    );
+    return {
+      ...battle,
+      selectedEnemyId: nextSelected,
+      isGuarding,
+      phase: 'player_turn',
+      pendingPlayerWasHardCC: false,
+      pendingEnemyQueue: undefined,
+      pendingAllyDefensiveCover: undefined,
+      swiftGauge: nextSwiftGauge,
+      victorySummary: totalVictory,
+      lastTurnEvents: turnEvents,
+      turnSeq: (battle.turnSeq || 0) + 1,
+      log: newLog.slice(-40),
+    };
+  }
+
   return {
     ...battle,
     selectedEnemyId: nextSelected,
     isGuarding,
     phase: 'enemy_pending',
     pendingPlayerWasHardCC: playerWasHardCC,
+    pendingEnemyQueue: undefined,
+    pendingAllyDefensiveCover: undefined,
+    swiftGauge: nextSwiftGauge,
     victorySummary: totalVictory,
     lastTurnEvents: turnEvents,
     turnSeq: (battle.turnSeq || 0) + 1,
@@ -3926,92 +4584,365 @@ export function executeBattleEnemyPhase(
 
   const isGuarding = !!battle.isGuarding;
   const playerWasHardCC = !!battle.pendingPlayerWasHardCC;
+  const isFirstEnemyPhaseStep = battle.pendingEnemyQueue === undefined;
 
-  // === 2. ALLY / PARTY PHASE ===
-  let allyDefensiveCover = false;
-  player.allies = player.allies.filter((a) => {
-    if (a.turnsRemaining !== undefined) {
-      a.turnsRemaining -= 1;
-      if (a.turnsRemaining <= 0) {
-        addLine(`${a.name} crumbled back into ash.`, 'ally');
-        return false;
+  // === 2. ALLY / PARTY PHASE (runs once at the start of the enemy phase) ===
+  let allyDefensiveCover = !!battle.pendingAllyDefensiveCover;
+  let enemyQueue: string[];
+
+  if (isFirstEnemyPhaseStep) {
+    allyDefensiveCover = false;
+    player.allies = player.allies.filter((a) => {
+      if (a.turnsRemaining !== undefined) {
+        a.turnsRemaining -= 1;
+        if (a.turnsRemaining <= 0) {
+          addLine(`${a.name} crumbled back into ash.`, 'ally');
+          return false;
+        }
       }
-    }
-    return a.hp > 0;
-  });
+      return a.hp > 0;
+    });
 
-  for (const ally of player.allies) {
-    if (aliveEnemies.length === 0) break;
-    const tactic = ally.tactic || 'aggressive';
+    for (const ally of player.allies) {
+      if (aliveEnemies.length === 0) break;
+      const tactic = ally.tactic || 'aggressive';
 
-    if (tactic === 'defensive') {
-      allyDefensiveCover = true;
-    }
+      // Tick ally cooldowns & statuses
+      if (!ally.skillCooldowns) ally.skillCooldowns = {};
+      Object.keys(ally.skillCooldowns).forEach((k) => {
+        ally.skillCooldowns![k] = Math.max(0, (ally.skillCooldowns![k] || 0) - 1);
+        if (ally.skillCooldowns![k] <= 0) delete ally.skillCooldowns![k];
+      });
+      ally.statuses.forEach((st) => {
+        st.turns -= 1;
+      });
+      ally.statuses = ally.statuses.filter((st) => st.turns > 0);
 
-    if ((ally.jobId === 'cleric' || tactic === 'support') && player.hp < player.maxHp * 0.7) {
-      const heal = (ally.jobId === 'cleric' ? 22 : 13) + player.baseLevel * 2;
-      player.hp = Math.min(player.maxHp, player.hp + heal);
-      audio.heal();
-      addLine(`${ally.name} heals you for +${heal} HP!`, 'ally');
+      if (tactic === 'defensive') {
+        allyDefensiveCover = true;
+      }
+
+      const allyAtkPct = getStatusPower(ally.statuses, 'buff_str') + getStatusPower(ally.statuses, 'rage');
+      const allyAtk = Math.round(ally.atk * (1 + allyAtkPct / 100));
+      const tacticMult = tactic === 'aggressive' ? 1.08 : tactic === 'defensive' ? 0.85 : 0.94;
+
+      // Party Job Skill AI: Party members with a Job can cast their own Job Skills!
+      let usedJobSkill = false;
+      if (ally.jobId && JOBS[ally.jobId]) {
+        const maxTreeTier = player.baseLevel >= 22 ? 4 : player.baseLevel >= 12 ? 3 : 2;
+        const jobSkills = JOBS[ally.jobId].skills.filter(
+          (s) =>
+            s.special !== 'summon_skeleton' &&
+            s.special !== 'trap' &&
+            s.special !== 'dash_back' &&
+            s.treeTier <= maxTreeTier &&
+            !(ally.skillCooldowns?.[s.id] && ally.skillCooldowns[s.id] > 0)
+        );
+
+        if (jobSkills.length > 0) {
+          // Find most injured party member (player or any alive ally)
+          const partyMembers: { id: string; name: string; hp: number; maxHp: number; isPlayer: boolean; ref?: AllyEntity }[] = [
+            { id: 'player', name: player.name, hp: player.hp, maxHp: player.maxHp, isPlayer: true },
+            ...player.allies
+              .filter((a) => a.hp > 0)
+              .map((a) => ({ id: a.id, name: a.name, hp: a.hp, maxHp: a.maxHp, isPlayer: false, ref: a })),
+          ];
+          partyMembers.sort((a, b) => a.hp / Math.max(1, a.maxHp) - b.hp / Math.max(1, b.maxHp));
+          const lowestMember = partyMembers[0];
+          const lowestHpRatio = lowestMember ? lowestMember.hp / Math.max(1, lowestMember.maxHp) : 1;
+
+          const healSkills = jobSkills.filter((s) => (s.healAmount || 0) > 0 || s.special === 'purify');
+          const buffSkills = jobSkills.filter(
+            (s) =>
+              s.special === 'party_buff' ||
+              (s.selfStatus && !s.damageMult && s.selfStatus.type !== 'stealth')
+          );
+          const aoeDamageSkills = jobSkills.filter((s) => (s.damageMult || 0) > 0 && s.aoeRadius > 0);
+          const singleDamageSkills = jobSkills.filter((s) => (s.damageMult || 0) > 0 && s.aoeRadius === 0);
+          const debuffSkills = jobSkills.filter((s) => !s.damageMult && s.statusApply && s.targetType !== 'self');
+
+          let chosenSkill: SkillDef | undefined;
+
+          // 1) Emergency / Support Healing priority
+          if (healSkills.length > 0 && lowestHpRatio < (tactic === 'support' || ally.jobId === 'cleric' ? 0.82 : 0.6)) {
+            chosenSkill = healSkills[healSkills.length - 1];
+          }
+          // 2) Tactic-driven Buff / Shield / Defensive utility
+          else if (
+            buffSkills.length > 0 &&
+            ((tactic === 'defensive' && Math.random() < 0.65) ||
+              (tactic === 'support' && Math.random() < 0.6) ||
+              (tactic === 'aggressive' && Math.random() < 0.25))
+          ) {
+            chosenSkill = buffSkills[Math.floor(Math.random() * buffSkills.length)];
+          }
+          // 3) Offensive or Debuff Job Skill (~72% chance when off cooldown)
+          else if (Math.random() < 0.75) {
+            if (aliveEnemies.length >= 2 && aoeDamageSkills.length > 0 && Math.random() < 0.72) {
+              chosenSkill = aoeDamageSkills[Math.floor(Math.random() * aoeDamageSkills.length)];
+            } else if (singleDamageSkills.length > 0) {
+              chosenSkill = singleDamageSkills[Math.floor(Math.random() * singleDamageSkills.length)];
+            } else if (aoeDamageSkills.length > 0) {
+              chosenSkill = aoeDamageSkills[Math.floor(Math.random() * aoeDamageSkills.length)];
+            } else if (debuffSkills.length > 0) {
+              chosenSkill = debuffSkills[Math.floor(Math.random() * debuffSkills.length)];
+            }
+          }
+
+          if (chosenSkill) {
+            usedJobSkill = true;
+            ally.skillCooldowns[chosenSkill.id] = Math.max(2, chosenSkill.cooldown + 1);
+            const { motion, vfx } = mapSkillVfx(chosenSkill);
+            const skillHits: BattleAnimHit[] = [];
+
+            // A) Ally Healing / Purify Skill
+            if ((chosenSkill.healAmount || 0) > 0 || chosenSkill.special === 'purify') {
+              const healVal = Math.max(
+                14,
+                Math.round((chosenSkill.healAmount || 20) + ally.atk * 0.45 + player.baseLevel * 2)
+              );
+              const target = lowestMember || { id: 'player', name: player.name, isPlayer: true };
+              if (target.isPlayer) {
+                player.hp = Math.min(player.maxHp, player.hp + healVal);
+                if (chosenSkill.special === 'purify') {
+                  player.statuses = player.statuses.filter(
+                    (s) => !['poison', 'burn', 'bleed', 'slow', 'curse', 'armor_break'].includes(s.type)
+                  );
+                }
+              } else if (target.ref) {
+                target.ref.hp = Math.min(target.ref.maxHp, target.ref.hp + healVal);
+              }
+              audio.heal();
+              addLine(
+                `${ally.name} casts ${chosenSkill.name} on ${target.isPlayer ? 'you' : target.name} (+${healVal} HP)!`,
+                'ally'
+              );
+              skillHits.push({
+                targetId: target.id,
+                amount: healVal,
+                isHeal: true,
+                statusText: chosenSkill.special === 'purify' ? 'Purified!' : undefined,
+                color: '#4ade80',
+              });
+              pushEvent({
+                actorSide: 'ally',
+                actorId: ally.id,
+                actorName: ally.name,
+                label: chosenSkill.name,
+                motion: 'heal',
+                vfx: 'heal',
+                color: chosenSkill.color,
+                hits: skillHits,
+              });
+            }
+            // B) Ally Party Buff / Self Shield / Buff Skill (non-damaging)
+            else if (chosenSkill.special === 'party_buff' || (chosenSkill.selfStatus && !chosenSkill.damageMult)) {
+              const stSpec = chosenSkill.selfStatus || { type: 'buff_str' as StatusEffectType, turns: 3, power: 15 };
+              const dur = Math.max(2, stSpec.turns);
+              const pow = stSpec.type === 'shield' ? Math.max(stSpec.power, Math.round(ally.maxHp * 0.3)) : stSpec.power;
+              const valText = formatStatusValue(stSpec.type, pow);
+
+              if (chosenSkill.special === 'party_buff' || stSpec.type === 'shield' || stSpec.type === 'buff_def' || stSpec.type === 'buff_str' || stSpec.type === 'buff_agi') {
+                applyStatus(player.statuses, stSpec.type, dur, pow);
+                skillHits.push({ targetId: 'player', statusText: valText, color: chosenSkill.color });
+                player.allies.forEach((al) => {
+                  if (al.hp > 0) {
+                    applyStatus(al.statuses, stSpec.type, dur, pow);
+                    skillHits.push({ targetId: al.id, statusText: valText, color: chosenSkill.color });
+                  }
+                });
+                audio.magic();
+                addLine(`${ally.name} casts ${chosenSkill.name}! Party gains ${valText} (${dur}t).`, 'ally');
+              } else {
+                applyStatus(ally.statuses, stSpec.type, dur, pow);
+                skillHits.push({ targetId: ally.id, statusText: valText, color: chosenSkill.color });
+                audio.magic();
+                addLine(`${ally.name} activates ${chosenSkill.name} (${valText}, ${dur}t)!`, 'ally');
+              }
+
+              pushEvent({
+                actorSide: 'ally',
+                actorId: ally.id,
+                actorName: ally.name,
+                label: chosenSkill.name,
+                motion: 'cast',
+                vfx: stSpec.type === 'shield' ? 'shield' : 'buff',
+                color: chosenSkill.color,
+                isAoe: skillHits.length > 1,
+                hits: skillHits,
+              });
+            }
+            // C) Ally Offensive / AoE / Debuff Job Skill
+            else {
+              const primaryTgt = aliveEnemies.find((e) => e.id === selectedTarget.id) || aliveEnemies[0];
+              const targets = chosenSkill.aoeRadius > 0 ? aliveEnemies : [primaryTgt];
+              if (chosenSkill.damageType === 'physical') audio.slash();
+              else audio.magic();
+
+              if (chosenSkill.selfStatus) {
+                const dur = Math.max(2, chosenSkill.selfStatus.turns);
+                applyStatus(ally.statuses, chosenSkill.selfStatus.type, dur, chosenSkill.selfStatus.power);
+              }
+
+              let totalAllyDrain = 0;
+              targets.forEach((mob) => {
+                const hitRec: BattleAnimHit = { targetId: mob.id, color: chosenSkill!.color };
+                if (chosenSkill!.damageMult) {
+                  let mult = chosenSkill!.damageMult * tacticMult * 0.92;
+                  if (chosenSkill!.damageType === 'holy' && mob.isUndead) mult *= 1.35;
+                  const tgtDef = getEffectiveMobDef(mob, chosenSkill!.damageType === 'physical');
+                  const defFactor = chosenSkill!.damageType === 'physical' ? 0.45 : 0.25;
+                  let dmg = Math.max(5, Math.round(allyAtk * mult - tgtDef * defFactor + (Math.random() * 5 - 2)));
+                  const isCrit = Math.random() < 0.14;
+                  if (isCrit) dmg = Math.round(dmg * 1.45);
+                  const res = applyDamageToMob(mob, dmg);
+                  hitRec.amount = dmg;
+                  hitRec.isCrit = isCrit;
+                  if (res.shieldBroken) hitRec.statusText = 'SHIELD BROKEN!';
+                  else if (res.shieldAbsorbed > 0) hitRec.statusText = `Shield -${res.shieldAbsorbed}`;
+
+                  if (chosenSkill!.special === 'drain') {
+                    totalAllyDrain += Math.max(4, Math.round(dmg * 0.35));
+                  }
+                  const shNote = res.shieldBroken ? ' · SHIELD BROKEN!' : res.shieldAbsorbed > 0 ? ` · Shield -${res.shieldAbsorbed}` : '';
+                  addLine(
+                    `${ally.name} casts ${chosenSkill!.name} on ${mob.name} (-${dmg} DMG${isCrit ? ' CRIT!' : ''}${shNote})!`,
+                    'ally'
+                  );
+                }
+
+                if (chosenSkill!.statusApply && mob.hp > 0) {
+                  const resSt = tryApplyMobStatus(
+                    mob,
+                    chosenSkill!.statusApply.type,
+                    chosenSkill!.statusApply.turns,
+                    chosenSkill!.statusApply.power,
+                    chosenSkill!.statusApply.chance
+                  );
+                  if (resSt.applied) {
+                    const stTxt = formatStatusValue(chosenSkill!.statusApply.type, chosenSkill!.statusApply.power);
+                    hitRec.statusText = hitRec.statusText ? `${hitRec.statusText} · ${stTxt}` : stTxt;
+                    addLine(`${mob.name} afflicted with ${stTxt}!`, 'ally');
+                  }
+                }
+                skillHits.push(hitRec);
+              });
+
+              if (totalAllyDrain > 0) {
+                ally.hp = Math.min(ally.maxHp, ally.hp + totalAllyDrain);
+                skillHits.push({ targetId: ally.id, amount: totalAllyDrain, isHeal: true, color: '#4ade80' });
+              }
+
+              pushEvent({
+                actorSide: 'ally',
+                actorId: ally.id,
+                actorName: ally.name,
+                label: chosenSkill.name,
+                motion,
+                vfx,
+                color: chosenSkill.color,
+                isAoe: chosenSkill.aoeRadius > 0 && targets.length > 1,
+                hits: skillHits,
+              });
+              processDeaths();
+            }
+          }
+        }
+      }
+
+      if (usedJobSkill) continue;
+
+      // Fallback basic Support heal if non-job ally or heal skill on cooldown
+      if ((ally.jobId === 'cleric' || tactic === 'support') && player.hp < player.maxHp * 0.65) {
+        const heal = (ally.jobId === 'cleric' ? 22 : 13) + player.baseLevel * 2;
+        player.hp = Math.min(player.maxHp, player.hp + heal);
+        audio.heal();
+        addLine(`${ally.name} mends your wounds for +${heal} HP!`, 'ally');
+        pushEvent({
+          actorSide: 'ally',
+          actorId: ally.id,
+          actorName: ally.name,
+          label: 'Party Mend',
+          motion: 'heal',
+          vfx: 'heal',
+          color: '#fde047',
+          hits: [{ targetId: 'player', amount: heal, isHeal: true, color: '#4ade80' }],
+        });
+        if (ally.jobId === 'cleric') continue;
+      }
+
+      const tgt = aliveEnemies.find((e) => e.id === selectedTarget.id) || aliveEnemies[0];
+      const tgtDef = getEffectiveMobDef(tgt, false);
+      const mult = tactic === 'aggressive' ? 1.1 : tactic === 'defensive' ? 0.78 : 0.88;
+      const dmg = Math.max(4, Math.round(allyAtk * mult - tgtDef * 0.48 + (Math.random() * 5 - 2)));
+      const res = applyDamageToMob(tgt, dmg);
+      const shNote = res.shieldBroken ? 'SHIELD BROKEN!' : res.shieldAbsorbed > 0 ? `Shield -${res.shieldAbsorbed}` : undefined;
+      addLine(
+        `${ally.name} [${tactic === 'aggressive' ? 'Aggressive' : tactic === 'defensive' ? 'Defensive' : 'Support'}] strikes ${tgt.name} (-${dmg} DMG${shNote ? ` · ${shNote}` : ''})!`,
+        'ally'
+      );
       pushEvent({
         actorSide: 'ally',
         actorId: ally.id,
         actorName: ally.name,
-        label: 'Party Mend',
-        motion: 'heal',
-        vfx: 'heal',
-        color: '#fde047',
-        hits: [{ targetId: 'player', amount: heal, isHeal: true, color: '#4ade80' }],
+        label: ally.range > 1 ? 'Ally Volley' : 'Ally Strike',
+        motion: ally.range > 1 ? 'ranged' : 'lunge',
+        vfx: ally.range > 1 ? 'arrow' : 'slash',
+        color: '#38bdf8',
+        hits: [{ targetId: tgt.id, amount: dmg, statusText: shNote }],
       });
-      if (ally.jobId === 'cleric') continue;
+      processDeaths();
     }
 
-    const tgt = aliveEnemies.find((e) => e.id === selectedTarget.id) || aliveEnemies[0];
-    const allyAtkPct = getStatusPower(ally.statuses, 'buff_str');
-    const allyAtk = Math.round(ally.atk * (1 + allyAtkPct / 100));
-    const tgtDef = getEffectiveMobDef(tgt, false);
-    const mult = tactic === 'aggressive' ? 1.1 : tactic === 'defensive' ? 0.78 : 0.88;
-    const dmg = Math.max(4, Math.round(allyAtk * mult - tgtDef * 0.48 + (Math.random() * 5 - 2)));
-    const res = applyDamageToMob(tgt, dmg);
-    const shNote = res.shieldBroken ? 'SHIELD BROKEN!' : res.shieldAbsorbed > 0 ? `Shield -${res.shieldAbsorbed}` : undefined;
-    addLine(
-      `${ally.name} [${tactic === 'aggressive' ? 'Aggressive' : tactic === 'defensive' ? 'Defensive' : 'Support'}] strikes ${tgt.name} (-${dmg} DMG${shNote ? ` · ${shNote}` : ''})!`,
-      'ally'
-    );
-    pushEvent({
-      actorSide: 'ally',
-      actorId: ally.id,
-      actorName: ally.name,
-      label: ally.range > 1 ? 'Ally Volley' : 'Ally Strike',
-      motion: ally.range > 1 ? 'ranged' : 'lunge',
-      vfx: ally.range > 1 ? 'arrow' : 'slash',
-      color: '#38bdf8',
-      hits: [{ targetId: tgt.id, amount: dmg, statusText: shNote }],
-    });
-    processDeaths();
-  }
+    if (aliveEnemies.length === 0) {
+      audio.levelUp();
+      return {
+        ...battle,
+        isGuarding: false,
+        phase: 'player_turn',
+        pendingPlayerWasHardCC: false,
+        pendingEnemyQueue: undefined,
+        pendingAllyDefensiveCover: undefined,
+        status: 'victory',
+        victorySummary: totalVictory,
+        lastTurnEvents: turnEvents,
+        turnSeq: (battle.turnSeq || 0) + 1,
+        log: [...newLog, makeBattleLog('VICTORY! Your party defeated all enemies!', 'loot')].slice(-40),
+      };
+    }
 
-  if (aliveEnemies.length === 0) {
-    audio.levelUp();
-    return {
-      ...battle,
-      isGuarding: false,
-      phase: 'player_turn',
-      pendingPlayerWasHardCC: false,
-      status: 'victory',
-      victorySummary: totalVictory,
-      lastTurnEvents: turnEvents,
-      turnSeq: (battle.turnSeq || 0) + 1,
-      log: [...newLog, makeBattleLog('VICTORY! Your party defeated all enemies!', 'loot')].slice(-40),
-    };
+    enemyQueue = aliveEnemies.map((e) => e.id);
+
+    // If allies performed actions, let ally animations resolve first before Enemy #1 strikes 1s later
+    if (turnEvents.length > 0) {
+      return {
+        ...battle,
+        phase: 'enemy_pending',
+        pendingEnemyQueue: enemyQueue,
+        pendingAllyDefensiveCover: allyDefensiveCover,
+        victorySummary: totalVictory,
+        lastTurnEvents: turnEvents,
+        turnSeq: (battle.turnSeq || 0) + 1,
+        log: newLog.slice(-40),
+      };
+    }
+  } else {
+    enemyQueue = [...(battle.pendingEnemyQueue || [])];
   }
 
   // Re-evaluate player derived stats after player's own buff skills this turn!
   const liveD = getDerivedStats(player);
 
-  // === 3. ENEMY TURN PHASE (WITH TACTICAL DISRUPTIVE SKILLS) ===
+  // === 3. ENEMY TURN PHASE (1 ENEMY PER 1-SECOND STEP SO DAMAGE RESOLVES SEQUENTIALLY) ===
   const playerStealthed = hasStatus(player.statuses, 'stealth');
-  for (const mob of [...aliveEnemies]) {
+  let actingMob: MonsterEntity | undefined;
+  while (enemyQueue.length > 0 && !actingMob) {
+    const nextId = enemyQueue.shift()!;
+    const found = battle.enemies.find((e) => e.id === nextId && e.hp > 0);
+    if (found) actingMob = found;
+  }
+
+  for (const mob of actingMob ? [actingMob] : []) {
     if (mob.hp <= 0) continue;
 
     let dotTotal = 0;
@@ -4140,19 +5071,74 @@ export function executeBattleEnemyPhase(
           : '#fb7185';
 
     const aliveAllies = player.allies.filter((a) => a.hp > 0);
-    const hitAlly =
-      !isSignature &&
-      !mobSkill?.isAoe &&
-      !hasStatus(mob.statuses, 'taunt') &&
-      aliveAllies.length > 0 &&
-      (playerStealthed || Math.random() < (allyDefensiveCover ? 0.42 : 0.25));
+    const isEnemyAoe = !!mobSkill?.isAoe && aliveAllies.length > 0;
 
-    if (hitAlly) {
-      const al = aliveAllies[Math.floor(Math.random() * aliveAllies.length)];
-      const alMult = al.tactic === 'defensive' ? 0.8 : 1.0;
-      const dmg = Math.max(2, Math.round((rawOff - al.def * 0.5) * alMult));
-      al.hp = Math.max(0, al.hp - dmg);
-      addLine(`${mob.name} uses ${actionLabel} on ${al.name} for ${dmg} damage!`, 'enemy');
+    // Random targeting across all alive party members (Player + Allies) when not taunted & not AoE
+    let chosenAllyTarget: AllyEntity | null = null;
+    if (!isEnemyAoe && !hasStatus(mob.statuses, 'taunt') && aliveAllies.length > 0) {
+      const pool: { ally: AllyEntity | null; weight: number }[] = [];
+      if (!playerStealthed) {
+        pool.push({ ally: null, weight: 1.0 });
+      }
+      aliveAllies.forEach((al) => {
+        pool.push({ ally: al, weight: al.tactic === 'defensive' ? 1.35 : 1.0 });
+      });
+      const totalWeight = pool.reduce((s, p) => s + p.weight, 0);
+      let roll = Math.random() * totalWeight;
+      for (const entry of pool) {
+        roll -= entry.weight;
+        if (roll <= 0) {
+          chosenAllyTarget = entry.ally;
+          break;
+        }
+      }
+    }
+
+    const applyAllyIncomingHit = (al: AllyEntity, dmgScale = 1.0): BattleAnimHit => {
+      const alDefBuff = getStatusPower(al.statuses, 'buff_def');
+      const alEffDef = Math.round(al.def * (1 + alDefBuff / 100));
+      const alMult = (al.tactic === 'defensive' ? 0.8 : 1.0) * dmgScale;
+      let dmg = Math.max(2, Math.round((rawOff - alEffDef * 0.5) * alMult + (Math.random() * 3 - 1)));
+      let blockedAll = false;
+      const alShield = al.statuses.find((s) => s.type === 'shield');
+      if (alShield && alShield.power > 0) {
+        const absorbed = Math.min(alShield.power, dmg);
+        alShield.power -= absorbed;
+        dmg -= absorbed;
+        if (dmg <= 0) blockedAll = true;
+        if (alShield.power <= 0) {
+          al.statuses = al.statuses.filter((s) => s.type !== 'shield');
+        }
+      }
+      if (dmg > 0) {
+        al.hp = Math.max(0, al.hp - dmg);
+        addLine(`${mob.name} uses ${actionLabel} on ${al.name} for ${dmg} damage!`, 'enemy');
+        if (al.hp <= 0) {
+          addLine(`${al.name} fell in battle!`, 'enemy');
+        }
+      } else {
+        addLine(`${al.name}'s Shield absorbed ${mob.name}'s ${actionLabel}!`, 'ally');
+      }
+      return {
+        targetId: al.id,
+        amount: dmg > 0 ? dmg : undefined,
+        isBlock: blockedAll,
+        statusText: blockedAll ? 'BLOCKED!' : undefined,
+        color: blockedAll ? '#60a5fa' : '#f87171',
+      };
+    };
+
+    if (chosenAllyTarget) {
+      const al = chosenAllyTarget;
+      audio.hit();
+      const alHit = applyAllyIncomingHit(al, 1.0);
+      const evtHits: BattleAnimHit[] = [alHit];
+      if (mobSkill?.lifestealPct && (alHit.amount || 0) > 0) {
+        const mHeal = Math.max(3, Math.round(((alHit.amount || 0) * mobSkill.lifestealPct) / 100));
+        mob.hp = Math.min(mob.maxHp, mob.hp + mHeal);
+        addLine(`${mob.name} leeched +${mHeal} HP!`, 'enemy');
+        evtHits.push({ targetId: mob.id, amount: mHeal, isHeal: true, color: '#c084fc' });
+      }
       pushEvent({
         actorSide: 'enemy',
         actorId: mob.id,
@@ -4161,11 +5147,8 @@ export function executeBattleEnemyPhase(
         motion: mobMotion,
         vfx: mobVfx,
         color: mobColor,
-        hits: [{ targetId: al.id, amount: dmg }],
+        hits: evtHits,
       });
-      if (al.hp <= 0) {
-        addLine(`${al.name} fell in battle!`, 'enemy');
-      }
     } else if (!playerStealthed) {
       if (!isSignature && Math.random() * 100 < liveD.dodgeChance) {
         addLine(`You DODGED ${mob.name}'s ${actionLabel}!`, 'player');
@@ -4186,10 +5169,13 @@ export function executeBattleEnemyPhase(
       const hasActiveShield = !!(shieldSt && shieldSt.power > 0);
 
       const basePierceChance =
-        mob.tier === 'boss' ? 0.48 : mob.tier === 'elite' ? 0.38 : 0.26;
+        mob.tier === 'boss' ? 0.48 : mob.tier === 'elite' ? 0.38 : 0.10;
       const archetypePierceBonus =
-        (mobSkill ? 0.12 : 0) +
-        (mob.ai === 'ranged' || mob.ai === 'caster' || tpl?.isUndead ? 0.06 : 0);
+        mob.tier === 'normal'
+          ? (mobSkill ? 0.05 : 0) +
+            (mob.ai === 'ranged' || mob.ai === 'caster' || tpl?.isUndead ? 0.03 : 0)
+          : (mobSkill ? 0.12 : 0) +
+            (mob.ai === 'ranged' || mob.ai === 'caster' || tpl?.isUndead ? 0.06 : 0);
       const isArmorPierce =
         (liveD.def > 0 || hasActiveShield) &&
         Math.random() < Math.min(0.75, basePierceChance + archetypePierceBonus);
@@ -4213,11 +5199,19 @@ export function executeBattleEnemyPhase(
       }
 
       let blockedAll = false;
-      let bypassedShield = false;
+      let pierceShieldAbsorbed = 0;
+      let piercedThroughShield = false;
       if (hasActiveShield && shieldSt) {
         if (isArmorPierce) {
-          // Piercing strikes ignore player Shield and hit HP directly
-          bypassedShield = true;
+          // Piercing strikes: 50% absorbed by Shield, remaining 50% pierces straight through to HP
+          const shieldablePortion = Math.floor(dmg * 0.5);
+          pierceShieldAbsorbed = Math.min(shieldSt.power, shieldablePortion);
+          shieldSt.power -= pierceShieldAbsorbed;
+          dmg -= pierceShieldAbsorbed;
+          piercedThroughShield = true;
+          if (shieldSt.power <= 0) {
+            player.statuses = player.statuses.filter((s) => s.type !== 'shield');
+          }
         } else {
           const absorbed = Math.min(shieldSt.power, dmg);
           shieldSt.power -= absorbed;
@@ -4232,10 +5226,9 @@ export function executeBattleEnemyPhase(
       const evtHits: BattleAnimHit[] = [];
       const extraTags: string[] = [];
 
-      if (bypassedShield && totalDefIgnored > 0) {
-        extraTags.push(`PIERCE! BYPASSED SHIELD · -${totalDefIgnored} DEF`);
-      } else if (bypassedShield) {
-        extraTags.push('PIERCE! BYPASSED SHIELD');
+      if (piercedThroughShield) {
+        const shNote = pierceShieldAbsorbed > 0 ? `Shield -${pierceShieldAbsorbed}` : 'Shield Broken';
+        extraTags.push(`PIERCE 50% (${shNote})`);
       } else if (isArmorPierce && totalDefIgnored > 0) {
         extraTags.push(`PIERCE -${totalDefIgnored} DEF`);
       }
@@ -4243,11 +5236,11 @@ export function executeBattleEnemyPhase(
       if (dmg > 0) {
         player.hp = Math.max(0, player.hp - dmg);
         audio.hit();
-        if (bypassedShield) {
+        if (piercedThroughShield) {
           const defNote =
-            totalDefIgnored > 0 ? ` & -${totalDefIgnored} DEF` : '';
+            totalDefIgnored > 0 ? `, -${totalDefIgnored} DEF` : '';
           addLine(
-            `${mob.name} lands a PIERCING ${actionLabel} (bypasses Shield${defNote}) for ${dmg} direct HP damage!`,
+            `${mob.name} lands a PIERCING ${actionLabel} (50% blocked by Shield -${pierceShieldAbsorbed}${defNote}) for ${dmg} HP damage!`,
             'enemy'
           );
         } else if (isArmorPierce && totalDefIgnored > 0) {
@@ -4307,6 +5300,12 @@ export function executeBattleEnemyPhase(
         color: blockedAll ? '#60a5fa' : '#f87171',
       });
 
+      if (isEnemyAoe) {
+        aliveAllies.forEach((al) => {
+          evtHits.push(applyAllyIncomingHit(al, 0.85));
+        });
+      }
+
       pushEvent({
         actorSide: 'enemy',
         actorId: mob.id,
@@ -4316,6 +5315,26 @@ export function executeBattleEnemyPhase(
         vfx: mobVfx,
         color: mobColor,
         isAoe: !!mobSkill?.isAoe,
+        hits: evtHits,
+      });
+    } else if (isEnemyAoe) {
+      // Player is stealthed, but AoE still hits alive allies
+      audio.hit();
+      const evtHits: BattleAnimHit[] = [
+        { targetId: 'player', isMiss: true, statusText: 'Stealth', color: '#818cf8' },
+      ];
+      aliveAllies.forEach((al) => {
+        evtHits.push(applyAllyIncomingHit(al, 0.85));
+      });
+      pushEvent({
+        actorSide: 'enemy',
+        actorId: mob.id,
+        actorName: mob.name,
+        label: actionLabel,
+        motion: mobMotion,
+        vfx: mobVfx,
+        color: mobColor,
+        isAoe: true,
         hits: evtHits,
       });
     } else {
@@ -4342,6 +5361,38 @@ export function executeBattleEnemyPhase(
     }
   });
   player.allies = player.allies.filter((a) => a.hp > 0);
+
+  if (player.hp <= 0) {
+    return {
+      ...battle,
+      round: battle.round + 1,
+      isGuarding: false,
+      phase: 'player_turn',
+      pendingPlayerWasHardCC: false,
+      pendingEnemyQueue: undefined,
+      pendingAllyDefensiveCover: undefined,
+      status: 'defeat',
+      lastTurnEvents: turnEvents,
+      turnSeq: (battle.turnSeq || 0) + 1,
+      log: [...newLog, makeBattleLog('You fell in battle...', 'enemy')].slice(-40),
+    };
+  }
+
+  const remainingQueue = enemyQueue.filter((id) =>
+    battle.enemies.some((e) => e.id === id && e.hp > 0)
+  );
+  if (remainingQueue.length > 0 && aliveEnemies.length > 0) {
+    return {
+      ...battle,
+      phase: 'enemy_pending',
+      pendingEnemyQueue: remainingQueue,
+      pendingAllyDefensiveCover: allyDefensiveCover,
+      victorySummary: totalVictory,
+      lastTurnEvents: turnEvents,
+      turnSeq: (battle.turnSeq || 0) + 1,
+      log: newLog.slice(-40),
+    };
+  }
 
   // === 4. END-OF-ROUND TICKS & PASSIVE REGEN ===
   Object.keys(player.cooldowns).forEach((k) => {
@@ -4382,6 +5433,8 @@ export function executeBattleEnemyPhase(
       isGuarding: false,
       phase: 'player_turn',
       pendingPlayerWasHardCC: false,
+      pendingEnemyQueue: undefined,
+      pendingAllyDefensiveCover: undefined,
       status: 'defeat',
       lastTurnEvents: turnEvents,
       turnSeq: (battle.turnSeq || 0) + 1,
@@ -4397,6 +5450,8 @@ export function executeBattleEnemyPhase(
       isGuarding: false,
       phase: 'player_turn',
       pendingPlayerWasHardCC: false,
+      pendingEnemyQueue: undefined,
+      pendingAllyDefensiveCover: undefined,
       status: 'victory',
       victorySummary: totalVictory,
       lastTurnEvents: turnEvents,
@@ -4416,6 +5471,8 @@ export function executeBattleEnemyPhase(
     isGuarding: false,
     phase: 'player_turn',
     pendingPlayerWasHardCC: false,
+    pendingEnemyQueue: undefined,
+    pendingAllyDefensiveCover: undefined,
     victorySummary: totalVictory,
     lastTurnEvents: turnEvents,
     turnSeq: (battle.turnSeq || 0) + 1,
@@ -4429,11 +5486,13 @@ export function executeBattleAction(
   battle: BattleEncounter,
   action: BattleAction
 ): BattleEncounter {
-  const afterPlayer = executeBattlePlayerPhase(player, world, battle, action);
-  if (afterPlayer.status === 'active' && afterPlayer.phase === 'enemy_pending') {
-    return executeBattleEnemyPhase(player, world, afterPlayer);
+  let state = executeBattlePlayerPhase(player, world, battle, action);
+  let guard = 0;
+  while (state.status === 'active' && state.phase === 'enemy_pending' && guard < 12) {
+    state = executeBattleEnemyPhase(player, world, state);
+    guard += 1;
   }
-  return afterPlayer;
+  return state;
 }
 
 export function respawnPlayerInTown(player: PlayerState, world: WorldState) {

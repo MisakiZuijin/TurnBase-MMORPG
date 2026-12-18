@@ -22,6 +22,7 @@ import {
   FxSink,
   GameBundle,
   hasSavedGame,
+  interactNearby,
   loadGame,
   movePlayerStep,
   pushLog,
@@ -43,7 +44,7 @@ import {
   renderHD2DWorld,
   screenToTile,
 } from './engine/renderer';
-import { audio } from './engine/audio';
+import { audio, getRegionBgmTrack } from './engine/audio';
 import { TitleScreen } from './components/TitleScreen';
 import { HUD } from './components/HUD';
 import { GameModals } from './components/GameModals';
@@ -292,6 +293,30 @@ export default function App() {
     [activeModal, commitTurnEnd, fxSink, startBattle, stopAutoWalk, syncHud]
   );
 
+  const handleInteractOrWait = useCallback(() => {
+    if (screenRef.current !== 'PLAYING' || activeModal || battleRef.current) return;
+    stopAutoWalk();
+    const { player, world } = gameRef.current;
+    const res = interactNearby(player, world, fxSink());
+    if (res.talkedNpc) {
+      setActiveNpc(res.talkedNpc);
+      setActiveModal('npc');
+      syncHud();
+      return;
+    }
+    if (res.openedChest) {
+      setActiveChest(res.openedChest);
+      setActiveModal('chest');
+      syncHud();
+      return;
+    }
+    if (res.acted || res.nothingNearby) {
+      commitTurnEnd();
+    } else {
+      syncHud();
+    }
+  }, [activeModal, commitTurnEnd, fxSink, stopAutoWalk, syncHud]);
+
   const handleSelectSkill = useCallback(
     (_skill: SkillDef) => {
       stopAutoWalk();
@@ -529,8 +554,7 @@ export default function App() {
 
       if (code === ow.interact) {
         e.preventDefault();
-        stopAutoWalk();
-        commitTurnEnd();
+        handleInteractOrWait();
       } else {
         const quickCodes = [ow.quickSlot1, ow.quickSlot2, ow.quickSlot3, ow.quickSlot4];
         const qIdx = quickCodes.indexOf(code);
@@ -569,6 +593,7 @@ export default function App() {
     clearHeldMovement,
     clearTargeting,
     commitTurnEnd,
+    handleInteractOrWait,
     handleRestCampfire,
     handleStep,
     handleUseItemTemplate,
@@ -699,11 +724,44 @@ export default function App() {
 
   const toggleMute = () => {
     const next = !muted;
-    audio.muted = next;
+    audio.setMuted(next);
     setMuted(next);
   };
 
   const { player, world } = gameRef.current;
+  const activeRegion = world.regions[player.regionId];
+  const battleTierKey =
+    battle && battle.status === 'active'
+      ? battle.enemies.some((e) => e.tier === 'boss')
+        ? 'boss'
+        : battle.enemies.some((e) => e.tier === 'elite')
+          ? 'elite'
+          : 'normal'
+      : null;
+
+  useEffect(() => {
+    if (muted) {
+      audio.setMuted(true);
+      return;
+    }
+    if (screen === 'GAME_OVER') {
+      audio.setBgmTrack(null);
+      return;
+    }
+    if (screen === 'TITLE' || screen === 'CREATE') {
+      audio.setBgmTrack('title');
+      return;
+    }
+    if (battleTierKey === 'boss') {
+      audio.setBgmTrack('battle_boss');
+    } else if (battleTierKey === 'elite') {
+      audio.setBgmTrack('battle_elite');
+    } else if (battleTierKey === 'normal') {
+      audio.setBgmTrack('battle_normal');
+    } else if (activeRegion) {
+      audio.setBgmTrack(getRegionBgmTrack(activeRegion.id, activeRegion.biome));
+    }
+  }, [screen, battleTierKey, activeRegion?.id, activeRegion?.biome, muted]);
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#0d0b09]">
@@ -752,10 +810,7 @@ export default function App() {
             onSelectSkill={handleSelectSkill}
             onUseQuickSlot={handleUseItemTemplate}
             onCancelTarget={clearTargeting}
-            onWaitTurn={() => {
-              stopAutoWalk();
-              commitTurnEnd();
-            }}
+            onWaitTurn={handleInteractOrWait}
             onRestCampfire={handleRestCampfire}
           />
 
