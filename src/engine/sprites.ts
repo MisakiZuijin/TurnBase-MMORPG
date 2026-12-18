@@ -1,0 +1,1267 @@
+// Procedural pixel-art matrix sprite engine using Offscreen / HTMLCanvasElement
+// Zero external URLs; crisp pixelated rendering for characters, monsters, chests, props, and icons.
+
+export type Palette = Record<string, string>;
+
+const spriteCache = new Map<string, HTMLCanvasElement>();
+const dataUrlCache = new Map<string, string>();
+
+function buildPixelCanvas(grid: string[], palette: Palette, scale = 1): HTMLCanvasElement {
+  const height = grid.length;
+  const width = grid[0]?.length || 16;
+  const canvas = document.createElement('canvas');
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+  ctx.imageSmoothingEnabled = false;
+
+  for (let y = 0; y < height; y++) {
+    const row = grid[y];
+    for (let x = 0; x < row.length; x++) {
+      const ch = row[x];
+      if (ch === '.' || ch === ' ') continue;
+      const color = palette[ch];
+      if (!color) continue;
+      ctx.fillStyle = color;
+      ctx.fillRect(x * scale, y * scale, scale, scale);
+    }
+  }
+  return canvas;
+}
+
+// 16x18 Humanoid pixel-art chassis customized by job / NPC
+function createHumanoidGrid(
+  hatStyle: 'helm' | 'hood' | 'wizard' | 'crown' | 'bandana' | 'hair' | 'mitre' | 'feather',
+  weaponStyle: 'sword' | 'axe' | 'bow' | 'dagger' | 'staff' | 'mace' | 'flask' | 'grimoire' | 'hammer' | 'lute' | 'none'
+): string[] {
+  const base = [
+    '................',
+    '.....HHHHHH.....',
+    '....HHHHHHHH....',
+    '....HHSSSSHH....',
+    '....HSEESEH.....',
+    '.....SSSSSS.....',
+    '....CCCCCCCC....',
+    '...CCAABBACC....',
+    '...CCABBBACC....',
+    '...SSABBBASS....',
+    '...SSABBBASS....',
+    '.....BBBBBB.....',
+    '.....DD..DD.....',
+    '.....DD..DD.....',
+    '.....LL..LL.....',
+    '....LLL..LLL....',
+    '................',
+    '................',
+  ].map((r) => r.split(''));
+
+  const set = (x: number, y: number, ch: string) => {
+    if (y >= 0 && y < base.length && x >= 0 && x < 16) base[y][x] = ch;
+  };
+
+  if (hatStyle === 'wizard') {
+    set(7, 0, 'H'); set(8, 0, 'H');
+    set(6, 1, 'H'); set(7, 1, 'H'); set(8, 1, 'H'); set(9, 1, 'H');
+    set(3, 2, 'H'); set(12, 2, 'H');
+  } else if (hatStyle === 'helm') {
+    for (let x = 5; x <= 10; x++) set(x, 1, 'M');
+    for (let x = 4; x <= 11; x++) set(x, 2, 'M');
+    set(7, 0, 'G'); set(8, 0, 'G');
+    set(5, 3, 'M'); set(10, 3, 'M');
+  } else if (hatStyle === 'hood') {
+    for (let x = 4; x <= 11; x++) set(x, 1, 'C');
+    set(3, 2, 'C'); set(12, 2, 'C');
+    set(3, 3, 'C'); set(12, 3, 'C');
+    set(4, 4, 'C'); set(11, 4, 'C');
+  } else if (hatStyle === 'mitre') {
+    set(7, 0, 'G'); set(8, 0, 'G');
+    set(6, 1, 'H'); set(7, 1, 'G'); set(8, 1, 'G'); set(9, 1, 'H');
+  } else if (hatStyle === 'feather') {
+    set(11, 0, 'G'); set(12, 0, 'G'); set(11, 1, 'G');
+    for (let x = 4; x <= 11; x++) set(x, 2, 'H');
+  } else if (hatStyle === 'bandana') {
+    for (let x = 4; x <= 11; x++) set(x, 2, 'G');
+    set(12, 2, 'G'); set(13, 3, 'G');
+  }
+
+  // Weapon overlays
+  if (weaponStyle === 'sword') {
+    // Sword right + shield left
+    set(13, 3, 'W'); set(13, 4, 'W'); set(13, 5, 'W'); set(13, 6, 'W'); set(13, 7, 'W');
+    set(12, 8, 'G'); set(13, 8, 'G'); set(14, 8, 'G'); set(13, 9, 'L');
+    // Shield
+    set(1, 7, 'M'); set(2, 7, 'M'); set(1, 8, 'M'); set(2, 8, 'G'); set(1, 9, 'M'); set(2, 9, 'M'); set(2, 10, 'M');
+  } else if (weaponStyle === 'axe') {
+    for (let y = 3; y <= 10; y++) set(13, y, 'L');
+    set(11, 3, 'W'); set(12, 3, 'W'); set(14, 3, 'W');
+    set(11, 4, 'W'); set(12, 4, 'W'); set(14, 4, 'W'); set(15, 4, 'W');
+    set(12, 5, 'W'); set(14, 5, 'W');
+  } else if (weaponStyle === 'bow') {
+    set(13, 3, 'L'); set(14, 4, 'L'); set(14, 5, 'L'); set(14, 6, 'L');
+    set(14, 7, 'L'); set(14, 8, 'L'); set(13, 9, 'L');
+    set(12, 4, 'W'); set(12, 5, 'W'); set(12, 6, 'W'); set(12, 7, 'W'); set(12, 8, 'W');
+  } else if (weaponStyle === 'dagger') {
+    set(13, 6, 'W'); set(13, 7, 'W'); set(13, 8, 'W'); set(13, 9, 'G');
+    set(2, 7, 'W'); set(2, 8, 'W'); set(2, 9, 'G');
+  } else if (weaponStyle === 'staff') {
+    for (let y = 3; y <= 12; y++) set(13, y, 'L');
+    set(12, 2, 'G'); set(13, 1, 'G'); set(14, 2, 'G'); set(13, 2, 'W');
+  } else if (weaponStyle === 'mace') {
+    for (let y = 6; y <= 10; y++) set(13, y, 'L');
+    set(12, 4, 'G'); set(13, 4, 'G'); set(14, 4, 'G');
+    set(12, 5, 'W'); set(13, 5, 'G'); set(14, 5, 'W');
+  } else if (weaponStyle === 'flask') {
+    set(13, 7, 'W'); set(12, 8, 'G'); set(13, 8, 'G'); set(14, 8, 'G');
+    set(12, 9, 'G'); set(13, 9, 'W'); set(14, 9, 'G');
+    set(2, 8, 'W'); set(2, 9, 'L');
+  } else if (weaponStyle === 'grimoire') {
+    set(12, 6, 'G'); set(13, 6, 'G'); set(14, 6, 'G');
+    set(12, 7, 'G'); set(13, 7, 'W'); set(14, 7, 'G');
+    set(12, 8, 'G'); set(13, 8, 'G'); set(14, 8, 'G');
+    for (let y = 4; y <= 11; y++) set(2, y, 'L');
+    set(2, 3, 'W');
+  } else if (weaponStyle === 'hammer') {
+    for (let y = 5; y <= 11; y++) set(13, y, 'L');
+    set(11, 3, 'M'); set(12, 3, 'M'); set(13, 3, 'M'); set(14, 3, 'M'); set(15, 3, 'M');
+    set(11, 4, 'W'); set(12, 4, 'M'); set(13, 4, 'M'); set(14, 4, 'M'); set(15, 4, 'W');
+  } else if (weaponStyle === 'lute') {
+    set(13, 4, 'L'); set(13, 5, 'L'); set(13, 6, 'L');
+    set(12, 7, 'G'); set(13, 7, 'G'); set(14, 7, 'G');
+    set(12, 8, 'G'); set(13, 8, 'W'); set(14, 8, 'G');
+    set(12, 9, 'G'); set(13, 9, 'G'); set(14, 9, 'G');
+  }
+
+  return base.map((r) => r.join(''));
+}
+
+const JOB_SPRITE_DEFS: Record<string, { grid: string[]; palette: Palette }> = {
+  job_knight: {
+    grid: createHumanoidGrid('helm', 'sword'),
+    palette: { H: '#94a3b8', M: '#cbd5e1', S: '#f1c6a0', E: '#1e293b', C: '#1d4ed8', A: '#94a3b8', B: '#475569', D: '#334155', L: '#451a03', G: '#eab308', W: '#f8fafc' },
+  },
+  job_berserker: {
+    grid: createHumanoidGrid('bandana', 'axe'),
+    palette: { H: '#7c2d12', M: '#b91c1c', S: '#e8b48a', E: '#1c1917', C: '#991b1b', A: '#7f1d1d', B: '#451a03', D: '#292524', L: '#78350f', G: '#dc2626', W: '#e2e8f0' },
+  },
+  job_ranger: {
+    grid: createHumanoidGrid('hood', 'bow'),
+    palette: { H: '#15803d', M: '#166534', S: '#f0c49a', E: '#1e293b', C: '#166534', A: '#15803d', B: '#3f6212', D: '#365314', L: '#713f12', G: '#a3e635', W: '#f1f5f9' },
+  },
+  job_rogue: {
+    grid: createHumanoidGrid('hood', 'dagger'),
+    palette: { H: '#1e1b4b', M: '#312e81', S: '#e9c09d', E: '#f43f5e', C: '#1e1b4b', A: '#312e81', B: '#0f172a', D: '#1e293b', L: '#0f172a', G: '#c084fc', W: '#e2e8f0' },
+  },
+  job_mage: {
+    grid: createHumanoidGrid('wizard', 'staff'),
+    palette: { H: '#3b0764', M: '#6b21a8', S: '#f5cfa8', E: '#0f172a', C: '#581c87', A: '#7e22ce', B: '#3b0764', D: '#2e1065', L: '#78350f', G: '#38bdf8', W: '#e0f2fe' },
+  },
+  job_cleric: {
+    grid: createHumanoidGrid('mitre', 'mace'),
+    palette: { H: '#f8fafc', M: '#e2e8f0', S: '#f2c8a2', E: '#1e293b', C: '#f1f5f9', A: '#cbd5e1', B: '#94a3b8', D: '#64748b', L: '#78350f', G: '#facc15', W: '#fef08a' },
+  },
+  job_alchemist: {
+    grid: createHumanoidGrid('hair', 'flask'),
+    palette: { H: '#0f766e', M: '#14b8a6', S: '#f1c7a1', E: '#0f172a', C: '#115e59', A: '#0d9488', B: '#3f3f46', D: '#27272a', L: '#573b22', G: '#4ade80', W: '#bbf7d0' },
+  },
+  job_necromancer: {
+    grid: createHumanoidGrid('hood', 'grimoire'),
+    palette: { H: '#09090b', M: '#27272a', S: '#d4d4d8', E: '#a855f7', C: '#18181b', A: '#3f3f46', B: '#09090b', D: '#18181b', L: '#27272a', G: '#9333ea', W: '#4ade80' },
+  },
+  job_blacksmith: {
+    grid: createHumanoidGrid('bandana', 'hammer'),
+    palette: { H: '#44403c', M: '#78716c', S: '#d99e73', E: '#1c1917', C: '#7c2d12', A: '#57534e', B: '#292524', D: '#1c1917', L: '#5c2d0e', G: '#f97316', W: '#e7e5e4' },
+  },
+  job_bard: {
+    grid: createHumanoidGrid('feather', 'lute'),
+    palette: { H: '#be123c', M: '#e11d48', S: '#f5cca6', E: '#1e293b', C: '#9f1239', A: '#e11d48', B: '#881337', D: '#4c0519', L: '#78350f', G: '#fbbf24', W: '#fef3c7' },
+  },
+  npc_innkeeper: {
+    grid: createHumanoidGrid('hair', 'none'),
+    palette: { H: '#78350f', M: '#92400e', S: '#f3c9a4', E: '#1c1917', C: '#b45309', A: '#fef3c7', B: '#78350f', D: '#451a03', L: '#292524', G: '#f59e0b', W: '#fffbeb' },
+  },
+  npc_guild: {
+    grid: createHumanoidGrid('crown', 'sword'),
+    palette: { H: '#d97706', M: '#f59e0b', S: '#edc098', E: '#1c1917', C: '#7c2d12', A: '#b45309', B: '#451a03', D: '#292524', L: '#451a03', G: '#facc15', W: '#f8fafc' },
+  },
+  npc_merchant: {
+    grid: createHumanoidGrid('feather', 'none'),
+    palette: { H: '#047857', M: '#059669', S: '#f0c49a', E: '#1c1917', C: '#065f46', A: '#d97706', B: '#064e3b', D: '#1f2937', L: '#451a03', G: '#fbbf24', W: '#fef3c7' },
+  },
+  npc_blacksmith: {
+    grid: createHumanoidGrid('bandana', 'hammer'),
+    palette: { H: '#292524', M: '#78716c', S: '#d49a6a', E: '#1c1917', C: '#57534e', A: '#44403c', B: '#292524', D: '#1c1917', L: '#451a03', G: '#fb923c', W: '#e7e5e4' },
+  },
+  ally_skeleton: {
+    grid: [
+      '................',
+      '.....WWWWWW.....',
+      '....WWWWWWWW....',
+      '....WDDWWDDW....',
+      '....WWWWWWWW....',
+      '.....W.WW.W.....',
+      '....WWWWW.......',
+      '...WW.WWWW..S...',
+      '...W..WWWW..S...',
+      '.....WWWWWW.S...',
+      '......W..W..G...',
+      '.....WW..WW.....',
+      '.....W....W.....',
+      '.....W....W.....',
+      '....WW....WW....',
+      '................',
+    ],
+    palette: { W: '#e2e8f0', D: '#3b0764', S: '#cbd5e1', G: '#a855f7' },
+  },
+};
+
+const MONSTER_SPRITE_DEFS: Record<string, { grid: string[]; palette: Palette }> = {
+  mob_slime: {
+    grid: [
+      '................',
+      '................',
+      '................',
+      '................',
+      '.....GGGGGG.....',
+      '...GGLLLLGGGG...',
+      '..GGLLGGGGGGGG..',
+      '..GGLGGGGGGGGG..',
+      '.GGGGDDGGGGDDGG.',
+      '.GGGGDDGGGGDDGG.',
+      '.GGGGGGGGGGGGGG.',
+      '.GGDDDDGGGGDDGG.',
+      '..GGGGGGGGGGGG..',
+      '...DDDDDDDDDD...',
+      '................',
+      '................',
+    ],
+    palette: { G: '#22c55e', L: '#86efac', D: '#14532d' },
+  },
+  mob_slime_king: {
+    grid: [
+      '.....Y..Y..Y....',
+      '.....YYYYYYY....',
+      '.....YRYRYRY....',
+      '....GGGGGGGG....',
+      '..GGLLLLGGGGGG..',
+      '.GGLLGGGGGGGGGG.',
+      '.GGLGGGGGGGGGGG.',
+      'GGGGGDDGGGGDDGGG',
+      'GGGGGDDGGGGDDGGG',
+      'GGGGGGGGGGGGGGGG',
+      'GGGGDDDDDDDDGGGG',
+      'GGGGGGGGGGGGGGGG',
+      '.GGGGGGGGGGGGGG.',
+      '..DDDDDDDDDDDD..',
+      '................',
+      '................',
+    ],
+    palette: { G: '#16a34a', L: '#bbf7d0', D: '#14532d', Y: '#facc15', R: '#ef4444' },
+  },
+  mob_wolf: {
+    grid: [
+      '................',
+      '................',
+      '..GG........GG..',
+      '..GGG......GGG..',
+      '...GGGGGGGGGG...',
+      '..GGGLLGGLLGGG..',
+      '..GGGRRGGGRRGG..',
+      '..GGGGGGGGGGGG..',
+      '...GGWWGGWWGG...',
+      '....GGGGGGGG....',
+      '...GGGGGGGGGG...',
+      '..GGG.GGGG.GGG..',
+      '..GG..GGGG..GG..',
+      '..DD..DD.D..DD..',
+      '................',
+      '................',
+    ],
+    palette: { G: '#64748b', L: '#cbd5e1', D: '#1e293b', R: '#facc15', W: '#f8fafc' },
+  },
+  mob_goblin: {
+    grid: [
+      '................',
+      '................',
+      '.GG..GGGGGG..GG.',
+      '..GGGGGGGGGGGG..',
+      '...GGYGGGGYGG...',
+      '....GGGGGGGG....',
+      '....GWWWWWWG....',
+      '...BBBBBBBBBB...',
+      '..GBBBLBBLBBBG..',
+      '..GBBBBBBBBBBG..',
+      '....BBBBBBBB..S.',
+      '....BB....BB..S.',
+      '....GG....GG..L.',
+      '...DDD....DDD...',
+      '................',
+      '................',
+    ],
+    palette: { G: '#65a30d', Y: '#ef4444', W: '#fef08a', B: '#78350f', L: '#a16207', D: '#3f6212', S: '#cbd5e1' },
+  },
+  mob_bandit: {
+    grid: createHumanoidGrid('bandana', 'sword'),
+    palette: { H: '#44403c', M: '#57534e', S: '#e5b58c', E: '#ef4444', C: '#7f1d1d', A: '#292524', B: '#1c1917', D: '#1c1917', L: '#451a03', G: '#dc2626', W: '#cbd5e1' },
+  },
+  mob_bandit_archer: {
+    grid: createHumanoidGrid('hood', 'bow'),
+    palette: { H: '#292524', M: '#44403c', S: '#e5b58c', E: '#f97316', C: '#451a03', A: '#78350f', B: '#292524', D: '#1c1917', L: '#713f12', G: '#ef4444', W: '#e2e8f0' },
+  },
+  mob_spider: {
+    grid: [
+      '................',
+      '................',
+      '....DD....DD....',
+      '..D.DDDDDDDD.D..',
+      '.D..DDDDDDDD..D.',
+      'D..DDDRRDRRDD..D',
+      'D..DDDRRDRRDD..D',
+      '.D.DDDDDDDDDD.D.',
+      '..DDDDPDDPDDDD..',
+      '.D..DDDDDDDD..D.',
+      'D..D.DDDDDD.D..D',
+      'D.D...DDDD...D.D',
+      '.D............D.',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { D: '#1e1b4b', R: '#ef4444', P: '#a855f7' },
+  },
+  mob_skeleton: {
+    grid: [
+      '................',
+      '.....WWWWWW.....',
+      '....WWWWWWWW....',
+      '....WDDWWDDW....',
+      '....WWWWWWWW....',
+      '.....W.WW.W.....',
+      '....WWWWWW......',
+      '...WW.WWWW..S...',
+      '...W..WWWW..S...',
+      '.....WWWWWW.S...',
+      '......W..W..L...',
+      '.....WW..WW.....',
+      '.....W....W.....',
+      '....WW....WW....',
+      '................',
+      '................',
+    ],
+    palette: { W: '#e7e5e4', D: '#dc2626', S: '#94a3b8', L: '#78350f' },
+  },
+  mob_golem: {
+    grid: [
+      '................',
+      '....SSSSSSSS....',
+      '...SSCCCCCCSS...',
+      '...SCYYCCYYCS...',
+      '...SSCCCCCCSS...',
+      '..SSSSSSSSSSSS..',
+      '.SSCCSSSSSSCCSS.',
+      '.SSCCSSCCSSCCSS.',
+      '.SSCCSSCCSSCCSS.',
+      '..SSSSCCCCSSSS..',
+      '..SSSS....SSSS..',
+      '..SSCC....CCSS..',
+      '..SSSS....SSSS..',
+      '.DDDDD....DDDDD.',
+      '................',
+      '................',
+    ],
+    palette: { S: '#64748b', C: '#94a3b8', D: '#334155', Y: '#38bdf8' },
+  },
+  mob_lich: {
+    grid: createHumanoidGrid('wizard', 'staff'),
+    palette: { H: '#1e1b4b', M: '#4c1d95', S: '#cbd5e1', E: '#22d3ee', C: '#312e81', A: '#581c87', B: '#1e1b4b', D: '#0f172a', L: '#475569', G: '#22d3ee', W: '#e0f2fe' },
+  },
+  mob_cursed_knight: {
+    grid: createHumanoidGrid('helm', 'axe'),
+    palette: { H: '#312e81', M: '#4c1d95', S: '#1e1b4b', E: '#f43f5e', C: '#1e1b4b', A: '#4c1d95', B: '#0f172a', D: '#09090b', L: '#3b0764', G: '#f43f5e', W: '#c084fc' },
+  },
+  mob_ghoul: {
+    grid: [
+      '................',
+      '.....GGGGGG.....',
+      '....GGGGGGGG....',
+      '....GYYGGYYG....',
+      '....GGGGGGGG....',
+      '.....GRRRRG.....',
+      '...GGGGGGGGGG...',
+      '..GGDGGGGGGDGG..',
+      '..GG..GGGG..GG..',
+      '..G...GGGG...G..',
+      '.....GG..GG.....',
+      '.....GG..GG.....',
+      '....DDD..DDD....',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { G: '#4d7c0f', D: '#365314', Y: '#bef264', R: '#991b1b' },
+  },
+  mob_swamp_witch: {
+    grid: createHumanoidGrid('wizard', 'staff'),
+    palette: { H: '#14532d', M: '#166534', S: '#a3e635', E: '#facc15', C: '#052e16', A: '#14532d', B: '#1c1917', D: '#052e16', L: '#3f6212', G: '#4ade80', W: '#d9f99d' },
+  },
+  mob_salamander: {
+    grid: [
+      '................',
+      '................',
+      '.....RRRRRR.....',
+      '...RROOOOOORR...',
+      '..RROYYOYYOORR..',
+      '..RROOOOOOOORR..',
+      '...RRRRRRRRRR...',
+      '..RROOYYYYOORR..',
+      '.RROOYYYYYYOORR.',
+      '.RR..OOOOOO..RR.',
+      '..D..OO..OO..D..',
+      '.....DD..DD.....',
+      '....RRR..RRR....',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { R: '#b91c1c', O: '#f97316', Y: '#fde047', D: '#450a0a' },
+  },
+  mob_magma_golem: {
+    grid: [
+      '................',
+      '....DDDDDDDD....',
+      '...DDOOOOOODD...',
+      '...DOYYOOYYOD...',
+      '...DDOOOOOODD...',
+      '..DDDDDDDDDDDD..',
+      '.DDOODDDDDDOODD.',
+      '.DDOODDYYDDOODD.',
+      '.DDODDDYYDDDODD.',
+      '..DDDDOOOODDDD..',
+      '..DDDD....DDDD..',
+      '..DDOO....OODD..',
+      '..DDDD....DDDD..',
+      '.DDDDD....DDDDD.',
+      '................',
+      '................',
+    ],
+    palette: { D: '#27272a', O: '#ea580c', Y: '#fef08a' },
+  },
+  mob_dragon_boss: {
+    grid: [
+      '..DD........DD..',
+      '.DDDD......DDDD.',
+      'DD..DDYYYYDD..DD',
+      'D...DDOOOODD...D',
+      'D..DDOYOOYODD..D',
+      'DD.DDDOOOODDD.DD',
+      'DDDDDDOYYODDDDDD',
+      '.DDDDDOOOODDDDD.',
+      '..DDDDOYYODDDD..',
+      '...DDDOOOODDD...',
+      '...DDDDDDDDDD...',
+      '..DDD.DDDD.DDD..',
+      '..DD..DDDD..DD..',
+      '.YYY..YYYY..YYY.',
+      '................',
+      '................',
+    ],
+    palette: { D: '#18181b', O: '#dc2626', Y: '#facc15' },
+  },
+};
+
+const PROP_SPRITE_DEFS: Record<string, { grid: string[]; palette: Palette }> = {
+  chest_wood: {
+    grid: [
+      '................',
+      '................',
+      '................',
+      '................',
+      '..DDDDDDDDDDDD..',
+      '.DBBBBBBBBBBBBD.',
+      '.DBBBLBBBBLBBBD.',
+      '.DDDDDDDDDDDDDD.',
+      '.DBBBBYYYYBBBBD.',
+      '.DBBBBYDDYBBBBD.',
+      '.DBBBBBBBBBBBBD.',
+      '.DBBBLBBBBLBBBD.',
+      '..DDDDDDDDDDDD..',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { D: '#29170a', B: '#92400e', L: '#b45309', Y: '#94a3b8' },
+  },
+  chest_bronze: {
+    grid: [
+      '................',
+      '................',
+      '................',
+      '................',
+      '..DDDDDDDDDDDD..',
+      '.DCCCCCCCCCCCCD.',
+      '.DCBBCCCCCCBBCD.',
+      '.DDDDDDDDDDDDDD.',
+      '.DCCBBYYYYBBCCD.',
+      '.DCCBBYDDYBBCCD.',
+      '.DCBBBBBBBBBBCD.',
+      '.DCCCCCCCCCCCCD.',
+      '..DDDDDDDDDDDD..',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { D: '#29170a', B: '#78350f', C: '#d97706', Y: '#fbbf24' },
+  },
+  chest_silver: {
+    grid: [
+      '................',
+      '................',
+      '................',
+      '................',
+      '..DDDDDDDDDDDD..',
+      '.DSSSSSSSSSSSSD.',
+      '.DSBBSSSSSSBSSD.',
+      '.DDDDDDDDDDDDDD.',
+      '.DSSBBCCCCBBSSD.',
+      '.DSSBBCBBCBBSSD.',
+      '.DSBBBBBBBBBBSD.',
+      '.DSSSSSSSSSSSSD.',
+      '..DDDDDDDDDDDD..',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { D: '#1e293b', B: '#334155', S: '#cbd5e1', C: '#38bdf8' },
+  },
+  chest_gold: {
+    grid: [
+      '................',
+      '................',
+      '................',
+      '................',
+      '..DDDDDDDDDDDD..',
+      '.DGGGGGGGGGGGGD.',
+      '.DGRRGGGGGGRRGD.',
+      '.DDDDDDDDDDDDDD.',
+      '.DGGRRWWWWWRGGD.',
+      '.DGGRRWRRWRRGGD.',
+      '.DGRRRRRRRRRRGD.',
+      '.DGGGGGGGGGGGGD.',
+      '..DDDDDDDDDDDD..',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { D: '#451a03', R: '#991b1b', G: '#facc15', W: '#fef08a' },
+  },
+  chest_ancient: {
+    grid: [
+      '................',
+      '................',
+      '......PPPP......',
+      '....PPCCCCPP....',
+      '..DDDDDDDDDDDD..',
+      '.DPPPPPPPPPPPPD.',
+      '.DPGGPPPPPPGGPD.',
+      '.DDDDDDDDDDDDDD.',
+      '.DPPGCCCCCCGGPD.',
+      '.DPPGCPPPPCGGPD.',
+      '.DPGGGGGGGGGGPD.',
+      '.DPPPPPPPPPPPPD.',
+      '..DDDDDDDDDDDD..',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { D: '#09090b', P: '#581c87', G: '#eab308', C: '#22d3ee' },
+  },
+  chest_opened: {
+    grid: [
+      '................',
+      '................',
+      '..DDDDDDDDDDDD..',
+      '.DGGGGGGGGGGGGD.',
+      '.DGGGGGGGGGGGGD.',
+      '..DDDDDDDDDDDD..',
+      '.DBBBBBBBBBBBBD.',
+      '.DDDDDDDDDDDDDD.',
+      '.DBBDDDDDDDDBBD.',
+      '.DBBDDDDDDDDBBD.',
+      '.DBBBBBBBBBBBBD.',
+      '..DDDDDDDDDDDD..',
+      '................',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { D: '#1c1917', B: '#573b22', G: '#44403c' },
+  },
+  tree_meadow: {
+    grid: [
+      '.....GGGGGG.....',
+      '...GGLLLLGGGG...',
+      '..GGLLGGGGGGGG..',
+      '.GGLLGGGGGGGGGG.',
+      '.GGGGGGGGGGDDGG.',
+      '.GGGGGGGGDDDDGG.',
+      '..GGGGGGDDDDGG..',
+      '...GGGGDDDDGG...',
+      '....DDDDDDDD....',
+      '......BBBB......',
+      '......BBBB......',
+      '......BBLB......',
+      '......BBBB......',
+      '.....BBBBBB.....',
+      '................',
+      '................',
+    ],
+    palette: { G: '#15803d', L: '#4ade80', D: '#14532d', B: '#5c3416', K: '#3b210d' },
+  },
+  tree_dark: {
+    grid: [
+      '......GGGG......',
+      '....GGLLLLGG....',
+      '...GGGGGGGGGG...',
+      '..GGGDDGGDDGGG..',
+      '.GGGGGGGGGGGGGG.',
+      '.GGGDDDDDDDDGGG.',
+      '..GGDDDDDDDDGG..',
+      '...GGDDDDDDGG...',
+      '.....DDDDDD.....',
+      '......BBBB......',
+      '......BBBB......',
+      '......BBBB......',
+      '.....BBBBBB.....',
+      '....BBBBBBBB....',
+      '................',
+      '................',
+    ],
+    palette: { G: '#1e3a2f', L: '#2f6b55', D: '#0f201a', B: '#3b2618' },
+  },
+  res_berry: {
+    grid: [
+      '................',
+      '................',
+      '................',
+      '.....GGGGGG.....',
+      '...GGGRRGGGGG...',
+      '..GGGGRRGGGGGG..',
+      '..GGGGGGGGGRRG..',
+      '..GGRRGGGGGRRG..',
+      '...GGGGGGGGGG...',
+      '....DDDDDDDD....',
+      '................',
+      '................',
+    ],
+    palette: { G: '#16a34a', D: '#14532d', R: '#f43f5e' },
+  },
+  res_herb: {
+    grid: [
+      '................',
+      '................',
+      '......LL........',
+      '....L.LL.L......',
+      '....LLLLLL......',
+      '.....GGGG..L....',
+      '...L.GGGG.LL....',
+      '...LLGGGGGG.....',
+      '.....DDDD.......',
+      '......DD........',
+      '................',
+      '................',
+    ],
+    palette: { G: '#22c55e', L: '#a3e635', D: '#15803d' },
+  },
+  res_swamp_herb: {
+    grid: [
+      '................',
+      '......CCCC......',
+      '....CCWWWWCC....',
+      '...CCWCCCCWCC...',
+      '....CCCCCCCC....',
+      '......PPPP......',
+      '......PPPP......',
+      '.....PP..PP.....',
+      '....DD....DD....',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { C: '#22d3ee', W: '#cffafe', P: '#7e22ce', D: '#3b0764' },
+  },
+  res_ore: {
+    grid: [
+      '................',
+      '................',
+      '.....SSSSSS.....',
+      '...SSCCSSSSSS...',
+      '..SSCCSSSSCCSS..',
+      '..SSSSSSSSCCSS..',
+      '.SSSSDDSSSSSSDD.',
+      '.DDDDDDDDDDDDDD.',
+      '..DDDDDDDDDDDD..',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { S: '#64748b', D: '#334155', C: '#fbbf24' },
+  },
+  res_obsidian: {
+    grid: [
+      '................',
+      '......OO........',
+      '....DDODDD......',
+      '...DDDOODDD.....',
+      '..DDDDODDDDD....',
+      '..DDOODDDODD....',
+      '.DDDDDDDDDDDD...',
+      '.DDDDDDDDDDDD...',
+      '................',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { D: '#18181b', O: '#f97316' },
+  },
+  campfire: {
+    grid: [
+      '................',
+      '.......Y........',
+      '......YYY.......',
+      '.....YOYYO......',
+      '....OOYYYOO.....',
+      '....OROOORO.....',
+      '.....RRRRR......',
+      '...BBB...BBB....',
+      '..BBBBBBBBBBB...',
+      '...BB.....BB....',
+      '................',
+      '................',
+    ],
+    palette: { Y: '#fef08a', O: '#f97316', R: '#dc2626', B: '#78350f' },
+  },
+  torch: {
+    grid: [
+      '.......Y........',
+      '......YYY.......',
+      '......OYO.......',
+      '......ORO.......',
+      '......MMM.......',
+      '.......B........',
+      '.......B........',
+      '.......B........',
+      '.......B........',
+      '.......B........',
+      '......BBB.......',
+      '................',
+    ],
+    palette: { Y: '#fef08a', O: '#fb923c', R: '#ef4444', M: '#64748b', B: '#78350f' },
+  },
+};
+
+// Item icon 12x12 pixel matrices
+const ICON_DEFS: Record<string, { grid: string[]; palette: Palette }> = {
+  icon_sword: {
+    grid: [
+      '.........WW.',
+      '........WWW.',
+      '.......WWW..',
+      '......WWW...',
+      '.....WWW....',
+      '..G.WWW.....',
+      '...GWW......',
+      '..BBG.......',
+      '.BBB.G......',
+      '.BB.........',
+      '............',
+      '............',
+    ],
+    palette: { W: '#e2e8f0', G: '#eab308', B: '#78350f' },
+  },
+  icon_axe: {
+    grid: [
+      '....WWWW....',
+      '...WWWWWW...',
+      '...WWBBWW...',
+      '....WBBW....',
+      '.....BB.....',
+      '.....BB.....',
+      '.....BB.....',
+      '.....BB.....',
+      '.....BB.....',
+      '....BBBB....',
+      '............',
+      '............',
+    ],
+    palette: { W: '#cbd5e1', B: '#78350f' },
+  },
+  icon_bow: {
+    grid: [
+      '....BBBB....',
+      '...BB..W....',
+      '..BB...W....',
+      '..B....W....',
+      '..B....W....',
+      '..B....W....',
+      '..B....W....',
+      '..BB...W....',
+      '...BB..W....',
+      '....BBBB....',
+      '............',
+      '............',
+    ],
+    palette: { B: '#a16207', W: '#e2e8f0' },
+  },
+  icon_dagger: {
+    grid: [
+      '........WW..',
+      '.......WWW..',
+      '......WWW...',
+      '.....WWW....',
+      '....GWW.....',
+      '...GGG......',
+      '..BB........',
+      '.BB.........',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { W: '#cbd5e1', G: '#a855f7', B: '#334155' },
+  },
+  icon_staff: {
+    grid: [
+      '.......CCC..',
+      '......CWWC..',
+      '......CCCC..',
+      '......BB....',
+      '.....BB.....',
+      '....BB......',
+      '...BB.......',
+      '..BB........',
+      '.BB.........',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { C: '#38bdf8', W: '#e0f2fe', B: '#78350f' },
+  },
+  icon_mace: {
+    grid: [
+      '.....GG.....',
+      '....GGGG....',
+      '...GGWWGG...',
+      '....GGGG....',
+      '.....BB.....',
+      '.....BB.....',
+      '.....BB.....',
+      '.....BB.....',
+      '....BBBB....',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { G: '#facc15', W: '#fef9c3', B: '#78350f' },
+  },
+  icon_hammer: {
+    grid: [
+      '..SSSSSSSS..',
+      '..SWWWWWWS..',
+      '..SSSSSSSS..',
+      '.....BB.....',
+      '.....BB.....',
+      '.....BB.....',
+      '.....BB.....',
+      '.....BB.....',
+      '....BBBB....',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { S: '#64748b', W: '#cbd5e1', B: '#78350f' },
+  },
+  icon_grimoire: {
+    grid: [
+      '..PPPPPPPP..',
+      '..PGGGGGGP..',
+      '..PGWWWWGP..',
+      '..PGWPPWGP..',
+      '..PGWWWWGP..',
+      '..PGGGGGGP..',
+      '..PPPPPPPP..',
+      '..PPPPPPPP..',
+      '..DDDDDDDD..',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { P: '#581c87', G: '#eab308', W: '#4ade80', D: '#2e1065' },
+  },
+  icon_lute: {
+    grid: [
+      '........BB..',
+      '.......BB...',
+      '......BB....',
+      '....GGGG....',
+      '...GGWWGG...',
+      '...GGWWGG...',
+      '...GGGGGG...',
+      '....GGGG....',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { B: '#78350f', G: '#d97706', W: '#fef3c7' },
+  },
+  icon_armor: {
+    grid: [
+      '..SS....SS..',
+      '.SSSSSSSSSS.',
+      '.SSGGGGGGSS.',
+      '..SSSSSSSS..',
+      '..SSGGGGSS..',
+      '..SSSSSSSS..',
+      '..SSSSSSSS..',
+      '..SSS..SSS..',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { S: '#64748b', G: '#cbd5e1' },
+  },
+  icon_helm: {
+    grid: [
+      '....SSSS....',
+      '...SSSSSS...',
+      '..SSGGGGSS..',
+      '..SSSSSSSS..',
+      '..SS....SS..',
+      '..SS....SS..',
+      '...S....S...',
+      '............',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { S: '#94a3b8', G: '#eab308' },
+  },
+  icon_boots: {
+    grid: [
+      '..BB....BB..',
+      '..BB....BB..',
+      '..BB....BB..',
+      '..BBB..BBB..',
+      '.BBBB..BBBB.',
+      '.DDDD..DDDD.',
+      '............',
+      '............',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { B: '#78350f', D: '#451a03' },
+  },
+  icon_ring: {
+    grid: [
+      '....CCCC....',
+      '....CWWC....',
+      '...GGCCGG...',
+      '..GG....GG..',
+      '..G......G..',
+      '..GG....GG..',
+      '...GGGGGG...',
+      '............',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { G: '#facc15', C: '#38bdf8', W: '#e0f2fe' },
+  },
+  icon_potion_red: {
+    grid: [
+      '.....BB.....',
+      '....WWWW....',
+      '.....WW.....',
+      '...WWRRWW...',
+      '..WRRRRRRW..',
+      '..WRRWRRRW..',
+      '..WRRRRRRW..',
+      '...WWWWWW...',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { B: '#a16207', W: '#e2e8f0', R: '#ef4444' },
+  },
+  icon_potion_blue: {
+    grid: [
+      '.....BB.....',
+      '....WWWW....',
+      '.....WW.....',
+      '...WWCCWW...',
+      '..WCCCCCCW..',
+      '..WCCWCCCW..',
+      '..WCCCCCCW..',
+      '...WWWWWW...',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { B: '#a16207', W: '#e2e8f0', C: '#3b82f6' },
+  },
+  icon_potion_green: {
+    grid: [
+      '.....BB.....',
+      '....WWWW....',
+      '.....WW.....',
+      '...WWGGWW...',
+      '..WGGGGGGW..',
+      '..WGGWGGGW..',
+      '..WGGGGGGW..',
+      '...WWWWWW...',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { B: '#a16207', W: '#e2e8f0', G: '#22c55e' },
+  },
+  icon_potion_gold: {
+    grid: [
+      '.....BB.....',
+      '....WWWW....',
+      '.....WW.....',
+      '...WWGGWW...',
+      '..WGGGGGGW..',
+      '..WGGWGGGW..',
+      '..WGGGGGGW..',
+      '...WWWWWW...',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { B: '#a16207', W: '#fef9c3', G: '#f59e0b' },
+  },
+  icon_potion_purple: {
+    grid: [
+      '.....BB.....',
+      '....WWWW....',
+      '.....WW.....',
+      '...WWPPWW...',
+      '..WPPPPPPW..',
+      '..WPPWPPPW..',
+      '..WPPPPPPW..',
+      '...WWWWWW...',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { B: '#a16207', W: '#e2e8f0', P: '#a855f7' },
+  },
+  icon_food: {
+    grid: [
+      '....BBBB....',
+      '..BBLLLLBB..',
+      '.BLLLLLLLLB.',
+      '.BLLBBLBLLB.',
+      '.BBBBBBBBBB.',
+      '..DDDDDDDD..',
+      '............',
+      '............',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { B: '#b45309', L: '#fbbf24', D: '#78350f' },
+  },
+  icon_meat: {
+    grid: [
+      '.....RRRR...',
+      '...RRRRRRR..',
+      '..RRRWWRRRR.',
+      '..RRRRRRRR..',
+      '...RRRRRR...',
+      '....BBBB....',
+      '...WW.......',
+      '..WW........',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { R: '#b91c1c', W: '#fef3c7', B: '#78350f' },
+  },
+  icon_drink: {
+    grid: [
+      '....BBBB....',
+      '...BCCCCB...',
+      '...BCCCCB...',
+      '..BBCCCCBB..',
+      '..BCCCCCCB..',
+      '..BCCCCCCB..',
+      '...BBBBBB...',
+      '............',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { B: '#92400e', C: '#38bdf8' },
+  },
+  icon_key_bronze: {
+    grid: [
+      '...GGGG.....',
+      '..G....G....',
+      '..G....G....',
+      '...GGGG.....',
+      '.....GG.....',
+      '.....GG.....',
+      '.....GGGG...',
+      '.....GG.....',
+      '.....GGG....',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { G: '#d97706' },
+  },
+  icon_key_silver: {
+    grid: [
+      '...GGGG.....',
+      '..G....G....',
+      '..G....G....',
+      '...GGGG.....',
+      '.....GG.....',
+      '.....GG.....',
+      '.....GGGG...',
+      '.....GG.....',
+      '.....GGG....',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { G: '#cbd5e1' },
+  },
+  icon_key_gold: {
+    grid: [
+      '...GGGG.....',
+      '..G....G....',
+      '..G....G....',
+      '...GGGG.....',
+      '.....GG.....',
+      '.....GG.....',
+      '.....GGGG...',
+      '.....GG.....',
+      '.....GGG....',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { G: '#facc15' },
+  },
+  icon_key_ancient: {
+    grid: [
+      '...PPPP.....',
+      '..P.CC.P....',
+      '..P.CC.P....',
+      '...PPPP.....',
+      '.....PP.....',
+      '.....PP.....',
+      '.....PPCC...',
+      '.....PP.....',
+      '.....PPC....',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { P: '#a855f7', C: '#22d3ee' },
+  },
+  icon_lockpick: {
+    grid: [
+      '.........SS.',
+      '........SS..',
+      '.......SS...',
+      '......SS....',
+      '.....SS.....',
+      '....SS......',
+      '...SS.......',
+      '..SS........',
+      '.SS.........',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { S: '#94a3b8' },
+  },
+  icon_scroll: {
+    grid: [
+      '..BBBBBBBB..',
+      '..PPPPPPPP..',
+      '..PCCCCPPP..',
+      '..PPPPPPPP..',
+      '..PPCCCCPP..',
+      '..PPPPPPPP..',
+      '..BBBBBBBB..',
+      '............',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { B: '#78350f', P: '#fef3c7', C: '#38bdf8' },
+  },
+  icon_material: {
+    grid: [
+      '....GGGG....',
+      '...GLLLLG...',
+      '..GLLGGLLG..',
+      '..GGGGGGGG..',
+      '...GGGGGG...',
+      '....DDDD....',
+      '............',
+      '............',
+      '............',
+      '............',
+      '............',
+      '............',
+    ],
+    palette: { G: '#64748b', L: '#facc15', D: '#334155' },
+  },
+};
+
+const ALL_SPRITE_DEFS: Record<string, { grid: string[]; palette: Palette }> = {
+  ...JOB_SPRITE_DEFS,
+  ...MONSTER_SPRITE_DEFS,
+  ...PROP_SPRITE_DEFS,
+  ...ICON_DEFS,
+};
+
+export function getSpriteCanvas(key: string): HTMLCanvasElement {
+  const existing = spriteCache.get(key);
+  if (existing) return existing;
+
+  const def = ALL_SPRITE_DEFS[key] || ALL_SPRITE_DEFS.icon_material;
+  const canvas = buildPixelCanvas(def.grid, def.palette, 2);
+  spriteCache.set(key, canvas);
+  return canvas;
+}
+
+export function getSpriteDataUrl(key: string): string {
+  const existing = dataUrlCache.get(key);
+  if (existing) return existing;
+
+  const canvas = getSpriteCanvas(key);
+  const url = canvas.toDataURL();
+  dataUrlCache.set(key, url);
+  return url;
+}

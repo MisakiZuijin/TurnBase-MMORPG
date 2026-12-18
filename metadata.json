@@ -1,0 +1,6 @@
+{
+  "name": "Kronik Valdris",
+  "description": "Game RPG taktis survival dunia terbuka bergaya HD-2D medieval dengan 10 Job, pertarungan berbasis giliran, sistem peti & kunci, crafting, dan nuansa MMORPG.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
