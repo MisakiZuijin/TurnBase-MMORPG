@@ -6,14 +6,15 @@ import {
   Quest,
   RegionId,
   RegionState,
-  ResourceNode,
   TileType,
   TorchProp,
 } from '../types/game';
 import { MONSTER_TEMPLATES } from './monsters';
 
-export const MAP_W = 28;
-export const MAP_H = 22;
+export const MAP_W = 40;
+export const MAP_H = 30;
+export const TOWN_SPAWN_X = 20;
+export const TOWN_SPAWN_Y = 15;
 
 function makeGrid(fill: TileType): TileType[][] {
   return Array.from({ length: MAP_H }, () => Array.from({ length: MAP_W }, () => fill));
@@ -33,7 +34,24 @@ function fillRect(grid: TileType[][], x: number, y: number, w: number, h: number
   }
 }
 
-function drawRoom(grid: TileType[][], x: number, y: number, w: number, h: number, wall: TileType, floor: TileType, doorX: number, doorY: number) {
+function drawBorder(grid: TileType[][], tile: TileType) {
+  fillRect(grid, 0, 0, MAP_W, 1, tile);
+  fillRect(grid, 0, MAP_H - 1, MAP_W, 1, tile);
+  fillRect(grid, 0, 0, 1, MAP_H, tile);
+  fillRect(grid, MAP_W - 1, 0, 1, MAP_H, tile);
+}
+
+function drawRoom(
+  grid: TileType[][],
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  wall: TileType,
+  floor: TileType,
+  doorX: number,
+  doorY: number
+) {
   fillRect(grid, x, y, w, h, wall);
   fillRect(grid, x + 1, y + 1, w - 2, h - 2, floor);
   if (doorY >= 0 && doorY < MAP_H && doorX >= 0 && doorX < MAP_W) {
@@ -55,8 +73,12 @@ export function isTileWalkable(tile: TileType): boolean {
 }
 
 let mobUid = 1;
-export function spawnMonsterInstance(templateId: string, x: number, y: number): MonsterEntity {
+export function spawnMonsterInstance(templateId: string, x: number, y: number, overrideLevel?: number): MonsterEntity {
   const tpl = MONSTER_TEMPLATES[templateId];
+  const targetLv = overrideLevel ? Math.max(1, Math.min(50, Math.round(overrideLevel))) : tpl.level;
+  const lvScale = overrideLevel ? Math.max(0.65, targetLv / Math.max(1, tpl.level)) : 1;
+  const hpScale = overrideLevel ? Math.pow(lvScale, 1.12) : 1;
+  const scaledMaxHp = Math.max(18, Math.round(tpl.maxHp * hpScale));
   return {
     id: `mob_${templateId}_${mobUid++}_${Math.floor(Math.random() * 999)}`,
     templateId,
@@ -66,15 +88,15 @@ export function spawnMonsterInstance(templateId: string, x: number, y: number): 
     y,
     vx: x,
     vy: y,
-    level: tpl.level,
+    level: targetLv,
     tier: tpl.tier,
     ai: tpl.ai,
-    hp: tpl.maxHp,
-    maxHp: tpl.maxHp,
-    atk: tpl.atk,
-    mag: tpl.mag,
-    def: tpl.def,
-    agi: tpl.agi,
+    hp: scaledMaxHp,
+    maxHp: scaledMaxHp,
+    atk: Math.max(6, Math.round(tpl.atk * lvScale)),
+    mag: tpl.mag > 0 ? Math.max(6, Math.round(tpl.mag * lvScale)) : 0,
+    def: Math.max(1, Math.round(tpl.def * lvScale)),
+    agi: Math.max(3, Math.round(tpl.agi * Math.pow(lvScale, 0.7))),
     range: tpl.range,
     isUndead: tpl.isUndead,
     statuses: [],
@@ -107,121 +129,136 @@ function makeChest(id: string, x: number, y: number, tier: ChestTier, trapped = 
   };
 }
 
-function populateRegionMonsters(region: RegionState, count: number) {
+function populateRegionMonsters(
+  region: RegionState,
+  count: number,
+  options?: { overrideLevelRange?: [number, number]; excludeElites?: boolean }
+) {
+  const pool = options?.excludeElites
+    ? region.spawnTable.filter((id) => MONSTER_TEMPLATES[id]?.tier === 'normal')
+    : region.spawnTable;
+  const effectivePool = pool.length > 0 ? pool : region.spawnTable;
   let attempts = 0;
-  while (region.monsters.length < count && attempts < 300) {
+  while (region.monsters.length < count && attempts < 500) {
     attempts++;
     const x = 3 + Math.floor(Math.random() * (MAP_W - 6));
     const y = 3 + Math.floor(Math.random() * (MAP_H - 6));
     if (!isTileWalkable(region.tiles[y][x])) continue;
     if (region.tiles[y][x] === 'portal') continue;
-    if (region.portals.some((p) => Math.hypot(p.x - x, p.y - y) < 4)) continue;
+    if (region.portals.some((p) => Math.hypot(p.x - x, p.y - y) < 5)) continue;
     if (region.monsters.some((m) => m.x === x && m.y === y)) continue;
     if (region.chests.some((c) => c.x === x && c.y === y)) continue;
     if (region.torches.some((t) => t.x === x && t.y === y)) continue;
-    const tplId = region.spawnTable[Math.floor(Math.random() * region.spawnTable.length)];
-    region.monsters.push(spawnMonsterInstance(tplId, x, y));
+    if (region.npcs.some((n) => Math.hypot(n.x - x, n.y - y) < 4)) continue;
+    const tplId = effectivePool[Math.floor(Math.random() * effectivePool.length)];
+    let lvOverride: number | undefined;
+    if (options?.overrideLevelRange) {
+      const [lo, hi] = options.overrideLevelRange;
+      lvOverride = lo + Math.floor(Math.random() * Math.max(1, hi - lo + 1));
+    }
+    region.monsters.push(spawnMonsterInstance(tplId, x, y, lvOverride));
   }
 }
 
+// =========================================================================
+// 1. VALDRIS VILLAGE (Safe Capital · 40x30)
+// =========================================================================
 function buildDesaAwal(): RegionState {
   const tiles = makeGrid('grass');
-  // Stone perimeter wall with East & South gates
-  fillRect(tiles, 0, 0, MAP_W, 1, 'wall_stone');
-  fillRect(tiles, 0, MAP_H - 1, MAP_W, 1, 'wall_stone');
-  fillRect(tiles, 0, 0, 1, MAP_H, 'wall_stone');
-  fillRect(tiles, MAP_W - 1, 0, 1, MAP_H, 'wall_stone');
+  drawBorder(tiles, 'wall_stone');
 
-  // Cobblestone plaza & roads
-  fillRect(tiles, 10, 8, 8, 6, 'stone_floor');
-  fillRect(tiles, 13, 1, 2, MAP_H - 2, 'dirt');
-  fillRect(tiles, 1, 10, MAP_W - 2, 2, 'dirt');
+  // Grand central plaza & main avenues
+  fillRect(tiles, 15, 11, 10, 8, 'stone_floor');
+  fillRect(tiles, 19, 1, 2, MAP_H - 2, 'dirt');
+  fillRect(tiles, 1, 14, MAP_W - 2, 2, 'dirt');
+  // Ring promenade around town
+  fillRect(tiles, 5, 9, 30, 1, 'dirt');
+  fillRect(tiles, 5, 20, 30, 1, 'dirt');
 
-  // Buildings:
-  // 1. Penginapan (Top-Left)
-  drawRoom(tiles, 2, 2, 8, 6, 'wall_wood', 'wood_floor', 6, 7);
-  // 2. Guild Petualang (Top-Right)
-  drawRoom(tiles, 18, 2, 8, 6, 'wall_stone', 'stone_floor', 21, 7);
-  // 3. Pandai Besi (Bottom-Left)
-  drawRoom(tiles, 2, 14, 8, 6, 'wall_stone', 'stone_floor', 6, 14);
-  // 4. Toko Ramuan & Bekal (Bottom-Right)
-  drawRoom(tiles, 18, 14, 8, 6, 'wall_wood', 'wood_floor', 21, 14);
+  // Four main town halls
+  drawRoom(tiles, 4, 2, 11, 7, 'wall_wood', 'wood_floor', 9, 8);    // Warm Dawn Inn (NW)
+  drawRoom(tiles, 25, 2, 11, 7, 'wall_stone', 'stone_floor', 30, 8); // Adventurers Guild (NE)
+  drawRoom(tiles, 4, 21, 11, 7, 'wall_stone', 'stone_floor', 9, 21); // Blacksmith Forge (SW)
+  drawRoom(tiles, 25, 21, 11, 7, 'wall_wood', 'wood_floor', 30, 21); // Apothecary & Market (SE)
 
-  // Decorative trees & pond
-  tiles[3][11] = 'tree';
-  tiles[4][16] = 'tree';
-  tiles[17][11] = 'tree';
-  tiles[18][16] = 'tree';
-  fillRect(tiles, 11, 15, 2, 2, 'water');
+  // Scenic pond, orchard trees & stone courtyard accents
+  fillRect(tiles, 15, 22, 3, 3, 'water');
+  fillRect(tiles, 22, 3, 2, 3, 'water');
+  const townTrees: [number, number][] = [
+    [2, 11], [2, 18], [16, 4], [17, 6], [23, 23], [24, 25], [37, 11], [37, 18], [13, 12], [26, 17],
+  ];
+  townTrees.forEach(([x, y]) => { tiles[y][x] = 'tree'; });
 
-  // Portals
-  tiles[10][MAP_W - 1] = 'portal';
-  tiles[11][MAP_W - 1] = 'portal';
-  tiles[MAP_H - 1][13] = 'portal';
-  tiles[MAP_H - 1][14] = 'portal';
+  // Portals: East -> Whispering Meadows, South -> Shadowed Woods
+  tiles[14][MAP_W - 1] = 'portal';
+  tiles[15][MAP_W - 1] = 'portal';
+  tiles[MAP_H - 1][19] = 'portal';
+  tiles[MAP_H - 1][20] = 'portal';
 
   const npcs: NpcEntity[] = [
     {
-      id: 'npc_inn', name: 'Bram si Pemilik Penginapan', title: 'Penginapan Fajar Hangat', role: 'innkeeper',
-      spriteKey: 'npc_innkeeper', x: 5, y: 4, level: 5, hp: 100, maxHp: 100, atk: 5, def: 5, range: 1,
-      dialogue: ['Selamat datang di Penginapan Fajar Hangat! Istirahat sejenak akan memulihkan seluruh tenaga, Lapar, dan Hausmu.'],
+      id: 'npc_inn', name: 'Bram the Innkeeper', title: 'Warm Dawn Inn', role: 'innkeeper',
+      spriteKey: 'npc_innkeeper', x: 9, y: 5, level: 5, hp: 100, maxHp: 100, atk: 5, def: 5, range: 1,
+      dialogue: ['Welcome to the Warm Dawn Inn! A good night’s rest will fully restore your HP, MP, Stamina, Hunger, and Thirst.'],
     },
     {
-      id: 'npc_guild', name: 'Komandan Eldrin', title: 'Kepala Guild Petualang', role: 'guild_master',
-      spriteKey: 'npc_guild', x: 21, y: 4, level: 20, hp: 300, maxHp: 300, atk: 30, def: 20, range: 1,
-      dialogue: ['Guild Valdris selalu terbuka bagi petualang pemberani. Cek Papan Misi atau pelajari Job baru di sini!'],
+      id: 'npc_guild', name: 'Commander Eldrin', title: 'Adventurers Guild Master', role: 'guild_master',
+      spriteKey: 'npc_guild', x: 30, y: 5, level: 20, hp: 300, maxHp: 300, atk: 30, def: 20, range: 1,
+      dialogue: ['The Valdris Guild always welcomes brave souls. Check the Quest Board or train a new Job here!'],
     },
     {
-      id: 'npc_smith', name: 'Empu Torin', title: 'Pandai Besi Valdris', role: 'blacksmith',
-      spriteKey: 'npc_blacksmith', x: 5, y: 17, level: 15, hp: 200, maxHp: 200, atk: 24, def: 18, range: 1,
-      dialogue: ['Baja yang baik menyelamatkan nyawa di Reruntuhan Kuno. Mau membeli senjata atau memperbaiki zirahmu?'],
+      id: 'npc_smith', name: 'Master Torin', title: 'Valdris Blacksmith', role: 'blacksmith',
+      spriteKey: 'npc_blacksmith', x: 9, y: 24, level: 15, hp: 200, maxHp: 200, atk: 24, def: 18, range: 1,
+      dialogue: ['Good steel keeps you alive inside the Ancient Ruins and Sunken Citadel. Need weapons or repairs?'],
     },
     {
-      id: 'npc_merch', name: 'Nyonya Lyra', title: 'Toko Ramuan & Bekal', role: 'merchant',
-      spriteKey: 'npc_merchant', x: 21, y: 17, level: 10, hp: 140, maxHp: 140, atk: 10, def: 10, range: 1,
-      dialogue: ['Jangan pernah pergi jauh tanpa kantung air, roti, penawar racun, dan kawat lockpick!'],
+      id: 'npc_merch', name: 'Lady Lyra', title: 'Apothecary & Provisions', role: 'merchant',
+      spriteKey: 'npc_merchant', x: 30, y: 24, level: 10, hp: 140, maxHp: 140, atk: 10, def: 10, range: 1,
+      dialogue: ['Never venture far without spring water, warm bread, antidotes, and spare lockpicks!'],
     },
     {
-      id: 'npc_equip_merch', name: 'Saudagar Garen', title: 'Pedagang Perlengkapan', role: 'equip_merchant',
-      spriteKey: 'npc_merchant', x: 16, y: 9, level: 12, hp: 160, maxHp: 160, atk: 14, def: 12, range: 1,
-      dialogue: ['Selamat datang di Kios Perlengkapan! Aku menjual dan membeli segala jenis senjata, zirah, helm, sepatu, dan aksesori sesuai Grade Level dan Job-mu.'],
+      id: 'npc_equip_merch', name: 'Merchant Garen', title: 'Armory & Gear Outfitter', role: 'equip_merchant',
+      spriteKey: 'npc_merchant', x: 23, y: 12, level: 12, hp: 160, maxHp: 160, atk: 14, def: 12, range: 1,
+      dialogue: ['Welcome to the Armory Stall! I buy and sell weapons, armor, helms, boots, and accessories tailored to your Grade Level and Job.'],
     },
     {
-      id: 'adv_alden', name: 'Alden', title: 'Ksatria Pengelana (Lv. 3)', role: 'adventurer', jobId: 'knight',
-      spriteKey: 'job_knight', x: 11, y: 9, level: 3, hp: 120, maxHp: 120, atk: 18, def: 14, range: 1,
+      id: 'adv_alden', name: 'Alden', title: 'Wandering Paladin (Lv. 3)', role: 'adventurer', jobId: 'knight',
+      spriteKey: 'job_knight', x: 17, y: 13, level: 3, hp: 120, maxHp: 120, atk: 18, def: 14, range: 1,
       recruitCost: 60, roams: true,
-      dialogue: ['Aku baru saja kembali dari Padang Rumput Berbisik. Raja Slime mulai meresahkan warga!', 'Kalau butuh perisai di garis depan, aku bisa bergabung ke partymu.'],
+      dialogue: ['I just returned from Whispering Meadows. King Slime and coastal corsairs have been raiding travelers!', 'If you need a shield on the frontline, I can join your party.'],
     },
     {
-      id: 'adv_sera', name: 'Sera', title: 'Pemanah Bayangan (Lv. 4)', role: 'adventurer', jobId: 'ranger',
-      spriteKey: 'job_ranger', x: 16, y: 12, level: 4, hp: 98, maxHp: 98, atk: 22, def: 9, range: 4,
+      id: 'adv_sera', name: 'Sera', title: 'Shadow Ranger (Lv. 4)', role: 'adventurer', jobId: 'ranger',
+      spriteKey: 'job_ranger', x: 23, y: 17, level: 4, hp: 98, maxHp: 98, atk: 22, def: 9, range: 4,
       recruitCost: 85, roams: true,
-      dialogue: ['Bandit Rimba menyembunyikan banyak Peti Perak di kedalaman Hutan Kegelapan.', 'Panahku siap melindungimu dari jarak jauh jika kita satu party.'],
+      dialogue: ['Woodland Bandits stashed Silver Chests deep inside the Shadowed Woods, and Redscale Raiders hold Crimson Canyon.', 'My bow can cover you from afar if we travel together.'],
     },
     {
-      id: 'adv_mira', name: 'Mira', title: 'Pendeta Keliling (Lv. 5)', role: 'adventurer', jobId: 'cleric',
-      spriteKey: 'job_cleric', x: 15, y: 8, level: 5, hp: 110, maxHp: 110, atk: 19, def: 12, range: 3,
+      id: 'adv_mira', name: 'Mira', title: 'Traveling Cleric (Lv. 5)', role: 'adventurer', jobId: 'cleric',
+      spriteKey: 'job_cleric', x: 18, y: 17, level: 5, hp: 110, maxHp: 110, atk: 19, def: 12, range: 3,
       recruitCost: 100, roams: true,
-      dialogue: ['Aura kutukan dari Reruntuhan Kuno makin pekat akhir-akhir ini. Semoga cahaya menyertai langkahmu!'],
+      dialogue: ['Dark omens rise from the Ancient Ruins and the faraway Sunken Citadel beneath the Sunscorched Dunes. May dawnlight guide you!'],
     },
   ];
 
   const torches: TorchProp[] = [
-    { x: 13, y: 10, kind: 'campfire' },
-    { x: 9, y: 8, kind: 'torch' },
-    { x: 18, y: 8, kind: 'torch' },
-    { x: 9, y: 13, kind: 'torch' },
-    { x: 18, y: 13, kind: 'torch' },
+    { x: 19, y: 14, kind: 'campfire' },
+    { x: 15, y: 11, kind: 'torch' },
+    { x: 24, y: 11, kind: 'torch' },
+    { x: 15, y: 18, kind: 'torch' },
+    { x: 24, y: 18, kind: 'torch' },
+    { x: 9, y: 9, kind: 'torch' },
+    { x: 30, y: 9, kind: 'torch' },
   ];
 
   return {
     id: 'desa_awal',
-    name: 'Desa Valdris',
-    subtitle: 'Ibu Kota Kecil · Zona Aman',
+    name: 'Valdris Village',
+    subtitle: 'Frontier Capital · Safe Zone',
     dangerLevel: 0,
     minLevel: 1,
     maxLevel: 99,
-    dangerLabel: 'Zona Aman (Lv. 1+)',
+    dangerLabel: 'Safe Zone (Lv. 1+)',
     isSafeZone: true,
     biome: 'town',
     width: MAP_W,
@@ -229,14 +266,18 @@ function buildDesaAwal(): RegionState {
     tiles,
     explored: makeExplored(true),
     portals: [
-      { id: 'p_desa_meadow', x: MAP_W - 1, y: 10, label: 'Ke Padang Rumput Berbisik', targetRegion: 'padang_rumput', targetX: 2, targetY: 10 },
-      { id: 'p_desa_meadow2', x: MAP_W - 1, y: 11, label: 'Ke Padang Rumput Berbisik', targetRegion: 'padang_rumput', targetX: 2, targetY: 11 },
-      { id: 'p_desa_forest', x: 13, y: MAP_H - 1, label: 'Ke Hutan Kegelapan', targetRegion: 'hutan_kegelapan', targetX: 13, targetY: 2 },
-      { id: 'p_desa_forest2', x: 14, y: MAP_H - 1, label: 'Ke Hutan Kegelapan', targetRegion: 'hutan_kegelapan', targetX: 14, targetY: 2 },
+      { id: 'p_desa_meadow1', x: MAP_W - 1, y: 14, label: 'To Whispering Meadows', targetRegion: 'padang_rumput', targetX: 2, targetY: 14 },
+      { id: 'p_desa_meadow2', x: MAP_W - 1, y: 15, label: 'To Whispering Meadows', targetRegion: 'padang_rumput', targetX: 2, targetY: 15 },
+      { id: 'p_desa_forest1', x: 19, y: MAP_H - 1, label: 'To Shadowed Woods', targetRegion: 'hutan_kegelapan', targetX: 19, targetY: 2 },
+      { id: 'p_desa_forest2', x: 20, y: MAP_H - 1, label: 'To Shadowed Woods', targetRegion: 'hutan_kegelapan', targetX: 20, targetY: 2 },
     ],
-    chests: [makeChest('ch_desa_1', 3, 12, 'wood')],
+    chests: [
+      makeChest('ch_desa_1', 3, 12, 'wood'),
+      makeChest('ch_desa_2', 36, 19, 'wood'),
+    ],
     resources: [
-      { id: 'res_desa_herb', x: 11, y: 18, kind: 'herb', name: 'Kebun Herbal Desa', itemId: 'mat_herb', depletedTurns: 0 },
+      { id: 'res_desa_herb1', x: 13, y: 26, kind: 'herb', name: 'Village Herb Patch', itemId: 'mat_herb', depletedTurns: 0 },
+      { id: 'res_desa_herb2', x: 3, y: 18, kind: 'herb', name: 'Meadowsweet Bush', itemId: 'mat_herb', depletedTurns: 0 },
     ],
     torches,
     monsters: [],
@@ -248,49 +289,55 @@ function buildDesaAwal(): RegionState {
   };
 }
 
+// =========================================================================
+// 2. WHISPERING MEADOWS (Tier 1 · Lv. 1-4 · 40x30)
+// =========================================================================
 function buildPadangRumput(): RegionState {
   const tiles = makeGrid('grass');
-  // Outer trees border
-  for (let x = 0; x < MAP_W; x++) {
-    tiles[0][x] = 'tree';
-    tiles[MAP_H - 1][x] = 'tree';
-  }
-  for (let y = 0; y < MAP_H; y++) {
-    tiles[y][0] = 'tree';
-    tiles[y][MAP_W - 1] = 'tree';
-  }
+  drawBorder(tiles, 'tree');
 
-  // Dirt paths
-  fillRect(tiles, 1, 10, MAP_W - 2, 2, 'dirt');
-  fillRect(tiles, 13, 10, 2, MAP_H - 11, 'dirt');
+  // Crossroads connecting West (Town), North (Sunbreak Coast), East (Silver Mist), South (Crimson Canyon)
+  fillRect(tiles, 1, 14, MAP_W - 2, 2, 'dirt');
+  fillRect(tiles, 19, 1, 2, MAP_H - 2, 'dirt');
 
-  // River with wooden bridge
-  fillRect(tiles, 18, 1, 2, MAP_H - 2, 'water');
-  fillRect(tiles, 18, 10, 2, 2, 'bridge');
-  fillRect(tiles, 18, 4, 2, 1, 'bridge');
+  // Winding meadow river with two wooden bridges
+  fillRect(tiles, 27, 1, 2, MAP_H - 2, 'water');
+  fillRect(tiles, 27, 14, 2, 2, 'bridge');
+  fillRect(tiles, 27, 6, 2, 2, 'bridge');
+  fillRect(tiles, 27, 23, 2, 2, 'bridge');
 
-  // Scattered trees & rocks
-  const trees = [[5, 4], [6, 4], [8, 3], [11, 6], [14, 3], [22, 4], [24, 6], [6, 15], [9, 17], [22, 16], [24, 14]];
+  // Abandoned watchtower ruin in NE & ranger camp in SW
+  drawRoom(tiles, 31, 3, 7, 6, 'wall_stone', 'stone_floor', 31, 6);
+  fillRect(tiles, 6, 20, 6, 5, 'dirt');
+
+  const trees: [number, number][] = [
+    [5, 4], [6, 4], [7, 5], [11, 3], [12, 5], [14, 8], [8, 10], [5, 11],
+    [4, 23], [5, 25], [12, 24], [14, 21], [16, 26], [23, 5], [24, 9],
+    [23, 20], [24, 25], [33, 19], [35, 22], [32, 25], [36, 11],
+  ];
   trees.forEach(([x, y]) => { tiles[y][x] = 'tree'; });
-  const rocks = [[12, 4], [15, 7], [23, 8], [7, 18]];
-  rocks.forEach(([x, y]) => { tiles[y][x] = 'rock'; });
+  tiles[8][34] = 'rock';
+  tiles[9][35] = 'rock';
+  tiles[22][10] = 'rock';
 
-  // Portals
-  tiles[10][0] = 'portal';
-  tiles[11][0] = 'portal';
-  tiles[MAP_H - 1][13] = 'portal';
-  tiles[MAP_H - 1][14] = 'portal';
-  tiles[10][MAP_W - 1] = 'portal';
-  tiles[11][MAP_W - 1] = 'portal';
+  // Portals (all 4 cardinal directions)
+  tiles[14][0] = 'portal';
+  tiles[15][0] = 'portal';
+  tiles[0][19] = 'portal';
+  tiles[0][20] = 'portal';
+  tiles[14][MAP_W - 1] = 'portal';
+  tiles[15][MAP_W - 1] = 'portal';
+  tiles[MAP_H - 1][19] = 'portal';
+  tiles[MAP_H - 1][20] = 'portal';
 
   const region: RegionState = {
     id: 'padang_rumput',
-    name: 'Padang Rumput Berbisik',
-    subtitle: 'Tier 1 · Zona Pemula (Lv. 1–3)',
+    name: 'Whispering Meadows',
+    subtitle: 'Sunlit Frontier Plains · River Crossing',
     dangerLevel: 1,
     minLevel: 1,
-    maxLevel: 3,
-    dangerLabel: 'Tier 1 · Pemula (Lv. 1-3)',
+    maxLevel: 4,
+    dangerLabel: 'Tier 1 (Lv. 1–4)',
     isSafeZone: false,
     biome: 'meadow',
     width: MAP_W,
@@ -298,134 +345,39 @@ function buildPadangRumput(): RegionState {
     tiles,
     explored: makeExplored(false),
     portals: [
-      { id: 'p_m_desa1', x: 0, y: 10, label: 'Kembali ke Desa Valdris', targetRegion: 'desa_awal', targetX: MAP_W - 3, targetY: 10 },
-      { id: 'p_m_desa2', x: 0, y: 11, label: 'Kembali ke Desa Valdris', targetRegion: 'desa_awal', targetX: MAP_W - 3, targetY: 11 },
-      { id: 'p_m_forest1', x: 13, y: MAP_H - 1, label: 'Ke Hutan Kegelapan', targetRegion: 'hutan_kegelapan', targetX: 24, targetY: 3 },
-      { id: 'p_m_forest2', x: 14, y: MAP_H - 1, label: 'Ke Hutan Kegelapan', targetRegion: 'hutan_kegelapan', targetX: 24, targetY: 4 },
-      { id: 'p_m_mist1', x: MAP_W - 1, y: 10, label: 'Ke Lembah Kabut Perak', targetRegion: 'lembah_kabut', targetX: 2, targetY: 10 },
-      { id: 'p_m_mist2', x: MAP_W - 1, y: 11, label: 'Ke Lembah Kabut Perak', targetRegion: 'lembah_kabut', targetX: 2, targetY: 11 },
+      { id: 'p_m_desa1', x: 0, y: 14, label: 'Return to Valdris Village', targetRegion: 'desa_awal', targetX: MAP_W - 3, targetY: 14 },
+      { id: 'p_m_desa2', x: 0, y: 15, label: 'Return to Valdris Village', targetRegion: 'desa_awal', targetX: MAP_W - 3, targetY: 15 },
+      { id: 'p_m_coast1', x: 19, y: 0, label: 'North to Sunbreak Coast', targetRegion: 'pantai_karang', targetX: 19, targetY: MAP_H - 3 },
+      { id: 'p_m_coast2', x: 20, y: 0, label: 'North to Sunbreak Coast', targetRegion: 'pantai_karang', targetX: 20, targetY: MAP_H - 3 },
+      { id: 'p_m_mist1', x: MAP_W - 1, y: 14, label: 'East to Silver Mist Valley', targetRegion: 'lembah_kabut', targetX: 2, targetY: 14 },
+      { id: 'p_m_mist2', x: MAP_W - 1, y: 15, label: 'East to Silver Mist Valley', targetRegion: 'lembah_kabut', targetX: 2, targetY: 15 },
+      { id: 'p_m_canyon1', x: 19, y: MAP_H - 1, label: 'South to Crimson Canyon', targetRegion: 'ngarai_merah', targetX: 19, targetY: 2 },
+      { id: 'p_m_canyon2', x: 20, y: MAP_H - 1, label: 'South to Crimson Canyon', targetRegion: 'ngarai_merah', targetX: 20, targetY: 2 },
     ],
     chests: [
-      makeChest('ch_meadow_1', 4, 3, 'wood'),
-      makeChest('ch_meadow_2', 24, 3, 'bronze'),
-      makeChest('ch_meadow_3', 24, 18, 'bronze', true),
+      makeChest('ch_meadow_1', 6, 6, 'wood'),
+      makeChest('ch_meadow_2', 35, 5, 'bronze'),
+      makeChest('ch_meadow_3', 34, 24, 'bronze', true),
+      makeChest('ch_meadow_4', 9, 25, 'wood'),
     ],
     resources: [
-      { id: 'res_m_1', x: 5, y: 7, kind: 'berry', name: 'Semak Beri Liar', itemId: 'food_berry', depletedTurns: 0 },
-      { id: 'res_m_2', x: 10, y: 5, kind: 'herb', name: 'Rumpun Herbal', itemId: 'mat_herb', depletedTurns: 0 },
-      { id: 'res_m_3', x: 22, y: 13, kind: 'berry', name: 'Semak Beri Timur', itemId: 'food_berry', depletedTurns: 0 },
-      { id: 'res_m_4', x: 15, y: 6, kind: 'ore', name: 'Batu Bijih Besi', itemId: 'mat_iron_ore', depletedTurns: 0 },
+      { id: 'res_m_herb1', x: 10, y: 6, kind: 'herb', name: 'Wild Green Herb', itemId: 'mat_herb', depletedTurns: 0 },
+      { id: 'res_m_herb2', x: 23, y: 18, kind: 'herb', name: 'Sunpetal Herb', itemId: 'mat_herb', depletedTurns: 0 },
+      { id: 'res_m_herb3', x: 14, y: 25, kind: 'herb', name: 'Clover Patch', itemId: 'mat_herb', depletedTurns: 0 },
+      { id: 'res_m_ore1', x: 33, y: 9, kind: 'ore', name: 'Surface Iron Vein', itemId: 'mat_iron_ore', depletedTurns: 0 },
+      { id: 'res_m_wood1', x: 6, y: 18, kind: 'berry', name: 'Fallen Oak Timber', itemId: 'mat_wood_plank', depletedTurns: 0 },
+      { id: 'res_m_wood2', x: 31, y: 20, kind: 'berry', name: 'Riverbank Birch', itemId: 'mat_wood_plank', depletedTurns: 0 },
     ],
     torches: [
-      { x: 9, y: 12, kind: 'campfire' },
-      { x: 17, y: 9, kind: 'torch' },
+      { x: 18, y: 13, kind: 'campfire' },
+      { x: 9, y: 22, kind: 'campfire' },
     ],
-    monsters: [spawnMonsterInstance('slime_king', 23, 5)],
-    npcs: [
-      {
-        id: 'adv_doran', name: 'Doran', title: 'Penyihir Muda (Lv. 4)', role: 'adventurer', jobId: 'mage',
-        spriteKey: 'job_mage', x: 10, y: 13, level: 4, hp: 90, maxHp: 90, atk: 24, def: 8, range: 4,
-        recruitCost: 80, roams: true,
-        dialogue: ['Hati-hati di seberang jembatan sungai, Raja Slime sering muncul di sebelah timur laut!'],
-      },
-    ],
+    monsters: [spawnMonsterInstance('slime_king', 34, 22)],
+    npcs: [],
     traps: [],
-    spawnTable: ['slime_green', 'slime_green', 'wild_wolf', 'goblin_scout'],
+    spawnTable: ['slime_green', 'wild_wolf', 'goblin_scout'],
     bossTemplateId: 'slime_king',
-    maxMonsters: 9,
-    respawnTimer: 0,
-  };
-
-  populateRegionMonsters(region, 8);
-  return region;
-}
-
-function buildHutanKegelapan(): RegionState {
-  const tiles = makeGrid('grass');
-  for (let x = 0; x < MAP_W; x++) {
-    tiles[0][x] = 'tree_dark';
-    tiles[MAP_H - 1][x] = 'tree_dark';
-  }
-  for (let y = 0; y < MAP_H; y++) {
-    tiles[y][0] = 'tree_dark';
-    tiles[y][MAP_W - 1] = 'tree_dark';
-  }
-
-  // Dense dark woods clusters creating winding trails
-  fillRect(tiles, 3, 3, 6, 4, 'tree_dark');
-  fillRect(tiles, 4, 4, 4, 2, 'dirt'); // secret bandit clearing
-  tiles[6][5] = 'dirt';
-
-  fillRect(tiles, 18, 6, 6, 5, 'tree_dark');
-  fillRect(tiles, 7, 12, 5, 5, 'tree_dark');
-  fillRect(tiles, 16, 15, 7, 4, 'tree_dark');
-  fillRect(tiles, 18, 16, 3, 2, 'stone_floor'); // hidden chest alcove
-  tiles[15][19] = 'dirt';
-
-  // Winding path
-  fillRect(tiles, 13, 1, 2, 10, 'dirt');
-  fillRect(tiles, 13, 10, 12, 2, 'dirt');
-  fillRect(tiles, 23, 2, 2, 9, 'dirt');
-  fillRect(tiles, 13, 11, 2, 10, 'dirt');
-
-  // Portals
-  tiles[0][13] = 'portal';
-  tiles[0][14] = 'portal';
-  tiles[3][MAP_W - 1] = 'portal';
-  tiles[4][MAP_W - 1] = 'portal';
-  tiles[MAP_H - 1][13] = 'portal';
-  tiles[MAP_H - 1][14] = 'portal';
-
-  const region: RegionState = {
-    id: 'hutan_kegelapan',
-    name: 'Hutan Kegelapan',
-    subtitle: 'Tier 2 · Zona Menengah (Lv. 4–7)',
-    dangerLevel: 2,
-    minLevel: 4,
-    maxLevel: 7,
-    dangerLabel: 'Tier 2 · Sedang (Lv. 4-7)',
-    isSafeZone: false,
-    biome: 'forest',
-    width: MAP_W,
-    height: MAP_H,
-    tiles,
-    explored: makeExplored(false),
-    portals: [
-      { id: 'p_f_desa1', x: 13, y: 0, label: 'Kembali ke Desa Valdris', targetRegion: 'desa_awal', targetX: 13, targetY: MAP_H - 3 },
-      { id: 'p_f_desa2', x: 14, y: 0, label: 'Kembali ke Desa Valdris', targetRegion: 'desa_awal', targetX: 14, targetY: MAP_H - 3 },
-      { id: 'p_f_meadow1', x: MAP_W - 1, y: 3, label: 'Ke Padang Rumput Berbisik', targetRegion: 'padang_rumput', targetX: 13, targetY: MAP_H - 3 },
-      { id: 'p_f_meadow2', x: MAP_W - 1, y: 4, label: 'Ke Padang Rumput Berbisik', targetRegion: 'padang_rumput', targetX: 14, targetY: MAP_H - 3 },
-      { id: 'p_f_ruins1', x: 13, y: MAP_H - 1, label: 'Masuk Reruntuhan Kuno', targetRegion: 'reruntuhan_kuno', targetX: 13, targetY: 2 },
-      { id: 'p_f_ruins2', x: 14, y: MAP_H - 1, label: 'Masuk Reruntuhan Kuno', targetRegion: 'reruntuhan_kuno', targetX: 14, targetY: 2 },
-    ],
-    chests: [
-      makeChest('ch_forest_1', 5, 4, 'bronze', true),
-      makeChest('ch_forest_2', 19, 17, 'silver', true),
-      makeChest('ch_forest_3', 3, 18, 'silver'),
-    ],
-    resources: [
-      { id: 'res_f_1', x: 10, y: 5, kind: 'herb', name: 'Herbal Rimba', itemId: 'mat_herb', depletedTurns: 0 },
-      { id: 'res_f_2', x: 4, y: 10, kind: 'berry', name: 'Beri Gelap', itemId: 'food_berry', depletedTurns: 0 },
-      { id: 'res_f_3', x: 25, y: 15, kind: 'ore', name: 'Urat Besi Hutan', itemId: 'mat_iron_ore', depletedTurns: 0 },
-    ],
-    torches: [
-      { x: 12, y: 9, kind: 'campfire' },
-      { x: 12, y: 19, kind: 'torch' },
-      { x: 15, y: 19, kind: 'torch' },
-    ],
-    monsters: [spawnMonsterInstance('bandit_chief', 6, 5)],
-    npcs: [
-      {
-        id: 'adv_vex', name: 'Vex', title: 'Pembunuh Bayaran (Lv. 7)', role: 'adventurer', jobId: 'rogue',
-        spriteKey: 'job_rogue', x: 11, y: 8, level: 7, hp: 135, maxHp: 135, atk: 30, def: 12, range: 1,
-        recruitCost: 130, roams: true,
-        dialogue: ['Aku mencium bau Peti Perak di celah pepohonan selatan. Jangan sampai kena jebakan!'],
-      },
-    ],
-    traps: [],
-    spawnTable: ['forest_bandit', 'bandit_archer', 'giant_spider'],
-    bossTemplateId: 'bandit_chief',
-    maxMonsters: 10,
+    maxMonsters: 11,
     respawnTimer: 0,
   };
 
@@ -433,266 +385,244 @@ function buildHutanKegelapan(): RegionState {
   return region;
 }
 
-function buildReruntuhanKuno(): RegionState {
-  const tiles = makeGrid('wall_stone');
-  // Main dungeon halls & chambers
-  fillRect(tiles, 11, 1, 6, 6, 'stone_floor'); // Entrance hall
-  fillRect(tiles, 3, 3, 8, 5, 'stone_floor'); // West crypt
-  fillRect(tiles, 17, 3, 8, 5, 'stone_floor'); // East library
-  fillRect(tiles, 12, 7, 4, 7, 'stone_floor'); // Central corridor
-  fillRect(tiles, 4, 11, 8, 6, 'stone_floor'); // SW trap room
-  fillRect(tiles, 16, 11, 9, 6, 'stone_floor'); // SE treasure vault
-  fillRect(tiles, 9, 15, 10, 5, 'stone_floor'); // Boss sanctum
+// =========================================================================
+// 3. SUNBREAK COAST (NEW! Tier 1-2 · Lv. 3-6 · 40x30)
+// =========================================================================
+function buildPantaiKarang(): RegionState {
+  const tiles = makeGrid('grass');
+  drawBorder(tiles, 'rock');
 
-  // Connect corridors cleanly
-  fillRect(tiles, 10, 5, 2, 2, 'stone_floor');
-  fillRect(tiles, 16, 5, 2, 2, 'stone_floor');
-  fillRect(tiles, 11, 13, 2, 2, 'stone_floor');
-  fillRect(tiles, 15, 13, 2, 2, 'stone_floor');
-  fillRect(tiles, 20, 17, 7, 2, 'stone_floor');
+  // Northern ocean shoreline & tidal lagoons
+  fillRect(tiles, 1, 1, MAP_W - 2, 5, 'water');
+  fillRect(tiles, 8, 6, 7, 3, 'water');
+  fillRect(tiles, 25, 6, 8, 3, 'water');
 
-  // Pillars & spike traps
-  tiles[13][6] = 'wall_stone';
-  tiles[13][9] = 'wall_stone';
-  tiles[8][13] = 'trap_spike';
-  tiles[9][14] = 'trap_spike';
-  tiles[14][7] = 'trap_spike';
-  tiles[14][18] = 'trap_spike';
+  // Wooden coastal piers jutting into the bay
+  fillRect(tiles, 11, 3, 2, 7, 'bridge');
+  fillRect(tiles, 28, 3, 2, 7, 'bridge');
 
-  // Portals: North -> Hutan Kegelapan, South Stairs -> Lantai 2
-  tiles[0][13] = 'portal';
-  tiles[0][14] = 'portal';
-  tiles[MAP_H - 1][13] = 'portal';
-  tiles[MAP_H - 1][14] = 'portal';
-  tiles[MAP_H - 2][13] = 'stone_floor';
-  tiles[MAP_H - 2][14] = 'stone_floor';
+  // Sandy coastal trails connecting South (Meadows) & East (Frostlands pass)
+  fillRect(tiles, 19, 10, 2, MAP_H - 11, 'dirt');
+  fillRect(tiles, 10, 14, MAP_W - 11, 2, 'dirt');
+  fillRect(tiles, 4, 10, 32, 2, 'dirt');
 
-  const region: RegionState = {
-    id: 'reruntuhan_kuno',
-    name: 'Reruntuhan Kuno · Lt. 1',
-    subtitle: 'Dungeon Lantai 1/3 · Serambi Makam (Lv. 8–10)',
-    dangerLevel: 3,
-    minLevel: 8,
-    maxLevel: 10,
-    dangerLabel: 'Dungeon Lt. 1/3 · Lv. 8-10',
-    isSafeZone: false,
-    biome: 'ruins',
-    dungeonName: 'Reruntuhan Kuno',
-    dungeonFloor: 1,
-    dungeonMaxFloors: 3,
-    width: MAP_W,
-    height: MAP_H,
-    tiles,
-    explored: makeExplored(false),
-    portals: [
-      { id: 'p_r1_forest1', x: 13, y: 0, label: 'Keluar ke Hutan Kegelapan', targetRegion: 'hutan_kegelapan', targetX: 13, targetY: MAP_H - 3 },
-      { id: 'p_r1_forest2', x: 14, y: 0, label: 'Keluar ke Hutan Kegelapan', targetRegion: 'hutan_kegelapan', targetX: 14, targetY: MAP_H - 3 },
-      { id: 'p_r1_f2a', x: 13, y: MAP_H - 1, label: 'Tangga Turun ke Lantai 2', targetRegion: 'reruntuhan_lt2', targetX: 13, targetY: 2 },
-      { id: 'p_r1_f2b', x: 14, y: MAP_H - 1, label: 'Tangga Turun ke Lantai 2', targetRegion: 'reruntuhan_lt2', targetX: 14, targetY: 2 },
-    ],
-    chests: [
-      makeChest('ch_ruins_1', 4, 4, 'silver', true),
-      makeChest('ch_ruins_2', 23, 4, 'silver', true),
-      makeChest('ch_ruins_3', 23, 13, 'gold', true),
-    ],
-    resources: [
-      { id: 'res_r_1', x: 5, y: 15, kind: 'ore', name: 'Bijih Besi Kuno', itemId: 'mat_iron_ore', depletedTurns: 0 },
-    ],
-    torches: [
-      { x: 11, y: 2, kind: 'torch' },
-      { x: 16, y: 2, kind: 'torch' },
-      { x: 12, y: 11, kind: 'campfire' },
-      { x: 11, y: 18, kind: 'torch' },
-      { x: 16, y: 18, kind: 'torch' },
-    ],
-    monsters: [],
-    npcs: [],
-    traps: [],
-    spawnTable: ['skeleton_warrior', 'ancient_lich'],
-    maxMonsters: 9,
-    respawnTimer: 0,
-  };
+  // Smuggler Cove stone shack in SW
+  drawRoom(tiles, 4, 20, 8, 6, 'wall_wood', 'wood_floor', 11, 23);
 
-  populateRegionMonsters(region, 8);
-  return region;
-}
+  // Coral rocks & driftwood outcrops
+  const rocks: [number, number][] = [
+    [4, 8], [5, 14], [7, 17], [15, 19], [16, 23], [24, 19], [25, 22], [32, 20], [34, 24], [35, 10],
+  ];
+  rocks.forEach(([x, y]) => { tiles[y][x] = 'rock'; });
+  tiles[18][29] = 'tree';
+  tiles[22][30] = 'tree';
 
-function buildReruntuhanLt2(): RegionState {
-  const tiles = makeGrid('wall_stone');
-  fillRect(tiles, 11, 1, 6, 5, 'stone_floor'); // Stairs from Floor 1
-  fillRect(tiles, 3, 6, 22, 4, 'stone_floor'); // Wide ritual gallery
-  fillRect(tiles, 3, 10, 6, 8, 'stone_floor'); // West chamber
-  fillRect(tiles, 19, 10, 6, 8, 'stone_floor'); // East chamber
-  fillRect(tiles, 9, 14, 10, 6, 'stone_floor'); // Lower altar hall
-
-  // Pillars & traps
-  tiles[7][8] = 'wall_stone';
-  tiles[7][19] = 'wall_stone';
-  tiles[8][13] = 'trap_spike';
-  tiles[8][14] = 'trap_spike';
-  tiles[13][5] = 'trap_spike';
-  tiles[13][22] = 'trap_spike';
-
-  // Stairs Up (Floor 1) & Down (Floor 3)
-  tiles[0][13] = 'portal';
-  tiles[0][14] = 'portal';
-  tiles[MAP_H - 1][13] = 'portal';
-  tiles[MAP_H - 1][14] = 'portal';
-  tiles[MAP_H - 2][13] = 'stone_floor';
-  tiles[MAP_H - 2][14] = 'stone_floor';
-
-  const region: RegionState = {
-    id: 'reruntuhan_lt2',
-    name: 'Reruntuhan Kuno · Lt. 2',
-    subtitle: 'Dungeon Lantai 2/3 · Ruang Ritual (Lv. 10–12)',
-    dangerLevel: 3,
-    minLevel: 10,
-    maxLevel: 12,
-    dangerLabel: 'Dungeon Lt. 2/3 · Lv. 10-12',
-    isSafeZone: false,
-    biome: 'ruins',
-    dungeonName: 'Reruntuhan Kuno',
-    dungeonFloor: 2,
-    dungeonMaxFloors: 3,
-    width: MAP_W,
-    height: MAP_H,
-    tiles,
-    explored: makeExplored(false),
-    portals: [
-      { id: 'p_r2_up1', x: 13, y: 0, label: 'Tangga Naik ke Lantai 1', targetRegion: 'reruntuhan_kuno', targetX: 13, targetY: MAP_H - 3 },
-      { id: 'p_r2_up2', x: 14, y: 0, label: 'Tangga Naik ke Lantai 1', targetRegion: 'reruntuhan_kuno', targetX: 14, targetY: MAP_H - 3 },
-      { id: 'p_r2_dn1', x: 13, y: MAP_H - 1, label: 'Tangga Turun ke Lantai 3 (Boss)', targetRegion: 'reruntuhan_lt3', targetX: 13, targetY: 2 },
-      { id: 'p_r2_dn2', x: 14, y: MAP_H - 1, label: 'Tangga Turun ke Lantai 3 (Boss)', targetRegion: 'reruntuhan_lt3', targetX: 14, targetY: 2 },
-    ],
-    chests: [
-      makeChest('ch_r2_1', 4, 16, 'gold', true),
-      makeChest('ch_r2_2', 23, 16, 'gold', true),
-    ],
-    resources: [
-      { id: 'res_r2_1', x: 6, y: 7, kind: 'ore', name: 'Bijih Perak Makam', itemId: 'mat_iron_ore', depletedTurns: 0 },
-    ],
-    torches: [
-      { x: 11, y: 3, kind: 'campfire' },
-      { x: 5, y: 11, kind: 'torch' },
-      { x: 22, y: 11, kind: 'torch' },
-      { x: 11, y: 18, kind: 'crystal' },
-      { x: 16, y: 18, kind: 'crystal' },
-    ],
-    monsters: [spawnMonsterInstance('crypt_sentinel', 14, 16)],
-    npcs: [],
-    traps: [],
-    spawnTable: ['skeleton_warrior', 'ancient_lich', 'stone_guardian', 'crypt_sentinel'],
-    maxMonsters: 10,
-    respawnTimer: 0,
-  };
-
-  populateRegionMonsters(region, 8);
-  return region;
-}
-
-function buildReruntuhanLt3(): RegionState {
-  const tiles = makeGrid('wall_stone');
-  fillRect(tiles, 11, 1, 6, 5, 'stone_floor'); // Stairs from Floor 2
-  fillRect(tiles, 6, 6, 16, 13, 'stone_floor'); // Grand Boss Sanctum
-  fillRect(tiles, 21, 14, 6, 3, 'stone_floor'); // Deep tunnel to Volcanic Cave
-
-  // Sanctum pillars
-  tiles[9][9] = 'wall_stone';
-  tiles[9][18] = 'wall_stone';
-  tiles[15][9] = 'wall_stone';
-  tiles[15][18] = 'wall_stone';
-
-  tiles[0][13] = 'portal';
-  tiles[0][14] = 'portal';
+  // Portals: South -> Whispering Meadows, East -> Northern Frostlands, West -> Ironfang Goblin Warren (10F Dungeon)
+  fillRect(tiles, 1, 14, 10, 2, 'dirt');
+  tiles[14][0] = 'portal';
+  tiles[15][0] = 'portal';
+  tiles[MAP_H - 1][19] = 'portal';
+  tiles[MAP_H - 1][20] = 'portal';
+  tiles[14][MAP_W - 1] = 'portal';
   tiles[15][MAP_W - 1] = 'portal';
-  tiles[16][MAP_W - 1] = 'portal';
 
   const region: RegionState = {
-    id: 'reruntuhan_lt3',
-    name: 'Reruntuhan Kuno · Lt. 3',
-    subtitle: 'Dungeon Lantai 3/3 · Takhta Aldric (Lv. 12–14)',
-    dangerLevel: 4,
-    minLevel: 12,
-    maxLevel: 14,
-    dangerLabel: 'Dungeon Lt. 3/3 (BOSS) · Lv. 12-14',
+    id: 'pantai_karang',
+    name: 'Sunbreak Coast',
+    subtitle: 'Golden Sands · Smuggler Piers & Goblin Sea Cave',
+    dangerLevel: 2,
+    minLevel: 3,
+    maxLevel: 6,
+    dangerLabel: 'Tier 1–2 (Lv. 3–6)',
     isSafeZone: false,
-    biome: 'ruins',
-    dungeonName: 'Reruntuhan Kuno',
-    dungeonFloor: 3,
-    dungeonMaxFloors: 3,
+    biome: 'coast',
     width: MAP_W,
     height: MAP_H,
     tiles,
     explored: makeExplored(false),
     portals: [
-      { id: 'p_r3_up1', x: 13, y: 0, label: 'Tangga Naik ke Lantai 2', targetRegion: 'reruntuhan_lt2', targetX: 13, targetY: MAP_H - 3 },
-      { id: 'p_r3_up2', x: 14, y: 0, label: 'Tangga Naik ke Lantai 2', targetRegion: 'reruntuhan_lt2', targetX: 14, targetY: MAP_H - 3 },
-      { id: 'p_r3_volc1', x: MAP_W - 1, y: 15, label: 'Terowongan ke Gua Vulkanik Lt. 1', targetRegion: 'gua_vulkanik', targetX: 2, targetY: 16 },
-      { id: 'p_r3_volc2', x: MAP_W - 1, y: 16, label: 'Terowongan ke Gua Vulkanik Lt. 1', targetRegion: 'gua_vulkanik', targetX: 2, targetY: 17 },
+      { id: 'p_coast_gob1', x: 0, y: 14, label: 'Enter Ironfang Goblin Warren (10F Dungeon)', targetRegion: 'sarang_goblin', targetX: 19, targetY: 2 },
+      { id: 'p_coast_gob2', x: 0, y: 15, label: 'Enter Ironfang Goblin Warren (10F Dungeon)', targetRegion: 'sarang_goblin', targetX: 20, targetY: 2 },
+      { id: 'p_coast_m1', x: 19, y: MAP_H - 1, label: 'South to Whispering Meadows', targetRegion: 'padang_rumput', targetX: 19, targetY: 2 },
+      { id: 'p_coast_m2', x: 20, y: MAP_H - 1, label: 'South to Whispering Meadows', targetRegion: 'padang_rumput', targetX: 20, targetY: 2 },
+      { id: 'p_coast_snow1', x: MAP_W - 1, y: 14, label: 'East to Northern Frostlands', targetRegion: 'dataran_salju', targetX: 2, targetY: 14 },
+      { id: 'p_coast_snow2', x: MAP_W - 1, y: 15, label: 'East to Northern Frostlands', targetRegion: 'dataran_salju', targetX: 2, targetY: 15 },
     ],
     chests: [
-      makeChest('ch_r3_1', 7, 17, 'gold', true),
-      makeChest('ch_r3_2', 13, 18, 'ancient', true),
+      makeChest('ch_coast_1', 6, 22, 'bronze'),
+      makeChest('ch_coast_2', 11, 3, 'bronze'),
+      makeChest('ch_coast_3', 28, 3, 'silver', true),
+      makeChest('ch_coast_4', 35, 25, 'silver'),
     ],
-    resources: [],
+    resources: [
+      { id: 'res_coast_herb1', x: 16, y: 12, kind: 'herb', name: 'Seabreeze Kelp', itemId: 'mat_herb', depletedTurns: 0 },
+      { id: 'res_coast_herb2', x: 31, y: 18, kind: 'herb', name: 'Saltbloom Leaf', itemId: 'mat_herb', depletedTurns: 0 },
+      { id: 'res_coast_wood1', x: 14, y: 24, kind: 'berry', name: 'Wild Coastal Berries', itemId: 'food_berry', depletedTurns: 0 },
+      { id: 'res_coast_ore1', x: 24, y: 24, kind: 'ore', name: 'Tidal Iron Deposit', itemId: 'mat_iron_ore', depletedTurns: 0 },
+      { id: 'res_coast_crys1', x: 34, y: 11, kind: 'obsidian_ore', name: 'Seafoam Aether Crystal', itemId: 'mat_mana_crystal', depletedTurns: 0 },
+    ],
     torches: [
-      { x: 12, y: 4, kind: 'campfire' },
-      { x: 8, y: 8, kind: 'crystal' },
-      { x: 19, y: 8, kind: 'crystal' },
-      { x: 8, y: 16, kind: 'torch' },
-      { x: 19, y: 16, kind: 'torch' },
+      { x: 18, y: 13, kind: 'campfire' },
+      { x: 12, y: 23, kind: 'torch' },
+      { x: 29, y: 10, kind: 'torch' },
     ],
-    monsters: [
-      spawnMonsterInstance('cursed_knight_boss', 13, 13),
-      spawnMonsterInstance('crypt_sentinel', 11, 13),
+    monsters: [spawnMonsterInstance('tide_serpent', 31, 22)],
+    npcs: [
+      {
+        id: 'adv_corin', name: 'Corin', title: 'Coastal Swashbuckler (Lv. 5)', role: 'adventurer', jobId: 'rogue',
+        spriteKey: 'job_rogue', x: 16, y: 15, level: 5, hp: 112, maxHp: 112, atk: 24, def: 11, range: 1,
+        recruitCost: 115, roams: false,
+        dialogue: ['Corsairs have claimed the eastern piers, and a Tidecaller Serpent guards the coral cove!', 'Need a quick blade along the coast? Hire me for your party.'],
+      },
     ],
-    npcs: [],
     traps: [],
-    spawnTable: ['ancient_lich', 'stone_guardian', 'crypt_sentinel'],
-    bossTemplateId: 'cursed_knight_boss',
-    maxMonsters: 8,
+    spawnTable: ['coral_crab', 'coast_corsair', 'wild_wolf'],
+    bossTemplateId: 'tide_serpent',
+    maxMonsters: 11,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 5);
+  populateRegionMonsters(region, 9);
   return region;
 }
 
+// =========================================================================
+// 4. SHADOWED WOODS (Tier 2 · Lv. 4-7 · 40x30)
+// =========================================================================
+function buildHutanKegelapan(): RegionState {
+  const tiles = makeGrid('grass');
+  drawBorder(tiles, 'tree_dark');
+
+  // Forest trails: North (Town), West (Cursed Mire), East (Crimson Canyon), South (Ancient Ruins F1)
+  fillRect(tiles, 19, 1, 2, MAP_H - 2, 'dirt');
+  fillRect(tiles, 1, 14, MAP_W - 2, 2, 'dirt');
+
+  // Bandit palisade camp in SE clearing & hunter lodge in NW
+  drawRoom(tiles, 27, 19, 9, 7, 'wall_wood', 'wood_floor', 27, 22);
+  fillRect(tiles, 5, 5, 8, 6, 'dirt');
+
+  // Dense dark canopy clusters
+  const groves: [number, number][] = [
+    [4, 3], [5, 3], [6, 3], [14, 4], [15, 5], [16, 6], [10, 9], [11, 10],
+    [25, 4], [26, 5], [27, 6], [32, 4], [33, 6], [35, 8], [28, 10], [30, 11],
+    [4, 19], [5, 20], [6, 22], [11, 20], [12, 22], [14, 24], [8, 25], [24, 24],
+    [25, 26], [34, 17], [36, 17],
+  ];
+  groves.forEach(([x, y]) => { tiles[y][x] = 'tree_dark'; });
+  fillRect(tiles, 3, 24, 3, 3, 'water');
+
+  // Portals
+  tiles[0][19] = 'portal';
+  tiles[0][20] = 'portal';
+  tiles[14][0] = 'portal';
+  tiles[15][0] = 'portal';
+  tiles[14][MAP_W - 1] = 'portal';
+  tiles[15][MAP_W - 1] = 'portal';
+  tiles[MAP_H - 1][19] = 'portal';
+  tiles[MAP_H - 1][20] = 'portal';
+
+  const region: RegionState = {
+    id: 'hutan_kegelapan',
+    name: 'Shadowed Woods',
+    subtitle: 'Bandit Territory & Giant Spider Nests',
+    dangerLevel: 2,
+    minLevel: 4,
+    maxLevel: 7,
+    dangerLabel: 'Tier 2 (Lv. 4–7)',
+    isSafeZone: false,
+    biome: 'forest',
+    width: MAP_W,
+    height: MAP_H,
+    tiles,
+    explored: makeExplored(false),
+    portals: [
+      { id: 'p_f_desa1', x: 19, y: 0, label: 'Return to Valdris Village', targetRegion: 'desa_awal', targetX: 19, targetY: MAP_H - 3 },
+      { id: 'p_f_desa2', x: 20, y: 0, label: 'Return to Valdris Village', targetRegion: 'desa_awal', targetX: 20, targetY: MAP_H - 3 },
+      { id: 'p_f_swamp1', x: 0, y: 14, label: 'West to Cursed Mire', targetRegion: 'rawa_terkutuk', targetX: MAP_W - 3, targetY: 14 },
+      { id: 'p_f_swamp2', x: 0, y: 15, label: 'West to Cursed Mire', targetRegion: 'rawa_terkutuk', targetX: MAP_W - 3, targetY: 15 },
+      { id: 'p_f_canyon1', x: MAP_W - 1, y: 14, label: 'East to Crimson Canyon', targetRegion: 'ngarai_merah', targetX: 2, targetY: 14 },
+      { id: 'p_f_canyon2', x: MAP_W - 1, y: 15, label: 'East to Crimson Canyon', targetRegion: 'ngarai_merah', targetX: 2, targetY: 15 },
+      { id: 'p_f_ruins1', x: 19, y: MAP_H - 1, label: 'Enter Ancient Ruins (Floor 1)', targetRegion: 'reruntuhan_kuno', targetX: 19, targetY: 2 },
+      { id: 'p_f_ruins2', x: 20, y: MAP_H - 1, label: 'Enter Ancient Ruins (Floor 1)', targetRegion: 'reruntuhan_kuno', targetX: 20, targetY: 2 },
+    ],
+    chests: [
+      makeChest('ch_forest_1', 33, 22, 'silver', true),
+      makeChest('ch_forest_2', 6, 6, 'bronze'),
+      makeChest('ch_forest_3', 35, 6, 'silver'),
+      makeChest('ch_forest_4', 9, 26, 'bronze', true),
+    ],
+    resources: [
+      { id: 'res_f_wood1', x: 12, y: 7, kind: 'berry', name: 'Ancient Ironwood', itemId: 'mat_wood_plank', depletedTurns: 0 },
+      { id: 'res_f_wood2', x: 25, y: 11, kind: 'berry', name: 'Shadowbark Log', itemId: 'mat_wood_plank', depletedTurns: 0 },
+      { id: 'res_f_herb1', x: 8, y: 18, kind: 'herb', name: 'Shadowleaf Herb', itemId: 'mat_herb', depletedTurns: 0 },
+      { id: 'res_f_herb2', x: 23, y: 20, kind: 'herb', name: 'Nightshade Clump', itemId: 'mat_herb', depletedTurns: 0 },
+      { id: 'res_f_ore1', x: 31, y: 8, kind: 'ore', name: 'Mossy Iron Outcrop', itemId: 'mat_iron_ore', depletedTurns: 0 },
+    ],
+    torches: [
+      { x: 26, y: 22, kind: 'campfire' },
+      { x: 8, y: 8, kind: 'campfire' },
+      { x: 18, y: 27, kind: 'torch' },
+      { x: 21, y: 27, kind: 'torch' },
+    ],
+    monsters: [spawnMonsterInstance('bandit_chief', 31, 22)],
+    npcs: [],
+    traps: [],
+    spawnTable: ['forest_bandit', 'bandit_archer', 'giant_spider', 'wild_wolf'],
+    bossTemplateId: 'bandit_chief',
+    maxMonsters: 12,
+    respawnTimer: 0,
+  };
+
+  populateRegionMonsters(region, 10);
+  return region;
+}
+
+// =========================================================================
+// 5. SILVER MIST VALLEY (Tier 2 · Lv. 5-8 · 40x30)
+// =========================================================================
 function buildLembahKabut(): RegionState {
   const tiles = makeGrid('grass');
-  for (let x = 0; x < MAP_W; x++) {
-    tiles[0][x] = 'tree_dark';
-    tiles[MAP_H - 1][x] = 'tree_dark';
-  }
-  for (let y = 0; y < MAP_H; y++) {
-    tiles[y][0] = 'tree_dark';
-    tiles[y][MAP_W - 1] = 'tree_dark';
-  }
+  drawBorder(tiles, 'rock');
 
-  // Misty stone paths & lakes
-  fillRect(tiles, 1, 10, MAP_W - 2, 2, 'dirt');
-  fillRect(tiles, 13, 1, 2, 12, 'dirt');
-  fillRect(tiles, 6, 4, 4, 4, 'water');
-  fillRect(tiles, 18, 14, 5, 4, 'water');
-  const rocks = [[5, 14], [9, 15], [17, 5], [22, 7], [21, 12], [11, 6]];
+  // Valley paths: West (Meadows), North (Frostlands), South (Sunscorched Dunes)
+  fillRect(tiles, 1, 14, 28, 2, 'dirt');
+  fillRect(tiles, 19, 1, 2, MAP_H - 2, 'dirt');
+  fillRect(tiles, 28, 8, 8, 14, 'stone_floor');
+
+  // Misty highland lakes & wooden footbridges
+  fillRect(tiles, 7, 5, 7, 5, 'water');
+  fillRect(tiles, 9, 5, 2, 5, 'bridge');
+  fillRect(tiles, 7, 20, 7, 5, 'water');
+  fillRect(tiles, 10, 20, 2, 5, 'bridge');
+
+  // Ancient watch-pillars & rock spires
+  const rocks: [number, number][] = [
+    [16, 6], [17, 7], [23, 6], [25, 8], [32, 4], [34, 5],
+    [15, 22], [16, 24], [24, 21], [26, 23], [34, 24], [36, 25],
+  ];
   rocks.forEach(([x, y]) => { tiles[y][x] = 'rock'; });
+  tiles[11][31] = 'tree_dark';
+  tiles[18][31] = 'tree_dark';
 
-  // Portals: West -> Padang Rumput, East -> Rawa Terkutuk, North -> Dataran Salju
-  tiles[10][0] = 'portal';
-  tiles[11][0] = 'portal';
-  tiles[10][MAP_W - 1] = 'portal';
-  tiles[11][MAP_W - 1] = 'portal';
-  tiles[0][13] = 'portal';
-  tiles[0][14] = 'portal';
+  // Portals: West (Meadows), North (Frostlands), South (Sunscorched Dunes), East (Emerald Canopy Wilds)
+  fillRect(tiles, 35, 14, 4, 2, 'dirt');
+  tiles[14][0] = 'portal';
+  tiles[15][0] = 'portal';
+  tiles[0][19] = 'portal';
+  tiles[0][20] = 'portal';
+  tiles[MAP_H - 1][19] = 'portal';
+  tiles[MAP_H - 1][20] = 'portal';
+  tiles[14][MAP_W - 1] = 'portal';
+  tiles[15][MAP_W - 1] = 'portal';
 
   const region: RegionState = {
     id: 'lembah_kabut',
-    name: 'Lembah Kabut Perak',
-    subtitle: 'Tier 2 · Lembah Berkabut (Lv. 5–7)',
+    name: 'Silver Mist Valley',
+    subtitle: 'Shrouded Highland Pass & Crystal Spires',
     dangerLevel: 2,
     minLevel: 5,
-    maxLevel: 7,
-    dangerLabel: 'Tier 2 · Sedang (Lv. 5-7)',
+    maxLevel: 8,
+    dangerLabel: 'Tier 2 (Lv. 5–8)',
     isSafeZone: false,
     biome: 'mist',
     width: MAP_W,
@@ -700,152 +630,524 @@ function buildLembahKabut(): RegionState {
     tiles,
     explored: makeExplored(false),
     portals: [
-      { id: 'p_lk_m1', x: 0, y: 10, label: 'Kembali ke Padang Rumput', targetRegion: 'padang_rumput', targetX: MAP_W - 3, targetY: 10 },
-      { id: 'p_lk_m2', x: 0, y: 11, label: 'Kembali ke Padang Rumput', targetRegion: 'padang_rumput', targetX: MAP_W - 3, targetY: 11 },
-      { id: 'p_lk_s1', x: MAP_W - 1, y: 10, label: 'Ke Rawa Terkutuk (Lv. 12+)', targetRegion: 'rawa_terkutuk', targetX: 2, targetY: 10 },
-      { id: 'p_lk_s2', x: MAP_W - 1, y: 11, label: 'Ke Rawa Terkutuk (Lv. 12+)', targetRegion: 'rawa_terkutuk', targetX: 2, targetY: 11 },
-      { id: 'p_lk_sn1', x: 13, y: 0, label: 'Ke Dataran Salju Utara (Lv. 13+)', targetRegion: 'dataran_salju', targetX: 13, targetY: MAP_H - 3 },
-      { id: 'p_lk_sn2', x: 14, y: 0, label: 'Ke Dataran Salju Utara (Lv. 13+)', targetRegion: 'dataran_salju', targetX: 14, targetY: MAP_H - 3 },
+      { id: 'p_mist_m1', x: 0, y: 14, label: 'West to Whispering Meadows', targetRegion: 'padang_rumput', targetX: MAP_W - 3, targetY: 14 },
+      { id: 'p_mist_m2', x: 0, y: 15, label: 'West to Whispering Meadows', targetRegion: 'padang_rumput', targetX: MAP_W - 3, targetY: 15 },
+      { id: 'p_mist_snow1', x: 19, y: 0, label: 'North to Northern Frostlands', targetRegion: 'dataran_salju', targetX: 19, targetY: MAP_H - 3 },
+      { id: 'p_mist_snow2', x: 20, y: 0, label: 'North to Northern Frostlands', targetRegion: 'dataran_salju', targetX: 20, targetY: MAP_H - 3 },
+      { id: 'p_mist_desert1', x: 19, y: MAP_H - 1, label: 'South to Sunscorched Dunes', targetRegion: 'gurun_emas', targetX: 19, targetY: 2 },
+      { id: 'p_mist_desert2', x: 20, y: MAP_H - 1, label: 'South to Sunscorched Dunes', targetRegion: 'gurun_emas', targetX: 20, targetY: 2 },
+      { id: 'p_mist_em1', x: MAP_W - 1, y: 14, label: 'East to Emerald Canopy Wilds', targetRegion: 'hutan_zamrud', targetX: 2, targetY: 14 },
+      { id: 'p_mist_em2', x: MAP_W - 1, y: 15, label: 'East to Emerald Canopy Wilds', targetRegion: 'hutan_zamrud', targetX: 2, targetY: 15 },
     ],
     chests: [
-      makeChest('ch_mist_1', 4, 17, 'bronze', true),
-      makeChest('ch_mist_2', 24, 4, 'silver', true),
+      makeChest('ch_mist_1', 33, 14, 'silver'),
+      makeChest('ch_mist_2', 5, 7, 'bronze'),
+      makeChest('ch_mist_3', 5, 22, 'silver', true),
+      makeChest('ch_mist_4', 35, 22, 'gold'),
     ],
     resources: [
-      { id: 'res_lk_1', x: 11, y: 4, kind: 'herb', name: 'Herbal Kabut Perak', itemId: 'mat_herb', depletedTurns: 0 },
-      { id: 'res_lk_2', x: 8, y: 17, kind: 'ore', name: 'Batu Bijih Lembah', itemId: 'mat_iron_ore', depletedTurns: 0 },
+      { id: 'res_mist_crys1', x: 32, y: 10, kind: 'obsidian_ore', name: 'Silver Mist Crystal', itemId: 'mat_mana_crystal', depletedTurns: 0 },
+      { id: 'res_mist_crys2', x: 32, y: 19, kind: 'obsidian_ore', name: 'Aether Spire Shard', itemId: 'mat_mana_crystal', depletedTurns: 0 },
+      { id: 'res_mist_herb1', x: 15, y: 11, kind: 'herb', name: 'Dewdrop Herb', itemId: 'mat_herb', depletedTurns: 0 },
+      { id: 'res_mist_honey1', x: 14, y: 18, kind: 'berry', name: 'Highland Wild Hive', itemId: 'mat_honey', depletedTurns: 0 },
+      { id: 'res_mist_ore1', x: 24, y: 10, kind: 'ore', name: 'Highland Silver-Iron Vein', itemId: 'mat_iron_ore', depletedTurns: 0 },
     ],
     torches: [
-      { x: 12, y: 9, kind: 'campfire' },
-      { x: 20, y: 9, kind: 'crystal' },
+      { x: 18, y: 13, kind: 'campfire' },
+      { x: 29, y: 14, kind: 'torch' },
+      { x: 29, y: 15, kind: 'torch' },
     ],
-    monsters: [],
+    monsters: [
+      spawnMonsterInstance('mist_stalker', 24, 12),
+      spawnMonsterInstance('mist_wraith', 32, 15),
+    ],
     npcs: [],
     traps: [],
     spawnTable: ['mist_stalker', 'mist_wraith', 'bandit_archer'],
-    maxMonsters: 9,
+    maxMonsters: 11,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 8);
+  populateRegionMonsters(region, 9);
   return region;
 }
 
-function buildDataranSalju(): RegionState {
+// =========================================================================
+// 6. CRIMSON CANYON (NEW! Tier 3 · Lv. 8-11 · 40x30)
+// =========================================================================
+function buildNgaraiMerah(): RegionState {
   const tiles = makeGrid('grass');
-  for (let x = 0; x < MAP_W; x++) {
-    tiles[0][x] = 'rock';
-    tiles[MAP_H - 1][x] = 'rock';
-  }
-  for (let y = 0; y < MAP_H; y++) {
-    tiles[y][0] = 'rock';
-    tiles[y][MAP_W - 1] = 'rock';
-  }
+  drawBorder(tiles, 'rock');
 
-  // Frozen paths & icy lakes
-  fillRect(tiles, 13, 4, 2, MAP_H - 5, 'stone_floor');
-  fillRect(tiles, 6, 10, MAP_W - 7, 2, 'stone_floor');
-  fillRect(tiles, 4, 4, 5, 4, 'water');
-  fillRect(tiles, 19, 14, 5, 4, 'water');
-  const rocks = [[8, 15], [10, 7], [18, 6], [22, 8], [6, 17]];
-  rocks.forEach(([x, y]) => { tiles[y][x] = 'rock'; });
+  // Canyon roads: North (Meadows), West (Shadowed Woods), East (Sunscorched Dunes)
+  fillRect(tiles, 1, 14, MAP_W - 2, 2, 'dirt');
+  fillRect(tiles, 19, 1, 2, 22, 'dirt');
+  fillRect(tiles, 8, 22, 24, 2, 'dirt');
 
-  // Portals: South -> Lembah Kabut, East -> Rawa Terkutuk
-  tiles[MAP_H - 1][13] = 'portal';
-  tiles[MAP_H - 1][14] = 'portal';
-  tiles[10][MAP_W - 1] = 'portal';
-  tiles[11][MAP_W - 1] = 'portal';
+  // Red-rock mesa plateaus carving canyon corridors
+  fillRect(tiles, 6, 4, 9, 7, 'rock');
+  fillRect(tiles, 25, 4, 9, 7, 'rock');
+  fillRect(tiles, 6, 18, 9, 3, 'rock');
+  fillRect(tiles, 25, 18, 9, 3, 'rock');
+
+  // Deep canyon fissure river with bridges
+  fillRect(tiles, 13, 24, 14, 3, 'water');
+  fillRect(tiles, 19, 24, 2, 3, 'bridge');
+
+  // Raider fortress clearing in SE
+  drawRoom(tiles, 28, 23, 8, 5, 'wall_stone', 'stone_floor', 28, 25);
+
+  // Portals: North (Meadows), West (Shadowed Woods), East (Sunscorched Dunes), South (Ashen Wastes)
+  fillRect(tiles, 19, 27, 2, 2, 'dirt');
+  tiles[0][19] = 'portal';
+  tiles[0][20] = 'portal';
+  tiles[14][0] = 'portal';
+  tiles[15][0] = 'portal';
+  tiles[14][MAP_W - 1] = 'portal';
+  tiles[15][MAP_W - 1] = 'portal';
+  tiles[MAP_H - 1][19] = 'portal';
+  tiles[MAP_H - 1][20] = 'portal';
 
   const region: RegionState = {
-    id: 'dataran_salju',
-    name: 'Dataran Salju Utara',
-    subtitle: 'Tier 4 · Zona Beku Ekstrem (Lv. 13–15)',
-    dangerLevel: 4,
-    minLevel: 13,
-    maxLevel: 15,
-    dangerLabel: 'Tier 4 · Sangat Bahaya (Lv. 13-15)',
+    id: 'ngarai_merah',
+    name: 'Crimson Canyon',
+    subtitle: 'Red-Rock Gorges · Wyvern Roosts & Raider Stronghold',
+    dangerLevel: 3,
+    minLevel: 8,
+    maxLevel: 11,
+    dangerLabel: 'Tier 3 (Lv. 8–11)',
     isSafeZone: false,
-    biome: 'snow',
+    biome: 'canyon',
     width: MAP_W,
     height: MAP_H,
     tiles,
     explored: makeExplored(false),
     portals: [
-      { id: 'p_sn_lk1', x: 13, y: MAP_H - 1, label: 'Kembali ke Lembah Kabut', targetRegion: 'lembah_kabut', targetX: 13, targetY: 2 },
-      { id: 'p_sn_lk2', x: 14, y: MAP_H - 1, label: 'Kembali ke Lembah Kabut', targetRegion: 'lembah_kabut', targetX: 14, targetY: 2 },
-      { id: 'p_sn_sw1', x: MAP_W - 1, y: 10, label: 'Ke Rawa Terkutuk', targetRegion: 'rawa_terkutuk', targetX: 15, targetY: 2 },
-      { id: 'p_sn_sw2', x: MAP_W - 1, y: 11, label: 'Ke Rawa Terkutuk', targetRegion: 'rawa_terkutuk', targetX: 16, targetY: 2 },
+      { id: 'p_can_m1', x: 19, y: 0, label: 'North to Whispering Meadows', targetRegion: 'padang_rumput', targetX: 19, targetY: MAP_H - 3 },
+      { id: 'p_can_m2', x: 20, y: 0, label: 'North to Whispering Meadows', targetRegion: 'padang_rumput', targetX: 20, targetY: MAP_H - 3 },
+      { id: 'p_can_f1', x: 0, y: 14, label: 'West to Shadowed Woods', targetRegion: 'hutan_kegelapan', targetX: MAP_W - 3, targetY: 14 },
+      { id: 'p_can_f2', x: 0, y: 15, label: 'West to Shadowed Woods', targetRegion: 'hutan_kegelapan', targetX: MAP_W - 3, targetY: 15 },
+      { id: 'p_can_des1', x: MAP_W - 1, y: 14, label: 'East to Sunscorched Dunes', targetRegion: 'gurun_emas', targetX: 2, targetY: 14 },
+      { id: 'p_can_des2', x: MAP_W - 1, y: 15, label: 'East to Sunscorched Dunes', targetRegion: 'gurun_emas', targetX: 2, targetY: 15 },
+      { id: 'p_can_ash1', x: 19, y: MAP_H - 1, label: 'South to Ashen Wastes', targetRegion: 'lembah_abu', targetX: 19, targetY: 2 },
+      { id: 'p_can_ash2', x: 20, y: MAP_H - 1, label: 'South to Ashen Wastes', targetRegion: 'lembah_abu', targetX: 20, targetY: 2 },
     ],
     chests: [
-      makeChest('ch_snow_1', 4, 15, 'gold', true),
-      makeChest('ch_snow_2', 23, 4, 'ancient', true),
+      makeChest('ch_canyon_1', 33, 25, 'gold', true),
+      makeChest('ch_canyon_2', 3, 5, 'silver'),
+      makeChest('ch_canyon_3', 36, 5, 'silver', true),
+      makeChest('ch_canyon_4', 4, 26, 'gold'),
     ],
     resources: [
-      { id: 'res_sn_1', x: 9, y: 4, kind: 'ore', name: 'Kristal Besi Beku', itemId: 'mat_iron_ore', depletedTurns: 0 },
-      { id: 'res_sn_2', x: 20, y: 6, kind: 'herb', name: 'Herbal Salju Langka', itemId: 'mat_herb', depletedTurns: 0 },
+      { id: 'res_can_ore1', x: 16, y: 7, kind: 'ore', name: 'Crimson Iron Seam', itemId: 'mat_iron_ore', depletedTurns: 0 },
+      { id: 'res_can_ore2', x: 23, y: 7, kind: 'ore', name: 'Redstone Ore Vein', itemId: 'mat_iron_ore', depletedTurns: 0 },
+      { id: 'res_can_ore3', x: 10, y: 26, kind: 'ore', name: 'Gorge Ore Deposit', itemId: 'mat_iron_ore', depletedTurns: 0 },
+      { id: 'res_can_crys1', x: 36, y: 19, kind: 'obsidian_ore', name: 'Sunfire Quartz', itemId: 'mat_mana_crystal', depletedTurns: 0 },
+      { id: 'res_can_herb1', x: 3, y: 21, kind: 'herb', name: 'Canyon Sage', itemId: 'mat_herb', depletedTurns: 0 },
     ],
     torches: [
-      { x: 12, y: 17, kind: 'campfire' },
-      { x: 14, y: 6, kind: 'crystal' },
-      { x: 22, y: 5, kind: 'crystal' },
+      { x: 18, y: 13, kind: 'campfire' },
+      { x: 27, y: 25, kind: 'torch' },
+      { x: 21, y: 23, kind: 'campfire' },
     ],
-    monsters: [spawnMonsterInstance('frost_king', 14, 5)],
+    monsters: [spawnMonsterInstance('minotaur_chief', 31, 25)],
     npcs: [],
     traps: [],
-    spawnTable: ['frost_wraith', 'frost_golem'],
-    bossTemplateId: 'frost_king',
-    maxMonsters: 9,
+    spawnTable: ['canyon_raider', 'canyon_wyvern', 'bandit_archer'],
+    bossTemplateId: 'minotaur_chief',
+    maxMonsters: 12,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 7);
+  populateRegionMonsters(region, 10);
   return region;
 }
 
+// =========================================================================
+// DYNAMIC MULTI-FLOOR DUNGEON FLOOR GENERATOR (10F STANDARD · 20F-50F DEEP)
+// Boss appears strictly every 10th floor (F10, F20, F30, F40, F50).
+// Mini-Boss spawns randomly ONLY on non-boss floors (never on boss floors).
+// =========================================================================
+export function applyDungeonFloor(
+  region: RegionState,
+  targetFloor: number
+): { isBossFloor: boolean; hasMiniBoss: boolean; bossName?: string; miniBossName?: string } {
+  const maxFloors = region.dungeonMaxFloors || 10;
+  const floor = Math.max(1, Math.min(maxFloors, targetFloor));
+  const isBossFloor = floor % 10 === 0;
+  const baseMin = region.dungeonBaseMinLevel ?? region.minLevel;
+  const baseMax = region.dungeonBaseMaxLevel ?? region.maxLevel;
+
+  const progress = maxFloors > 1 ? (floor - 1) / (maxFloors - 1) : 1;
+  const floorMinLv = Math.min(50, Math.max(1, Math.round(baseMin + (baseMax - baseMin) * progress * 0.92)));
+  const floorMaxLv = Math.min(50, Math.max(floorMinLv + 1, Math.round(floorMinLv + 2)));
+
+  const wallTile: TileType = region.biome === 'volcano' || region.dangerLevel >= 6 ? 'wall_obsidian' : 'wall_stone';
+  const hazardTile: TileType = region.biome === 'volcano' ? 'lava' : region.biome === 'swamp' ? 'swamp_water' : 'water';
+  const tiles = makeGrid('stone_floor');
+  drawBorder(tiles, wallTile);
+
+  const torches: TorchProp[] = [];
+  const chests: ChestEntity[] = [];
+  const resources = [] as RegionState['resources'];
+  const cid = `${region.id}_f${floor}`;
+
+  const chestTierForFloor = (bonus = 0): ChestTier => {
+    const score = Math.floor(floorMinLv / 9) + bonus;
+    if (score >= 4) return 'ancient';
+    if (score >= 3) return 'gold';
+    if (score >= 2) return 'silver';
+    if (score >= 1) return 'bronze';
+    return 'wood';
+  };
+
+  if (isBossFloor) {
+    // Dramatic Boss Sanctum Arena (every 10th floor)
+    fillRect(tiles, 2, 2, 9, 26, hazardTile);
+    fillRect(tiles, 29, 2, 9, 26, hazardTile);
+    fillRect(tiles, 11, 2, 18, 4, 'stone_floor');
+    fillRect(tiles, 11, 24, 18, 4, 'stone_floor');
+    // Flanking treasure vault islands connected by bridges
+    fillRect(tiles, 4, 12, 4, 6, 'stone_floor');
+    fillRect(tiles, 8, 14, 3, 2, 'bridge');
+    fillRect(tiles, 32, 12, 4, 6, 'stone_floor');
+    fillRect(tiles, 29, 14, 3, 2, 'bridge');
+    // Grand colonnade pillars
+    for (let y = 7; y <= 21; y += 4) {
+      tiles[y][14] = wallTile;
+      tiles[y][25] = wallTile;
+    }
+    tiles[10][19] = 'trap_spike';
+    tiles[10][20] = 'trap_spike';
+
+    torches.push(
+      { x: 15, y: 6, kind: 'torch' }, { x: 24, y: 6, kind: 'torch' },
+      { x: 15, y: 18, kind: 'torch' }, { x: 24, y: 18, kind: 'torch' },
+      { x: 17, y: 23, kind: 'campfire' }, { x: 22, y: 23, kind: 'campfire' }
+    );
+    chests.push(
+      makeChest(`ch_${cid}_1`, 5, 14, chestTierForFloor(2), true),
+      makeChest(`ch_${cid}_2`, 34, 14, chestTierForFloor(2), true),
+      makeChest(`ch_${cid}_3`, 19, 25, 'ancient', true)
+    );
+    resources.push(
+      { id: `res_${cid}_1`, x: 13, y: 24, kind: 'obsidian_ore', name: 'Sanctum Mana Crystal', itemId: 'mat_mana_crystal', depletedTurns: 0 },
+      { id: `res_${cid}_2`, x: 26, y: 24, kind: 'ore', name: 'Boss Vault Ore Seam', itemId: floorMinLv >= 20 ? 'mat_obsidian' : 'mat_iron_ore', depletedTurns: 0 }
+    );
+  } else {
+    // 5 varied procedural-handcrafted dungeon layouts for non-boss floors
+    const variant = (floor - 1) % 5;
+    if (variant === 0) {
+      drawRoom(tiles, 3, 4, 12, 9, wallTile, 'stone_floor', 14, 8);
+      drawRoom(tiles, 25, 4, 12, 9, wallTile, 'stone_floor', 25, 8);
+      drawRoom(tiles, 3, 17, 12, 9, wallTile, 'stone_floor', 14, 21);
+      drawRoom(tiles, 25, 17, 12, 9, wallTile, 'stone_floor', 25, 21);
+      tiles[13][17] = wallTile; tiles[13][22] = wallTile;
+      tiles[16][17] = wallTile; tiles[16][22] = wallTile;
+      tiles[11][19] = 'trap_spike'; tiles[19][20] = 'trap_spike';
+      chests.push(
+        makeChest(`ch_${cid}_1`, 6, 8, chestTierForFloor(0), true),
+        makeChest(`ch_${cid}_2`, 33, 8, chestTierForFloor(1), true),
+        makeChest(`ch_${cid}_3`, 6, 21, chestTierForFloor(0)),
+        makeChest(`ch_${cid}_4`, 33, 21, chestTierForFloor(1), true)
+      );
+    } else if (variant === 1) {
+      fillRect(tiles, 12, 8, 16, 14, hazardTile);
+      fillRect(tiles, 15, 11, 10, 8, 'stone_floor');
+      fillRect(tiles, 19, 8, 2, 14, 'bridge');
+      fillRect(tiles, 12, 14, 16, 2, 'bridge');
+      drawRoom(tiles, 2, 4, 8, 8, wallTile, 'stone_floor', 9, 8);
+      drawRoom(tiles, 30, 4, 8, 8, wallTile, 'stone_floor', 30, 8);
+      drawRoom(tiles, 2, 18, 8, 8, wallTile, 'stone_floor', 9, 22);
+      drawRoom(tiles, 30, 18, 8, 8, wallTile, 'stone_floor', 30, 22);
+      tiles[10][19] = 'trap_spike'; tiles[19][20] = 'trap_spike';
+      chests.push(
+        makeChest(`ch_${cid}_1`, 5, 7, chestTierForFloor(1), true),
+        makeChest(`ch_${cid}_2`, 34, 7, chestTierForFloor(1), true),
+        makeChest(`ch_${cid}_3`, 5, 22, chestTierForFloor(0)),
+        makeChest(`ch_${cid}_4`, 34, 22, chestTierForFloor(2), true)
+      );
+    } else if (variant === 2) {
+      fillRect(tiles, 3, 5, 13, 8, hazardTile);
+      fillRect(tiles, 24, 5, 13, 8, hazardTile);
+      fillRect(tiles, 3, 17, 13, 8, hazardTile);
+      fillRect(tiles, 24, 17, 13, 8, hazardTile);
+      fillRect(tiles, 8, 5, 2, 20, 'bridge');
+      fillRect(tiles, 30, 5, 2, 20, 'bridge');
+      fillRect(tiles, 3, 14, 34, 2, 'stone_floor');
+      tiles[12][19] = 'trap_spike'; tiles[17][20] = 'trap_spike';
+      chests.push(
+        makeChest(`ch_${cid}_1`, 3, 2, chestTierForFloor(1), true),
+        makeChest(`ch_${cid}_2`, 36, 2, chestTierForFloor(1), true),
+        makeChest(`ch_${cid}_3`, 3, 27, chestTierForFloor(2), true),
+        makeChest(`ch_${cid}_4`, 36, 27, chestTierForFloor(1))
+      );
+    } else if (variant === 3) {
+      fillRect(tiles, 4, 4, 10, 8, hazardTile);
+      fillRect(tiles, 26, 4, 10, 8, hazardTile);
+      fillRect(tiles, 4, 18, 10, 8, hazardTile);
+      fillRect(tiles, 26, 18, 10, 8, hazardTile);
+      fillRect(tiles, 8, 4, 2, 22, 'bridge');
+      fillRect(tiles, 30, 4, 2, 22, 'bridge');
+      drawRoom(tiles, 15, 10, 10, 10, wallTile, 'stone_floor', 19, 10);
+      tiles[10][20] = 'stone_floor'; tiles[19][19] = 'stone_floor'; tiles[19][20] = 'stone_floor';
+      tiles[8][19] = 'trap_spike'; tiles[21][20] = 'trap_spike';
+      chests.push(
+        makeChest(`ch_${cid}_1`, 3, 2, chestTierForFloor(1)),
+        makeChest(`ch_${cid}_2`, 36, 2, chestTierForFloor(1), true),
+        makeChest(`ch_${cid}_3`, 19, 15, chestTierForFloor(2), true),
+        makeChest(`ch_${cid}_4`, 36, 27, chestTierForFloor(1), true)
+      );
+    } else {
+      // Pillared labyrinthine hall
+      for (let x = 6; x <= 34; x += 7) {
+        fillRect(tiles, x, 5, 2, 7, wallTile);
+        fillRect(tiles, x, 18, 2, 7, wallTile);
+      }
+      fillRect(tiles, 17, 13, 6, 4, 'stone_floor');
+      tiles[14][11] = 'trap_spike'; tiles[15][28] = 'trap_spike';
+      chests.push(
+        makeChest(`ch_${cid}_1`, 3, 4, chestTierForFloor(0)),
+        makeChest(`ch_${cid}_2`, 36, 4, chestTierForFloor(1), true),
+        makeChest(`ch_${cid}_3`, 3, 25, chestTierForFloor(1), true),
+        makeChest(`ch_${cid}_4`, 36, 25, chestTierForFloor(2), true)
+      );
+    }
+
+    torches.push(
+      { x: 18, y: 4, kind: 'torch' }, { x: 21, y: 4, kind: 'torch' },
+      { x: 17, y: 14, kind: 'campfire' },
+      { x: 18, y: 25, kind: 'torch' }, { x: 21, y: 25, kind: 'torch' }
+    );
+    resources.push(
+      { id: `res_${cid}_c1`, x: 17, y: 16, kind: 'obsidian_ore', name: 'Dungeon Aether Crystal', itemId: 'mat_mana_crystal', depletedTurns: 0 },
+      { id: `res_${cid}_o1`, x: 22, y: 13, kind: 'ore', name: floorMinLv >= 20 ? 'Deep Obsidian Seam' : 'Dungeon Iron Vein', itemId: floorMinLv >= 20 ? 'mat_obsidian' : 'mat_iron_ore', depletedTurns: 0 },
+      { id: `res_${cid}_h1`, x: 22, y: 16, kind: 'swamp_herb', name: 'Cavern Luminous Cap', itemId: 'mat_swamp_shroom', depletedTurns: 0 }
+    );
+  }
+
+  // Portals: North (Ascend or Exit), South (Descend if floor < maxFloors)
+  tiles[0][19] = 'portal';
+  tiles[0][20] = 'portal';
+  // Ensure entry tiles are clear
+  tiles[1][19] = 'stone_floor'; tiles[1][20] = 'stone_floor';
+  tiles[2][19] = 'stone_floor'; tiles[2][20] = 'stone_floor';
+
+  const portals = [] as RegionState['portals'];
+  if (floor === 1 && region.dungeonExitRegion) {
+    const exitX = region.dungeonExitX ?? 19;
+    const exitY = region.dungeonExitY ?? 2;
+    portals.push(
+      { id: `p_${cid}_exit1`, x: 19, y: 0, label: `Exit ${region.dungeonName || region.name}`, targetRegion: region.dungeonExitRegion, targetX: exitX, targetY: exitY },
+      { id: `p_${cid}_exit2`, x: 20, y: 0, label: `Exit ${region.dungeonName || region.name}`, targetRegion: region.dungeonExitRegion, targetX: Math.min(MAP_W - 2, exitX + 1), targetY: exitY }
+    );
+  } else if (floor > 1) {
+    portals.push(
+      { id: `p_${cid}_up1`, x: 19, y: 0, label: `Ascend to Floor ${floor - 1}`, targetRegion: region.id, targetX: 19, targetY: MAP_H - 3, floorDelta: -1 },
+      { id: `p_${cid}_up2`, x: 20, y: 0, label: `Ascend to Floor ${floor - 1}`, targetRegion: region.id, targetX: 20, targetY: MAP_H - 3, floorDelta: -1 }
+    );
+  }
+
+  if (floor < maxFloors) {
+    tiles[MAP_H - 1][19] = 'portal';
+    tiles[MAP_H - 1][20] = 'portal';
+    tiles[MAP_H - 2][19] = 'stone_floor'; tiles[MAP_H - 2][20] = 'stone_floor';
+    tiles[MAP_H - 3][19] = 'stone_floor'; tiles[MAP_H - 3][20] = 'stone_floor';
+    const nextIsBoss = (floor + 1) % 10 === 0;
+    const downLabel = nextIsBoss
+      ? `Descend to Floor ${floor + 1} [BOSS FLOOR!]`
+      : `Descend to Floor ${floor + 1} of ${maxFloors}`;
+    portals.push(
+      { id: `p_${cid}_dn1`, x: 19, y: MAP_H - 1, label: downLabel, targetRegion: region.id, targetX: 19, targetY: 2, floorDelta: 1 },
+      { id: `p_${cid}_dn2`, x: 20, y: MAP_H - 1, label: downLabel, targetRegion: region.id, targetX: 20, targetY: 2, floorDelta: 1 }
+    );
+  }
+
+  const tierTag =
+    region.dungeonCategory === 'endgame'
+      ? 'Endgame'
+      : region.dungeonCategory === 'high'
+        ? 'High'
+        : region.dungeonCategory === 'intermediate'
+          ? 'Mid-Tier'
+          : 'Standard';
+
+  region.dungeonFloor = floor;
+  region.dungeonHighestFloor = Math.max(region.dungeonHighestFloor || 1, floor);
+  region.minLevel = floorMinLv;
+  region.maxLevel = floorMaxLv;
+  region.name = `${region.dungeonName || region.name} · F${floor}`;
+  region.subtitle = isBossFloor
+    ? `${tierTag} Dungeon · Floor ${floor}/${maxFloors} · BOSS SANCTUM`
+    : `${tierTag} Dungeon · Floor ${floor}/${maxFloors} (Boss every 10F)`;
+  region.dangerLabel = isBossFloor
+    ? `Dungeon F${floor}/${maxFloors} · BOSS (Lv. ${floorMinLv}–${floorMaxLv})`
+    : `Dungeon F${floor}/${maxFloors} (Lv. ${floorMinLv}–${floorMaxLv})`;
+  region.tiles = tiles;
+  region.explored = makeExplored(false);
+  region.portals = portals;
+  region.chests = chests;
+  region.resources = resources;
+  region.torches = torches;
+  region.traps = [];
+  region.monsters = [];
+
+  let bossName: string | undefined;
+  let miniBossName: string | undefined;
+  let hasMiniBoss = false;
+
+  if (isBossFloor) {
+    // STRICT RULE: Boss appears every 10th floor; NO Mini-Boss can appear on Boss Floors!
+    const bossPool = region.dungeonBossPool && region.dungeonBossPool.length > 0
+      ? region.dungeonBossPool
+      : region.bossTemplateId ? [region.bossTemplateId] : ['cursed_knight_boss'];
+    const bossIdx = Math.min(bossPool.length - 1, Math.floor(floor / 10) - 1);
+    const bossId = bossPool[bossIdx];
+    const bossMob = spawnMonsterInstance(bossId, 19, 18, Math.min(50, floorMaxLv));
+    region.monsters.push(bossMob);
+    region.bossTemplateId = bossId;
+    bossName = bossMob.name;
+    // Populate ONLY normal guards (excludeElites: true guarantees zero mini-bosses on boss floor)
+    populateRegionMonsters(region, 6, { overrideLevelRange: [floorMinLv, floorMaxLv], excludeElites: true });
+  } else {
+    // Non-Boss floor: NO Dungeon Boss; random Mini-Boss (45% chance)
+    const miniPool = region.dungeonMiniBossPool || [];
+    if (miniPool.length > 0 && Math.random() < 0.45) {
+      const miniId = miniPool[Math.floor(Math.random() * miniPool.length)];
+      const miniMob = spawnMonsterInstance(miniId, 19, 15, Math.min(50, floorMaxLv + 1));
+      region.monsters.push(miniMob);
+      hasMiniBoss = true;
+      miniBossName = miniMob.name;
+    }
+    populateRegionMonsters(region, 9, { overrideLevelRange: [floorMinLv, floorMaxLv], excludeElites: true });
+  }
+
+  return { isBossFloor, hasMiniBoss, bossName, miniBossName };
+}
+
+function createDungeonRegion(config: {
+  id: RegionId;
+  dungeonName: string;
+  category: 'standard' | 'intermediate' | 'high' | 'endgame';
+  maxFloors: number;
+  dangerLevel: number;
+  baseMinLevel: number;
+  baseMaxLevel: number;
+  biome: RegionState['biome'];
+  exitRegion: RegionId;
+  exitX: number;
+  exitY: number;
+  spawnTable: string[];
+  bossPool: string[];
+  miniBossPool: string[];
+}): RegionState {
+  const region: RegionState = {
+    id: config.id,
+    name: `${config.dungeonName} · F1`,
+    subtitle: `Floor 1/${config.maxFloors}`,
+    dangerLevel: config.dangerLevel,
+    minLevel: config.baseMinLevel,
+    maxLevel: Math.min(50, config.baseMinLevel + 2),
+    dangerLabel: `Dungeon F1/${config.maxFloors}`,
+    isSafeZone: false,
+    biome: config.biome,
+    dungeonName: config.dungeonName,
+    dungeonCategory: config.category,
+    dungeonFloor: 1,
+    dungeonMaxFloors: config.maxFloors,
+    dungeonHighestFloor: 1,
+    dungeonBaseMinLevel: config.baseMinLevel,
+    dungeonBaseMaxLevel: config.baseMaxLevel,
+    dungeonExitRegion: config.exitRegion,
+    dungeonExitX: config.exitX,
+    dungeonExitY: config.exitY,
+    dungeonBossPool: config.bossPool,
+    dungeonMiniBossPool: config.miniBossPool,
+    width: MAP_W,
+    height: MAP_H,
+    tiles: makeGrid('stone_floor'),
+    explored: makeExplored(false),
+    portals: [],
+    chests: [],
+    resources: [],
+    torches: [],
+    monsters: [],
+    npcs: [],
+    traps: [],
+    spawnTable: config.spawnTable,
+    bossTemplateId: config.bossPool[0],
+    maxMonsters: 10,
+    respawnTimer: 0,
+  };
+  applyDungeonFloor(region, 1);
+  return region;
+}
+
+// =========================================================================
+// 7. ANCIENT RUINS OF VALDRIS (Standard Dungeon · 10 Floors · Lv. 8-16)
+// =========================================================================
+function buildReruntuhanKuno(): RegionState {
+  return createDungeonRegion({
+    id: 'reruntuhan_kuno',
+    dungeonName: 'Ancient Ruins of Valdris',
+    category: 'standard',
+    maxFloors: 10,
+    dangerLevel: 3,
+    baseMinLevel: 8,
+    baseMaxLevel: 16,
+    biome: 'ruins',
+    exitRegion: 'hutan_kegelapan',
+    exitX: 19,
+    exitY: MAP_H - 3,
+    spawnTable: ['skeleton_warrior', 'ancient_lich'],
+    bossPool: ['cursed_knight_boss'],
+    miniBossPool: ['stone_guardian', 'crypt_sentinel'],
+  });
+}
+
+// =========================================================================
+// 10. CURSED MIRE (Tier 4 · Lv. 11-14 · 40x30)
+// =========================================================================
 function buildRawaTerkutuk(): RegionState {
-  const tiles = makeGrid('swamp_water');
-  // Outer dark trees
-  for (let x = 0; x < MAP_W; x++) {
-    tiles[0][x] = 'tree_dark';
-    tiles[MAP_H - 1][x] = 'tree_dark';
-  }
-  for (let y = 0; y < MAP_H; y++) {
-    tiles[y][0] = 'tree_dark';
-    tiles[y][MAP_W - 1] = 'tree_dark';
-  }
+  const tiles = makeGrid('grass');
+  drawBorder(tiles, 'tree_dark');
 
-  // Dry islands & wooden walkways through poison swamp
-  fillRect(tiles, 1, 9, 8, 4, 'dirt');
-  fillRect(tiles, 8, 10, 6, 2, 'bridge');
-  fillRect(tiles, 13, 6, 6, 9, 'dirt');
-  fillRect(tiles, 19, 10, 5, 2, 'bridge');
-  fillRect(tiles, 21, 3, 5, 6, 'dirt');
-  fillRect(tiles, 14, 15, 4, 6, 'bridge');
-  fillRect(tiles, 4, 3, 6, 4, 'dirt');
-  fillRect(tiles, 4, 15, 6, 4, 'dirt');
+  // Expansive murky bog pools connected by rotting timber boardwalks
+  fillRect(tiles, 4, 4, 12, 8, 'swamp_water');
+  fillRect(tiles, 22, 4, 13, 8, 'swamp_water');
+  fillRect(tiles, 4, 18, 12, 8, 'swamp_water');
+  fillRect(tiles, 23, 18, 12, 8, 'swamp_water');
 
-  // Swamp trees
-  tiles[5][15] = 'tree_dark';
-  tiles[13][17] = 'tree_dark';
-  tiles[4][24] = 'tree_dark';
+  // Elevated dry dirt paths & bridges
+  fillRect(tiles, 1, 14, MAP_W - 2, 2, 'dirt');
+  fillRect(tiles, 19, 1, 2, MAP_H - 2, 'dirt');
+  fillRect(tiles, 9, 4, 2, 10, 'bridge');
+  fillRect(tiles, 28, 16, 2, 10, 'bridge');
 
-  // Portals (West -> Lembah Kabut, North -> Dataran Salju, South -> Gua Vulkanik Lt. 1)
-  tiles[10][0] = 'portal';
-  tiles[11][0] = 'portal';
-  tiles[0][15] = 'portal';
-  tiles[0][16] = 'portal';
-  fillRect(tiles, 15, 1, 2, 5, 'bridge');
-  tiles[MAP_H - 1][15] = 'portal';
-  tiles[MAP_H - 1][16] = 'portal';
+  // Mire Queen's ritual island in NW bog
+  fillRect(tiles, 7, 6, 6, 4, 'dirt');
+
+  const darkTrees: [number, number][] = [
+    [16, 5], [17, 9], [22, 13], [14, 18], [16, 23], [22, 22], [35, 12], [4, 16],
+  ];
+  darkTrees.forEach(([x, y]) => { tiles[y][x] = 'tree_dark'; });
+
+  // Portals: East -> Shadowed Woods, South -> Volcanic Cavern (20F), West -> Ashen Wastes
+  tiles[14][0] = 'portal';
+  tiles[15][0] = 'portal';
+  tiles[14][MAP_W - 1] = 'portal';
+  tiles[15][MAP_W - 1] = 'portal';
+  tiles[MAP_H - 1][19] = 'portal';
+  tiles[MAP_H - 1][20] = 'portal';
 
   const region: RegionState = {
     id: 'rawa_terkutuk',
-    name: 'Rawa Terkutuk',
-    subtitle: 'Tier 4 · Zona Beracun (Lv. 12–15)',
+    name: 'Cursed Mire',
+    subtitle: 'Venomous Bogs & Witch Ritual Grounds',
     dangerLevel: 4,
-    minLevel: 12,
-    maxLevel: 15,
-    dangerLabel: 'Tier 4 · Sangat Bahaya (Lv. 12-15)',
+    minLevel: 11,
+    maxLevel: 14,
+    dangerLabel: 'Tier 4 (Lv. 11–14)',
     isSafeZone: false,
     biome: 'swamp',
     width: MAP_W,
@@ -853,201 +1155,708 @@ function buildRawaTerkutuk(): RegionState {
     tiles,
     explored: makeExplored(false),
     portals: [
-      { id: 'p_s_mist1', x: 0, y: 10, label: 'Kembali ke Lembah Kabut', targetRegion: 'lembah_kabut', targetX: MAP_W - 3, targetY: 10 },
-      { id: 'p_s_mist2', x: 0, y: 11, label: 'Kembali ke Lembah Kabut', targetRegion: 'lembah_kabut', targetX: MAP_W - 3, targetY: 11 },
-      { id: 'p_s_snow1', x: 15, y: 0, label: 'Ke Dataran Salju Utara', targetRegion: 'dataran_salju', targetX: MAP_W - 3, targetY: 10 },
-      { id: 'p_s_snow2', x: 16, y: 0, label: 'Ke Dataran Salju Utara', targetRegion: 'dataran_salju', targetX: MAP_W - 3, targetY: 11 },
-      { id: 'p_s_volc1', x: 15, y: MAP_H - 1, label: 'Masuk Gua Vulkanik Lt. 1', targetRegion: 'gua_vulkanik', targetX: 15, targetY: 2 },
-      { id: 'p_s_volc2', x: 16, y: MAP_H - 1, label: 'Masuk Gua Vulkanik Lt. 1', targetRegion: 'gua_vulkanik', targetX: 16, targetY: 2 },
+      { id: 'p_sw_ash1', x: 0, y: 14, label: 'West to Ashen Wastes', targetRegion: 'lembah_abu', targetX: MAP_W - 3, targetY: 14 },
+      { id: 'p_sw_ash2', x: 0, y: 15, label: 'West to Ashen Wastes', targetRegion: 'lembah_abu', targetX: MAP_W - 3, targetY: 15 },
+      { id: 'p_sw_f1', x: MAP_W - 1, y: 14, label: 'East to Shadowed Woods', targetRegion: 'hutan_kegelapan', targetX: 2, targetY: 14 },
+      { id: 'p_sw_f2', x: MAP_W - 1, y: 15, label: 'East to Shadowed Woods', targetRegion: 'hutan_kegelapan', targetX: 2, targetY: 15 },
+      { id: 'p_sw_volc1', x: 19, y: MAP_H - 1, label: 'Enter Ignis Volcanic Cavern (20F Dungeon)', targetRegion: 'gua_vulkanik', targetX: 19, targetY: 2 },
+      { id: 'p_sw_volc2', x: 20, y: MAP_H - 1, label: 'Enter Ignis Volcanic Cavern (20F Dungeon)', targetRegion: 'gua_vulkanik', targetX: 20, targetY: 2 },
     ],
     chests: [
-      makeChest('ch_swamp_1', 5, 4, 'silver', true),
-      makeChest('ch_swamp_2', 5, 17, 'gold', true),
-      makeChest('ch_swamp_3', 24, 5, 'ancient', true),
+      makeChest('ch_swamp_1', 9, 7, 'gold', true),
+      makeChest('ch_swamp_2', 33, 6, 'silver'),
+      makeChest('ch_swamp_3', 8, 24, 'gold', true),
+      makeChest('ch_swamp_4', 33, 24, 'ancient', true),
     ],
     resources: [
-      { id: 'res_s_1', x: 14, y: 7, kind: 'swamp_herb', name: 'Jamur Bercahaya', itemId: 'mat_swamp_shroom', depletedTurns: 0 },
-      { id: 'res_s_2', x: 7, y: 17, kind: 'swamp_herb', name: 'Jamur Rawa Purba', itemId: 'mat_swamp_shroom', depletedTurns: 0 },
-      { id: 'res_s_3', x: 22, y: 7, kind: 'swamp_herb', name: 'Jamur Alkemis Langka', itemId: 'mat_swamp_shroom', depletedTurns: 0 },
+      { id: 'res_sw_sh1', x: 14, y: 11, kind: 'swamp_herb', name: 'Luminous Mire Cap', itemId: 'mat_swamp_shroom', depletedTurns: 0 },
+      { id: 'res_sw_sh2', x: 25, y: 11, kind: 'swamp_herb', name: 'Luminous Mire Cap', itemId: 'mat_swamp_shroom', depletedTurns: 0 },
+      { id: 'res_sw_sh3', x: 14, y: 22, kind: 'swamp_herb', name: 'Venomcap Cluster', itemId: 'mat_swamp_shroom', depletedTurns: 0 },
+      { id: 'res_sw_sh4', x: 26, y: 24, kind: 'swamp_herb', name: 'Glowing Bog Shroom', itemId: 'mat_swamp_shroom', depletedTurns: 0 },
+      { id: 'res_sw_herb1', x: 22, y: 17, kind: 'herb', name: 'Mire Antidote Herb', itemId: 'mat_herb', depletedTurns: 0 },
     ],
     torches: [
-      { x: 6, y: 10, kind: 'campfire' },
-      { x: 16, y: 10, kind: 'crystal' },
-      { x: 22, y: 5, kind: 'crystal' },
+      { x: 18, y: 13, kind: 'campfire' },
+      { x: 18, y: 27, kind: 'torch' },
+      { x: 21, y: 27, kind: 'torch' },
     ],
-    monsters: [spawnMonsterInstance('mire_queen', 23, 6)],
+    monsters: [spawnMonsterInstance('mire_queen', 10, 8)],
     npcs: [],
     traps: [],
-    spawnTable: ['swamp_ghoul', 'swamp_witch'],
+    spawnTable: ['swamp_ghoul', 'swamp_witch', 'giant_spider'],
     bossTemplateId: 'mire_queen',
-    maxMonsters: 9,
+    maxMonsters: 12,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 8);
+  populateRegionMonsters(region, 10);
   return region;
+}
+
+// =========================================================================
+// 11. NORTHERN FROSTLANDS (Tier 4 · Lv. 13-15 · 40x30)
+// =========================================================================
+function buildDataranSalju(): RegionState {
+  const tiles = makeGrid('grass');
+  drawBorder(tiles, 'rock');
+
+  // Frozen roads: West (Sunbreak Coast), South (Silver Mist Valley)
+  fillRect(tiles, 1, 14, 24, 2, 'dirt');
+  fillRect(tiles, 19, 10, 2, MAP_H - 11, 'dirt');
+
+  // Glacial crevasse rivers & ice bridges
+  fillRect(tiles, 10, 4, 18, 4, 'water');
+  fillRect(tiles, 19, 4, 2, 4, 'bridge');
+  fillRect(tiles, 28, 12, 5, 12, 'water');
+  fillRect(tiles, 28, 17, 5, 2, 'bridge');
+
+  // Boreas Ice Citadel courtyard in NE
+  fillRect(tiles, 29, 3, 8, 7, 'stone_floor');
+  tiles[3][29] = 'wall_stone';
+  tiles[3][36] = 'wall_stone';
+  tiles[9][29] = 'wall_stone';
+  tiles[9][36] = 'wall_stone';
+
+  const boulders: [number, number][] = [
+    [5, 6], [6, 8], [14, 11], [15, 19], [8, 22], [10, 24], [24, 20], [25, 24], [35, 22],
+  ];
+  boulders.forEach(([x, y]) => { tiles[y][x] = 'rock'; });
+
+  // Portals: West (Coast), South (Silver Mist), East (Stormpeak Highlands)
+  fillRect(tiles, 33, 14, 6, 2, 'dirt');
+  tiles[14][0] = 'portal';
+  tiles[15][0] = 'portal';
+  tiles[MAP_H - 1][19] = 'portal';
+  tiles[MAP_H - 1][20] = 'portal';
+  tiles[14][MAP_W - 1] = 'portal';
+  tiles[15][MAP_W - 1] = 'portal';
+
+  const region: RegionState = {
+    id: 'dataran_salju',
+    name: 'Northern Frostlands',
+    subtitle: 'Frozen Tundra & Citadel of Frost King Boreas',
+    dangerLevel: 4,
+    minLevel: 13,
+    maxLevel: 16,
+    dangerLabel: 'Tier 4 · BOSS (Lv. 13–16)',
+    isSafeZone: false,
+    biome: 'snow',
+    width: MAP_W,
+    height: MAP_H,
+    tiles,
+    explored: makeExplored(false),
+    portals: [
+      { id: 'p_snow_coast1', x: 0, y: 14, label: 'West to Sunbreak Coast', targetRegion: 'pantai_karang', targetX: MAP_W - 3, targetY: 14 },
+      { id: 'p_snow_coast2', x: 0, y: 15, label: 'West to Sunbreak Coast', targetRegion: 'pantai_karang', targetX: MAP_W - 3, targetY: 15 },
+      { id: 'p_snow_mist1', x: 19, y: MAP_H - 1, label: 'South to Silver Mist Valley', targetRegion: 'lembah_kabut', targetX: 19, targetY: 2 },
+      { id: 'p_snow_mist2', x: 20, y: MAP_H - 1, label: 'South to Silver Mist Valley', targetRegion: 'lembah_kabut', targetX: 20, targetY: 2 },
+      { id: 'p_snow_storm1', x: MAP_W - 1, y: 14, label: 'East to Stormpeak Highlands', targetRegion: 'pegunungan_badai', targetX: 2, targetY: 14 },
+      { id: 'p_snow_storm2', x: MAP_W - 1, y: 15, label: 'East to Stormpeak Highlands', targetRegion: 'pegunungan_badai', targetX: 2, targetY: 15 },
+    ],
+    chests: [
+      makeChest('ch_snow_1', 33, 5, 'ancient', true),
+      makeChest('ch_snow_2', 5, 24, 'gold'),
+      makeChest('ch_snow_3', 36, 18, 'gold', true),
+      makeChest('ch_snow_4', 4, 4, 'silver'),
+    ],
+    resources: [
+      { id: 'res_snow_crys1', x: 24, y: 10, kind: 'obsidian_ore', name: 'Permafrost Mana Crystal', itemId: 'mat_mana_crystal', depletedTurns: 0 },
+      { id: 'res_snow_crys2', x: 35, y: 14, kind: 'obsidian_ore', name: 'Glacial Aether Shard', itemId: 'mat_mana_crystal', depletedTurns: 0 },
+      { id: 'res_snow_ore1', x: 12, y: 20, kind: 'ore', name: 'Frost-Iron Vein', itemId: 'mat_iron_ore', depletedTurns: 0 },
+      { id: 'res_snow_ore2', x: 26, y: 25, kind: 'ore', name: 'Tundra Steel Seam', itemId: 'mat_iron_ore', depletedTurns: 0 },
+    ],
+    torches: [
+      { x: 18, y: 14, kind: 'campfire' },
+      { x: 30, y: 6, kind: 'torch' },
+      { x: 35, y: 6, kind: 'torch' },
+    ],
+    monsters: [
+      spawnMonsterInstance('frost_king', 33, 6),
+      spawnMonsterInstance('frost_golem', 24, 16),
+    ],
+    npcs: [],
+    traps: [],
+    spawnTable: ['frost_wraith', 'frost_golem'],
+    bossTemplateId: 'frost_king',
+    maxMonsters: 11,
+    respawnTimer: 0,
+  };
+
+  populateRegionMonsters(region, 9);
+  return region;
+}
+
+// =========================================================================
+// 12. SUNSCORCHED DUNES (NEW! Tier 4-5 · Lv. 14-17 · 40x30)
+// =========================================================================
+function buildGurunEmas(): RegionState {
+  const tiles = makeGrid('grass');
+  drawBorder(tiles, 'rock');
+
+  // Caravan roads: North (Silver Mist), West (Crimson Canyon), South (Sunken Citadel F1)
+  fillRect(tiles, 1, 14, MAP_W - 2, 2, 'dirt');
+  fillRect(tiles, 19, 1, 2, MAP_H - 2, 'dirt');
+
+  // Desert Oasis in NW with palm trees & clear water
+  fillRect(tiles, 6, 5, 7, 5, 'water');
+  tiles[4][7] = 'tree';
+  tiles[4][11] = 'tree';
+  tiles[10][8] = 'tree';
+  tiles[10][12] = 'tree';
+
+  // Sandstone Obelisk Ruins in East housing Pharaoh Sentinel Khepri
+  fillRect(tiles, 27, 17, 10, 9, 'stone_floor');
+  tiles[17][27] = 'wall_stone';
+  tiles[17][36] = 'wall_stone';
+  tiles[25][27] = 'wall_stone';
+  tiles[25][36] = 'wall_stone';
+  tiles[20][30] = 'wall_stone';
+  tiles[20][33] = 'wall_stone';
+
+  // Buried sandstone outcrops
+  const dunes: [number, number][] = [
+    [25, 5], [26, 6], [32, 6], [33, 8], [35, 11],
+    [5, 20], [6, 22], [11, 23], [13, 25], [24, 24],
+  ];
+  dunes.forEach(([x, y]) => { tiles[y][x] = 'rock'; });
+
+  // Portals: North (Silver Mist), West (Crimson Canyon), South (Sunken Citadel 30F), East (Azure Crystal Basin)
+  tiles[0][19] = 'portal';
+  tiles[0][20] = 'portal';
+  tiles[14][0] = 'portal';
+  tiles[15][0] = 'portal';
+  tiles[MAP_H - 1][19] = 'portal';
+  tiles[MAP_H - 1][20] = 'portal';
+  tiles[14][MAP_W - 1] = 'portal';
+  tiles[15][MAP_W - 1] = 'portal';
+
+  const region: RegionState = {
+    id: 'gurun_emas',
+    name: 'Sunscorched Dunes',
+    subtitle: 'Golden Sands · Oasis & Pharaoh Obelisks',
+    dangerLevel: 4,
+    minLevel: 15,
+    maxLevel: 18,
+    dangerLabel: 'Tier 4–5 · BOSS (Lv. 15–18)',
+    isSafeZone: false,
+    biome: 'desert',
+    width: MAP_W,
+    height: MAP_H,
+    tiles,
+    explored: makeExplored(false),
+    portals: [
+      { id: 'p_des_mist1', x: 19, y: 0, label: 'North to Silver Mist Valley', targetRegion: 'lembah_kabut', targetX: 19, targetY: MAP_H - 3 },
+      { id: 'p_des_mist2', x: 20, y: 0, label: 'North to Silver Mist Valley', targetRegion: 'lembah_kabut', targetX: 20, targetY: MAP_H - 3 },
+      { id: 'p_des_can1', x: 0, y: 14, label: 'West to Crimson Canyon', targetRegion: 'ngarai_merah', targetX: MAP_W - 3, targetY: 14 },
+      { id: 'p_des_can2', x: 0, y: 15, label: 'West to Crimson Canyon', targetRegion: 'ngarai_merah', targetX: MAP_W - 3, targetY: 15 },
+      { id: 'p_des_cit1', x: 19, y: MAP_H - 1, label: 'Enter Sunken Citadel (30F Dungeon)', targetRegion: 'benteng_tenggelam', targetX: 19, targetY: 2 },
+      { id: 'p_des_cit2', x: 20, y: MAP_H - 1, label: 'Enter Sunken Citadel (30F Dungeon)', targetRegion: 'benteng_tenggelam', targetX: 20, targetY: 2 },
+      { id: 'p_des_crys1', x: MAP_W - 1, y: 14, label: 'East to Azure Crystal Basin', targetRegion: 'danau_kristal', targetX: 2, targetY: 14 },
+      { id: 'p_des_crys2', x: MAP_W - 1, y: 15, label: 'East to Azure Crystal Basin', targetRegion: 'danau_kristal', targetX: 2, targetY: 15 },
+    ],
+    chests: [
+      makeChest('ch_des_1', 31, 22, 'ancient', true),
+      makeChest('ch_des_2', 5, 4, 'gold'),
+      makeChest('ch_des_3', 35, 5, 'gold', true),
+      makeChest('ch_des_4', 8, 25, 'silver'),
+    ],
+    resources: [
+      { id: 'res_des_crys1', x: 29, y: 7, kind: 'obsidian_ore', name: 'Sunburst Aether Crystal', itemId: 'mat_mana_crystal', depletedTurns: 0 },
+      { id: 'res_des_crys2', x: 34, y: 19, kind: 'obsidian_ore', name: 'Solar Obelisk Shard', itemId: 'mat_mana_crystal', depletedTurns: 0 },
+      { id: 'res_des_ore1', x: 8, y: 18, kind: 'ore', name: 'Gilded Desert Ore', itemId: 'mat_iron_ore', depletedTurns: 0 },
+      { id: 'res_des_herb1', x: 14, y: 7, kind: 'herb', name: 'Oasis Lotus Leaf', itemId: 'mat_herb', depletedTurns: 0 },
+    ],
+    torches: [
+      { x: 18, y: 13, kind: 'campfire' },
+      { x: 28, y: 18, kind: 'torch' },
+      { x: 35, y: 18, kind: 'torch' },
+      { x: 18, y: 27, kind: 'torch' },
+      { x: 21, y: 27, kind: 'torch' },
+    ],
+    monsters: [spawnMonsterInstance('pharaoh_sentinel', 31, 21)],
+    npcs: [],
+    traps: [],
+    spawnTable: ['dune_scorpion', 'sand_revenant', 'canyon_wyvern'],
+    bossTemplateId: 'pharaoh_sentinel',
+    maxMonsters: 12,
+    respawnTimer: 0,
+  };
+
+  populateRegionMonsters(region, 10);
+  return region;
+}
+
+// =========================================================================
+// 10 NEW OPEN-WORLD REGIONS (Lv. 17 -> Lv. 50)
+// =========================================================================
+function buildOpenWorldRegion(cfg: {
+  id: RegionId;
+  name: string;
+  subtitle: string;
+  dangerLevel: number;
+  minLevel: number;
+  maxLevel: number;
+  biome: RegionState['biome'];
+  borderTile: TileType;
+  featureTile: TileType;
+  decorTile: TileType;
+  portals: { dir: 'N' | 'S' | 'W' | 'E'; label: string; targetRegion: RegionId; targetX: number; targetY: number }[];
+  spawnTable: string[];
+  bossId: string;
+  eliteId?: string;
+  chestTiers: [ChestTier, ChestTier, ChestTier, ChestTier];
+  resources: { name: string; kind: RegionState['resources'][0]['kind']; itemId: string; x: number; y: number }[];
+  style: 0 | 1 | 2 | 3;
+}): RegionState {
+  const tiles = makeGrid(cfg.biome === 'ruins' ? 'stone_floor' : 'grass');
+  drawBorder(tiles, cfg.borderTile);
+  fillRect(tiles, 1, 14, MAP_W - 2, 2, 'dirt');
+  fillRect(tiles, 19, 1, 2, MAP_H - 2, 'dirt');
+
+  if (cfg.style === 0) {
+    // Twin lakes with bridges + stronghold in SE
+    fillRect(tiles, 6, 4, 9, 6, cfg.featureTile);
+    fillRect(tiles, 9, 4, 2, 6, 'bridge');
+    fillRect(tiles, 25, 4, 9, 6, cfg.featureTile);
+    fillRect(tiles, 29, 4, 2, 6, 'bridge');
+    drawRoom(tiles, 26, 19, 10, 7, 'wall_stone', 'stone_floor', 26, 22);
+    fillRect(tiles, 5, 19, 9, 6, 'stone_floor');
+  } else if (cfg.style === 1) {
+    // Highland plateau mesas & central bridge river
+    fillRect(tiles, 6, 4, 8, 6, cfg.decorTile);
+    fillRect(tiles, 26, 4, 8, 6, cfg.decorTile);
+    fillRect(tiles, 5, 20, 9, 5, cfg.featureTile);
+    fillRect(tiles, 9, 20, 2, 5, 'bridge');
+    fillRect(tiles, 26, 19, 9, 6, 'stone_floor');
+    tiles[19][26] = 'wall_obsidian'; tiles[19][34] = 'wall_obsidian';
+    tiles[24][26] = 'wall_obsidian'; tiles[24][34] = 'wall_obsidian';
+  } else if (cfg.style === 2) {
+    // River/lava chasm running N-S with 3 crossings + sanctum
+    fillRect(tiles, 12, 2, 3, MAP_H - 4, cfg.featureTile);
+    fillRect(tiles, 12, 6, 3, 2, 'bridge');
+    fillRect(tiles, 12, 14, 3, 2, 'bridge');
+    fillRect(tiles, 12, 22, 3, 2, 'bridge');
+    fillRect(tiles, 26, 18, 10, 8, 'stone_floor');
+    tiles[18][26] = 'wall_stone'; tiles[18][35] = 'wall_stone';
+    tiles[25][26] = 'wall_stone'; tiles[25][35] = 'wall_stone';
+  } else {
+    // Ancient starfall/void fortress with central courtyard
+    fillRect(tiles, 4, 4, 10, 7, cfg.featureTile);
+    fillRect(tiles, 26, 19, 10, 7, cfg.featureTile);
+    fillRect(tiles, 8, 4, 2, 7, 'bridge');
+    fillRect(tiles, 30, 19, 2, 7, 'bridge');
+    drawRoom(tiles, 25, 4, 10, 8, 'wall_obsidian', 'stone_floor', 25, 8);
+    fillRect(tiles, 5, 19, 10, 7, 'stone_floor');
+  }
+
+  // Scatter scenic decor safely away from crossroads
+  const spots: [number, number][] = [
+    [4, 11], [16, 5], [23, 5], [35, 11], [16, 24], [23, 24], [4, 17], [36, 17],
+  ];
+  spots.forEach(([x, y]) => {
+    if (tiles[y][x] === 'grass' || tiles[y][x] === 'stone_floor') tiles[y][x] = cfg.decorTile;
+  });
+
+  const portals: RegionState['portals'] = [];
+  cfg.portals.forEach((p, idx) => {
+    if (p.dir === 'N') {
+      tiles[0][19] = 'portal'; tiles[0][20] = 'portal';
+      portals.push(
+        { id: `p_${cfg.id}_${idx}a`, x: 19, y: 0, label: p.label, targetRegion: p.targetRegion, targetX: p.targetX, targetY: p.targetY },
+        { id: `p_${cfg.id}_${idx}b`, x: 20, y: 0, label: p.label, targetRegion: p.targetRegion, targetX: Math.min(MAP_W - 2, p.targetX + 1), targetY: p.targetY }
+      );
+    } else if (p.dir === 'S') {
+      tiles[MAP_H - 1][19] = 'portal'; tiles[MAP_H - 1][20] = 'portal';
+      portals.push(
+        { id: `p_${cfg.id}_${idx}a`, x: 19, y: MAP_H - 1, label: p.label, targetRegion: p.targetRegion, targetX: p.targetX, targetY: p.targetY },
+        { id: `p_${cfg.id}_${idx}b`, x: 20, y: MAP_H - 1, label: p.label, targetRegion: p.targetRegion, targetX: Math.min(MAP_W - 2, p.targetX + 1), targetY: p.targetY }
+      );
+    } else if (p.dir === 'W') {
+      tiles[14][0] = 'portal'; tiles[15][0] = 'portal';
+      portals.push(
+        { id: `p_${cfg.id}_${idx}a`, x: 0, y: 14, label: p.label, targetRegion: p.targetRegion, targetX: p.targetX, targetY: p.targetY },
+        { id: `p_${cfg.id}_${idx}b`, x: 0, y: 15, label: p.label, targetRegion: p.targetRegion, targetX: p.targetX, targetY: Math.min(MAP_H - 2, p.targetY + 1) }
+      );
+    } else {
+      tiles[14][MAP_W - 1] = 'portal'; tiles[15][MAP_W - 1] = 'portal';
+      portals.push(
+        { id: `p_${cfg.id}_${idx}a`, x: MAP_W - 1, y: 14, label: p.label, targetRegion: p.targetRegion, targetX: p.targetX, targetY: p.targetY },
+        { id: `p_${cfg.id}_${idx}b`, x: MAP_W - 1, y: 15, label: p.label, targetRegion: p.targetRegion, targetX: p.targetX, targetY: Math.min(MAP_H - 2, p.targetY + 1) }
+      );
+    }
+  });
+
+  const bossCoords = cfg.style === 3 ? [30, 8] : [31, 22];
+  const monsters: MonsterEntity[] = [spawnMonsterInstance(cfg.bossId, bossCoords[0], bossCoords[1])];
+  if (cfg.eliteId) {
+    monsters.push(spawnMonsterInstance(cfg.eliteId, 9, 22));
+  }
+
+  const region: RegionState = {
+    id: cfg.id,
+    name: cfg.name,
+    subtitle: cfg.subtitle,
+    dangerLevel: cfg.dangerLevel,
+    minLevel: cfg.minLevel,
+    maxLevel: cfg.maxLevel,
+    dangerLabel: `Tier ${cfg.dangerLevel} · BOSS (Lv. ${cfg.minLevel}–${cfg.maxLevel})`,
+    isSafeZone: false,
+    biome: cfg.biome,
+    width: MAP_W,
+    height: MAP_H,
+    tiles,
+    explored: makeExplored(false),
+    portals,
+    chests: [
+      makeChest(`ch_${cfg.id}_1`, 33, cfg.style === 3 ? 6 : 22, cfg.chestTiers[0], true),
+      makeChest(`ch_${cfg.id}_2`, 6, 22, cfg.chestTiers[1]),
+      makeChest(`ch_${cfg.id}_3`, 35, 3, cfg.chestTiers[2], true),
+      makeChest(`ch_${cfg.id}_4`, 4, 26, cfg.chestTiers[3], true),
+    ],
+    resources: cfg.resources.map((r, i) => ({
+      id: `res_${cfg.id}_${i}`,
+      x: r.x,
+      y: r.y,
+      kind: r.kind,
+      name: r.name,
+      itemId: r.itemId,
+      depletedTurns: 0,
+    })),
+    torches: [
+      { x: 18, y: 13, kind: 'campfire' },
+      { x: 28, y: 18, kind: 'torch' },
+      { x: 22, y: 23, kind: 'campfire' },
+    ],
+    monsters,
+    npcs: [],
+    traps: [],
+    spawnTable: cfg.spawnTable,
+    bossTemplateId: cfg.bossId,
+    maxMonsters: 12,
+    respawnTimer: 0,
+  };
+
+  populateRegionMonsters(region, 10);
+  return region;
+}
+
+// =========================================================================
+// REMAINING 6 MULTI-FLOOR DUNGEONS (10F, 20F, 20F, 30F, 40F, 50F)
+// =========================================================================
+function buildSarangGoblin(): RegionState {
+  return createDungeonRegion({
+    id: 'sarang_goblin',
+    dungeonName: 'Ironfang Goblin Warren',
+    category: 'standard',
+    maxFloors: 10,
+    dangerLevel: 2,
+    baseMinLevel: 4,
+    baseMaxLevel: 10,
+    biome: 'ruins',
+    exitRegion: 'pantai_karang',
+    exitX: 2,
+    exitY: 14,
+    spawnTable: ['goblin_scout', 'goblin_shaman', 'wild_wolf'],
+    bossPool: ['goblin_warlord'],
+    miniBossPool: ['goblin_bruiser', 'bandit_chief'],
+  });
 }
 
 function buildGuaVulkanik(): RegionState {
-  const tiles = makeGrid('wall_obsidian');
-  fillRect(tiles, 2, 2, 24, 18, 'stone_floor');
-  fillRect(tiles, 7, 2, 3, 12, 'lava');
-  fillRect(tiles, 18, 8, 3, 12, 'lava');
-  fillRect(tiles, 10, 12, 8, 2, 'lava');
-  fillRect(tiles, 7, 6, 3, 2, 'bridge');
-  fillRect(tiles, 13, 12, 2, 2, 'bridge');
-  fillRect(tiles, 18, 16, 3, 2, 'bridge');
-  fillRect(tiles, 18, 5, 3, 2, 'stone_floor');
-
-  tiles[4][13] = 'wall_obsidian';
-  tiles[4][16] = 'wall_obsidian';
-  tiles[16][5] = 'wall_obsidian';
-  tiles[11][23] = 'wall_obsidian';
-
-  // Portals: North -> Rawa, West -> Reruntuhan Lt. 3, South -> Gua Vulkanik Lt. 2
-  tiles[0][15] = 'portal';
-  tiles[0][16] = 'portal';
-  tiles[16][0] = 'portal';
-  tiles[17][0] = 'portal';
-  tiles[MAP_H - 1][22] = 'portal';
-  tiles[MAP_H - 1][23] = 'portal';
-  tiles[1][15] = 'stone_floor';
-  tiles[1][16] = 'stone_floor';
-  tiles[16][1] = 'stone_floor';
-  tiles[17][1] = 'stone_floor';
-  tiles[MAP_H - 2][22] = 'stone_floor';
-  tiles[MAP_H - 2][23] = 'stone_floor';
-
-  const region: RegionState = {
+  return createDungeonRegion({
     id: 'gua_vulkanik',
-    name: 'Gua Vulkanik · Lt. 1',
-    subtitle: 'Dungeon Lantai 1/2 · Terowongan Magma (Lv. 16–18)',
+    dungeonName: 'Ignis Volcanic Cavern',
+    category: 'intermediate',
+    maxFloors: 20,
     dangerLevel: 5,
-    minLevel: 16,
-    maxLevel: 18,
-    dangerLabel: 'Dungeon Lt. 1/2 · Lv. 16-18',
-    isSafeZone: false,
+    baseMinLevel: 16,
+    baseMaxLevel: 26,
     biome: 'volcano',
-    dungeonName: 'Gua Vulkanik Ignis',
-    dungeonFloor: 1,
-    dungeonMaxFloors: 2,
-    width: MAP_W,
-    height: MAP_H,
-    tiles,
-    explored: makeExplored(false),
-    portals: [
-      { id: 'p_v_swamp1', x: 15, y: 0, label: 'Keluar ke Rawa Terkutuk', targetRegion: 'rawa_terkutuk', targetX: 15, targetY: MAP_H - 3 },
-      { id: 'p_v_swamp2', x: 16, y: 0, label: 'Keluar ke Rawa Terkutuk', targetRegion: 'rawa_terkutuk', targetX: 16, targetY: MAP_H - 3 },
-      { id: 'p_v_ruins1', x: 0, y: 16, label: 'Ke Reruntuhan Kuno Lt. 3', targetRegion: 'reruntuhan_lt3', targetX: MAP_W - 3, targetY: 15 },
-      { id: 'p_v_ruins2', x: 0, y: 17, label: 'Ke Reruntuhan Kuno Lt. 3', targetRegion: 'reruntuhan_lt3', targetX: MAP_W - 3, targetY: 16 },
-      { id: 'p_v1_dn1', x: 22, y: MAP_H - 1, label: 'Turun ke Lantai 2 (Kawah Naga)', targetRegion: 'gua_vulkanik_lt2', targetX: 13, targetY: 2 },
-      { id: 'p_v1_dn2', x: 23, y: MAP_H - 1, label: 'Turun ke Lantai 2 (Kawah Naga)', targetRegion: 'gua_vulkanik_lt2', targetX: 14, targetY: 2 },
-    ],
-    chests: [
-      makeChest('ch_volc_1', 4, 4, 'gold', true),
-      makeChest('ch_volc_2', 24, 4, 'gold', true),
-    ],
-    resources: [
-      { id: 'res_v_1', x: 4, y: 10, kind: 'obsidian_ore', name: 'Kristal Obsidian', itemId: 'mat_obsidian', depletedTurns: 0 },
-      { id: 'res_v_2', x: 12, y: 8, kind: 'obsidian_ore', name: 'Bongkahan Obsidian', itemId: 'mat_obsidian', depletedTurns: 0 },
-      { id: 'res_v_3', x: 23, y: 10, kind: 'obsidian_ore', name: 'Inti Obsidian', itemId: 'mat_obsidian', depletedTurns: 0 },
-    ],
-    torches: [
-      { x: 4, y: 15, kind: 'campfire' },
-      { x: 13, y: 5, kind: 'torch' },
-      { x: 22, y: 18, kind: 'torch' },
-    ],
-    monsters: [],
-    npcs: [],
-    traps: [],
-    spawnTable: ['fire_salamander', 'magma_golem'],
-    maxMonsters: 8,
-    respawnTimer: 0,
-  };
-
-  populateRegionMonsters(region, 7);
-  return region;
+    exitRegion: 'rawa_terkutuk',
+    exitX: 19,
+    exitY: MAP_H - 3,
+    spawnTable: ['fire_salamander', 'ash_stalker'],
+    bossPool: ['obsidian_dragon', 'forge_colossus_boss'],
+    miniBossPool: ['magma_golem', 'brimstone_drake'],
+  });
 }
 
-function buildGuaVulkanikLt2(): RegionState {
-  const tiles = makeGrid('wall_obsidian');
-  fillRect(tiles, 10, 1, 8, 5, 'stone_floor'); // Entrance ledge
-  fillRect(tiles, 4, 6, 20, 14, 'lava'); // Volcanic crater lake
-  fillRect(tiles, 12, 6, 4, 3, 'bridge'); // Bridge to Boss Island
-  fillRect(tiles, 7, 9, 14, 9, 'stone_floor'); // Obsidian Dragon Arena
+function buildGuaKristal(): RegionState {
+  return createDungeonRegion({
+    id: 'gua_kristal',
+    dungeonName: 'Prismatic Crystal Depths',
+    category: 'intermediate',
+    maxFloors: 20,
+    dangerLevel: 6,
+    baseMinLevel: 24,
+    baseMaxLevel: 34,
+    biome: 'ruins',
+    exitRegion: 'danau_kristal',
+    exitX: 19,
+    exitY: MAP_H - 3,
+    spawnTable: ['crystal_stalker', 'prism_mage'],
+    bossPool: ['pharaoh_sentinel', 'crystal_leviathan_boss'],
+    miniBossPool: ['prism_golem', 'storm_giant'],
+  });
+}
 
-  tiles[10][9] = 'wall_obsidian';
-  tiles[10][18] = 'wall_obsidian';
-  tiles[16][9] = 'wall_obsidian';
-  tiles[16][18] = 'wall_obsidian';
+function buildBentengTenggelam(): RegionState {
+  return createDungeonRegion({
+    id: 'benteng_tenggelam',
+    dungeonName: 'Sunken Citadel of Malakor',
+    category: 'high',
+    maxFloors: 30,
+    dangerLevel: 6,
+    baseMinLevel: 20,
+    baseMaxLevel: 36,
+    biome: 'ruins',
+    exitRegion: 'gurun_emas',
+    exitX: 19,
+    exitY: MAP_H - 3,
+    spawnTable: ['sand_revenant', 'cinder_knight', 'blood_reaper'],
+    bossPool: ['abyssal_sovereign', 'cinder_overlord_boss', 'sanguine_count_boss'],
+    miniBossPool: ['citadel_warden', 'dread_treant'],
+  });
+}
 
-  tiles[0][13] = 'portal';
-  tiles[0][14] = 'portal';
-
-  const region: RegionState = {
-    id: 'gua_vulkanik_lt2',
-    name: 'Gua Vulkanik · Lt. 2',
-    subtitle: 'Dungeon Lantai 2/2 · Kawah Naga Ignis (Lv. 18–20)',
-    dangerLevel: 5,
-    minLevel: 18,
-    maxLevel: 20,
-    dangerLabel: 'Dungeon Lt. 2/2 (BOSS) · Lv. 18-20',
-    isSafeZone: false,
+function buildMenaraNaga(): RegionState {
+  return createDungeonRegion({
+    id: 'menara_naga',
+    dungeonName: 'Dragonspire Obsidian Spire',
+    category: 'high',
+    maxFloors: 40,
+    dangerLevel: 8,
+    baseMinLevel: 30,
+    baseMaxLevel: 44,
     biome: 'volcano',
-    dungeonName: 'Gua Vulkanik Ignis',
-    dungeonFloor: 2,
-    dungeonMaxFloors: 2,
-    width: MAP_W,
-    height: MAP_H,
-    tiles,
-    explored: makeExplored(false),
-    portals: [
-      { id: 'p_v2_up1', x: 13, y: 0, label: 'Tangga Naik ke Lantai 1', targetRegion: 'gua_vulkanik', targetX: 22, targetY: MAP_H - 3 },
-      { id: 'p_v2_up2', x: 14, y: 0, label: 'Tangga Naik ke Lantai 1', targetRegion: 'gua_vulkanik', targetX: 23, targetY: MAP_H - 3 },
-    ],
-    chests: [
-      makeChest('ch_v2_1', 8, 16, 'ancient', true),
-      makeChest('ch_v2_2', 19, 16, 'ancient', true),
-    ],
-    resources: [
-      { id: 'res_v2_1', x: 10, y: 12, kind: 'obsidian_ore', name: 'Inti Api Purba', itemId: 'mat_obsidian', depletedTurns: 0 },
-    ],
-    torches: [
-      { x: 12, y: 3, kind: 'campfire' },
-      { x: 10, y: 11, kind: 'torch' },
-      { x: 17, y: 11, kind: 'torch' },
-      { x: 10, y: 16, kind: 'torch' },
-      { x: 17, y: 16, kind: 'torch' },
-    ],
-    monsters: [
-      spawnMonsterInstance('obsidian_dragon', 13, 14),
-      spawnMonsterInstance('magma_golem', 15, 13),
-    ],
-    npcs: [],
-    traps: [],
-    spawnTable: ['fire_salamander', 'magma_golem'],
-    bossTemplateId: 'obsidian_dragon',
-    maxMonsters: 6,
-    respawnTimer: 0,
-  };
+    exitRegion: 'puncak_naga',
+    exitX: MAP_W - 3,
+    exitY: 14,
+    spawnTable: ['sky_wyrmling', 'elder_wyvern', 'pyre_warlock'],
+    bossPool: ['obsidian_dragon', 'forge_colossus_boss', 'obsidian_wyrm_boss', 'umbral_archon_boss'],
+    miniBossPool: ['caldera_titan', 'drake_champion', 'shadow_executioner'],
+  });
+}
 
-  populateRegionMonsters(region, 3);
-  return region;
+function buildLabirinAbadi(): RegionState {
+  return createDungeonRegion({
+    id: 'labirin_abadi',
+    dungeonName: 'Abyssal Labyrinth of Eternity',
+    category: 'endgame',
+    maxFloors: 50,
+    dangerLevel: 10,
+    baseMinLevel: 36,
+    baseMaxLevel: 50,
+    biome: 'ruins',
+    exitRegion: 'gerbang_kehampaan',
+    exitX: 19,
+    exitY: MAP_H - 3,
+    spawnTable: ['astral_sentinel', 'starfall_caster', 'void_knight', 'chaos_archmage'],
+    bossPool: ['sanguine_count_boss', 'obsidian_wyrm_boss', 'umbral_archon_boss', 'star_emperor_boss', 'eternal_sovereign_boss'],
+    miniBossPool: ['drake_champion', 'shadow_executioner', 'celestial_golem', 'void_behemoth'],
+  });
 }
 
 export function createInitialRegions(): Record<RegionId, RegionState> {
   return {
     desa_awal: buildDesaAwal(),
     padang_rumput: buildPadangRumput(),
+    pantai_karang: buildPantaiKarang(),
     hutan_kegelapan: buildHutanKegelapan(),
     lembah_kabut: buildLembahKabut(),
-    reruntuhan_kuno: buildReruntuhanKuno(),
-    reruntuhan_lt2: buildReruntuhanLt2(),
-    reruntuhan_lt3: buildReruntuhanLt3(),
+    ngarai_merah: buildNgaraiMerah(),
     rawa_terkutuk: buildRawaTerkutuk(),
     dataran_salju: buildDataranSalju(),
+    gurun_emas: buildGurunEmas(),
+
+    // 10 NEW Open-World Regions (Lv. 17 -> Lv. 50)
+    hutan_zamrud: buildOpenWorldRegion({
+      id: 'hutan_zamrud', name: 'Emerald Canopy Wilds', subtitle: 'Ancient Timberland · Wild Hives & Druid Glades',
+      dangerLevel: 5, minLevel: 17, maxLevel: 22, biome: 'forest',
+      borderTile: 'tree_dark', featureTile: 'water', decorTile: 'tree', style: 0,
+      portals: [
+        { dir: 'W', label: 'West to Silver Mist Valley', targetRegion: 'lembah_kabut', targetX: MAP_W - 3, targetY: 14 },
+        { dir: 'N', label: 'North to Stormpeak Highlands', targetRegion: 'pegunungan_badai', targetX: 19, targetY: MAP_H - 3 },
+        { dir: 'S', label: 'South to Azure Crystal Basin', targetRegion: 'danau_kristal', targetX: 19, targetY: 2 },
+        { dir: 'E', label: 'East to Crimson Bloodwood', targetRegion: 'hutan_darah', targetX: 2, targetY: 14 },
+      ],
+      spawnTable: ['thorn_boar', 'canopy_druid'], bossId: 'emerald_warden_boss', eliteId: 'moss_titan',
+      chestTiers: ['gold', 'silver', 'gold', 'ancient'],
+      resources: [
+        { name: 'Emerald Wild Hive', kind: 'berry', itemId: 'mat_honey', x: 14, y: 11 },
+        { name: 'Canopy Spice Bush', kind: 'herb', itemId: 'mat_spice', x: 24, y: 12 },
+        { name: 'Giant Canopy Herb', kind: 'herb', itemId: 'mat_herb', x: 16, y: 20 },
+        { name: 'Ancient Ironwood', kind: 'berry', itemId: 'mat_wood_plank', x: 23, y: 21 },
+      ],
+    }),
+    pegunungan_badai: buildOpenWorldRegion({
+      id: 'pegunungan_badai', name: 'Stormpeak Highlands', subtitle: 'Thunder-Swept Ridges & Storm Giant Crags',
+      dangerLevel: 6, minLevel: 20, maxLevel: 26, biome: 'snow',
+      borderTile: 'rock', featureTile: 'water', decorTile: 'rock', style: 1,
+      portals: [
+        { dir: 'W', label: 'West to Northern Frostlands', targetRegion: 'dataran_salju', targetX: MAP_W - 3, targetY: 14 },
+        { dir: 'S', label: 'South to Emerald Canopy Wilds', targetRegion: 'hutan_zamrud', targetX: 19, targetY: 2 },
+        { dir: 'E', label: 'East to Dragonspine Summit', targetRegion: 'puncak_naga', targetX: 2, targetY: 14 },
+      ],
+      spawnTable: ['storm_harpy', 'tempest_wolf'], bossId: 'thunder_lord_boss', eliteId: 'storm_giant',
+      chestTiers: ['ancient', 'gold', 'gold', 'silver'],
+      resources: [
+        { name: 'Storm-Charged Crystal', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 23, y: 11 },
+        { name: 'Alpine Iron Seam', kind: 'ore', itemId: 'mat_iron_ore', x: 16, y: 11 },
+        { name: 'Frostberry Shrub', kind: 'berry', itemId: 'food_berry', x: 16, y: 21 },
+        { name: 'Highland Spice Root', kind: 'herb', itemId: 'mat_spice', x: 24, y: 20 },
+      ],
+    }),
+    danau_kristal: buildOpenWorldRegion({
+      id: 'danau_kristal', name: 'Azure Crystal Basin', subtitle: 'Glittering Lagoons & Prismatic Caverns',
+      dangerLevel: 6, minLevel: 24, maxLevel: 29, biome: 'coast',
+      borderTile: 'rock', featureTile: 'water', decorTile: 'rock', style: 2,
+      portals: [
+        { dir: 'W', label: 'West to Sunscorched Dunes', targetRegion: 'gurun_emas', targetX: MAP_W - 3, targetY: 14 },
+        { dir: 'N', label: 'North to Emerald Canopy Wilds', targetRegion: 'hutan_zamrud', targetX: 19, targetY: MAP_H - 3 },
+        { dir: 'E', label: 'East to Starfall Plateau', targetRegion: 'dataran_bintang', targetX: 2, targetY: 14 },
+        { dir: 'S', label: 'Enter Prismatic Crystal Depths (20F Dungeon)', targetRegion: 'gua_kristal', targetX: 19, targetY: 2 },
+      ],
+      spawnTable: ['crystal_stalker', 'prism_mage'], bossId: 'crystal_leviathan_boss', eliteId: 'prism_golem',
+      chestTiers: ['ancient', 'gold', 'gold', 'ancient'],
+      resources: [
+        { name: 'Azure Prism Cluster', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 22, y: 10 },
+        { name: 'Basin Aether Crystal', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 24, y: 19 },
+        { name: 'Shoreline Wild Hive', kind: 'berry', itemId: 'mat_honey', x: 8, y: 18 },
+        { name: 'Crystal-Laced Ore', kind: 'ore', itemId: 'mat_obsidian', x: 17, y: 23 },
+      ],
+    }),
+    lembah_abu: buildOpenWorldRegion({
+      id: 'lembah_abu', name: 'Ashen Wastes', subtitle: 'Scorched Badlands · Cinder Knights & Brimstone Drakes',
+      dangerLevel: 7, minLevel: 28, maxLevel: 34, biome: 'canyon',
+      borderTile: 'rock', featureTile: 'lava', decorTile: 'rock', style: 1,
+      portals: [
+        { dir: 'N', label: 'North to Crimson Canyon', targetRegion: 'ngarai_merah', targetX: 19, targetY: MAP_H - 3 },
+        { dir: 'E', label: 'East to Cursed Mire', targetRegion: 'rawa_terkutuk', targetX: 2, targetY: 14 },
+        { dir: 'S', label: "South to Titan's Caldera", targetRegion: 'kawah_titan', targetX: 19, targetY: 2 },
+      ],
+      spawnTable: ['ash_stalker', 'cinder_knight'], bossId: 'cinder_overlord_boss', eliteId: 'brimstone_drake',
+      chestTiers: ['ancient', 'gold', 'ancient', 'gold'],
+      resources: [
+        { name: 'Charred Obsidian Vein', kind: 'ore', itemId: 'mat_obsidian', x: 16, y: 11 },
+        { name: 'Ember Spice Shrub', kind: 'herb', itemId: 'mat_spice', x: 24, y: 11 },
+        { name: 'Ashen Bone Deposit', kind: 'obsidian_ore', itemId: 'mat_bone_shard', x: 16, y: 20 },
+        { name: 'Cinder Crystal Shard', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 23, y: 21 },
+      ],
+    }),
+    hutan_darah: buildOpenWorldRegion({
+      id: 'hutan_darah', name: 'Crimson Bloodwood', subtitle: 'Scarlet Canopy · Vampire Estates & Dread Treants',
+      dangerLevel: 7, minLevel: 32, maxLevel: 38, biome: 'swamp',
+      borderTile: 'tree_dark', featureTile: 'swamp_water', decorTile: 'tree_dark', style: 0,
+      portals: [
+        { dir: 'W', label: 'West to Emerald Canopy Wilds', targetRegion: 'hutan_zamrud', targetX: MAP_W - 3, targetY: 14 },
+        { dir: 'N', label: 'North to Dragonspine Summit', targetRegion: 'puncak_naga', targetX: 19, targetY: MAP_H - 3 },
+        { dir: 'S', label: 'South to Starfall Plateau', targetRegion: 'dataran_bintang', targetX: 19, targetY: 2 },
+        { dir: 'E', label: 'East to Umbral Riftlands', targetRegion: 'lembah_bayangan', targetX: 2, targetY: 14 },
+      ],
+      spawnTable: ['blood_reaper', 'crimson_vampire'], bossId: 'sanguine_count_boss', eliteId: 'dread_treant',
+      chestTiers: ['ancient', 'ancient', 'gold', 'ancient'],
+      resources: [
+        { name: 'Bloodcap Shroom', kind: 'swamp_herb', itemId: 'mat_swamp_shroom', x: 16, y: 11 },
+        { name: 'Crimson Honey Nest', kind: 'berry', itemId: 'mat_honey', x: 23, y: 12 },
+        { name: 'Darkwood Timber', kind: 'berry', itemId: 'mat_wood_plank', x: 15, y: 21 },
+        { name: 'Sanguine Crystal', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 24, y: 20 },
+      ],
+    }),
+    kawah_titan: buildOpenWorldRegion({
+      id: 'kawah_titan', name: "Titan's Caldera", subtitle: 'Molten Forge Basin of Titan Hephaestos',
+      dangerLevel: 8, minLevel: 34, maxLevel: 40, biome: 'volcano',
+      borderTile: 'wall_obsidian', featureTile: 'lava', decorTile: 'rock', style: 2,
+      portals: [
+        { dir: 'N', label: 'North to Ashen Wastes', targetRegion: 'lembah_abu', targetX: 19, targetY: MAP_H - 3 },
+        { dir: 'E', label: 'East to Starfall Plateau', targetRegion: 'dataran_bintang', targetX: 19, targetY: MAP_H - 3 },
+      ],
+      spawnTable: ['molten_stalker', 'pyre_warlock'], bossId: 'forge_colossus_boss', eliteId: 'caldera_titan',
+      chestTiers: ['ancient', 'ancient', 'gold', 'ancient'],
+      resources: [
+        { name: 'Titan Obsidian Seam', kind: 'ore', itemId: 'mat_obsidian', x: 22, y: 11 },
+        { name: 'Pyre Spice Cluster', kind: 'herb', itemId: 'mat_spice', x: 17, y: 20 },
+        { name: 'Magma Core Crystal', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 24, y: 22 },
+      ],
+    }),
+    puncak_naga: buildOpenWorldRegion({
+      id: 'puncak_naga', name: 'Dragonspine Summit', subtitle: 'Volcanic Dragon Roosts & Gateway to the 40F Spire',
+      dangerLevel: 8, minLevel: 36, maxLevel: 42, biome: 'volcano',
+      borderTile: 'wall_obsidian', featureTile: 'lava', decorTile: 'rock', style: 1,
+      portals: [
+        { dir: 'W', label: 'West to Stormpeak Highlands', targetRegion: 'pegunungan_badai', targetX: MAP_W - 3, targetY: 14 },
+        { dir: 'S', label: 'South to Crimson Bloodwood', targetRegion: 'hutan_darah', targetX: 19, targetY: 2 },
+        { dir: 'E', label: 'Enter Dragonspire Obsidian Spire (40F Dungeon)', targetRegion: 'menara_naga', targetX: 19, targetY: 2 },
+      ],
+      spawnTable: ['sky_wyrmling', 'elder_wyvern'], bossId: 'obsidian_wyrm_boss', eliteId: 'drake_champion',
+      chestTiers: ['ancient', 'ancient', 'ancient', 'gold'],
+      resources: [
+        { name: 'Dragonscale Obsidian', kind: 'ore', itemId: 'mat_obsidian', x: 16, y: 11 },
+        { name: 'Wyrmfire Crystal', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 24, y: 11 },
+        { name: 'Summit Pepper Spice', kind: 'herb', itemId: 'mat_spice', x: 16, y: 22 },
+      ],
+    }),
+    lembah_bayangan: buildOpenWorldRegion({
+      id: 'lembah_bayangan', name: 'Umbral Riftlands', subtitle: 'Twilight Chasms · Necromancer Citadels',
+      dangerLevel: 9, minLevel: 38, maxLevel: 44, biome: 'mist',
+      borderTile: 'wall_obsidian', featureTile: 'swamp_water', decorTile: 'tree_dark', style: 3,
+      portals: [
+        { dir: 'W', label: 'West to Crimson Bloodwood', targetRegion: 'hutan_darah', targetX: MAP_W - 3, targetY: 14 },
+        { dir: 'S', label: 'South to Threshold of the Void', targetRegion: 'gerbang_kehampaan', targetX: 19, targetY: 2 },
+      ],
+      spawnTable: ['umbral_assassin', 'rift_necromancer'], bossId: 'umbral_archon_boss', eliteId: 'shadow_executioner',
+      chestTiers: ['ancient', 'ancient', 'ancient', 'gold'],
+      resources: [
+        { name: 'Umbral Soul Crystal', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 16, y: 11 },
+        { name: 'Rift Bone Pillar', kind: 'ore', itemId: 'mat_bone_shard', x: 23, y: 16 },
+        { name: 'Nightshade Mire Cap', kind: 'swamp_herb', itemId: 'mat_swamp_shroom', x: 15, y: 22 },
+      ],
+    }),
+    dataran_bintang: buildOpenWorldRegion({
+      id: 'dataran_bintang', name: 'Starfall Plateau', subtitle: 'Meteor-Scarred Astral Plains & Starforged Guardians',
+      dangerLevel: 9, minLevel: 40, maxLevel: 46, biome: 'mist',
+      borderTile: 'rock', featureTile: 'water', decorTile: 'rock', style: 0,
+      portals: [
+        { dir: 'W', label: 'West to Azure Crystal Basin', targetRegion: 'danau_kristal', targetX: MAP_W - 3, targetY: 14 },
+        { dir: 'N', label: 'North to Crimson Bloodwood', targetRegion: 'hutan_darah', targetX: 19, targetY: MAP_H - 3 },
+        { dir: 'S', label: "South to Titan's Caldera", targetRegion: 'kawah_titan', targetX: MAP_W - 3, targetY: 14 },
+        { dir: 'E', label: 'East to Threshold of the Void', targetRegion: 'gerbang_kehampaan', targetX: 2, targetY: 14 },
+      ],
+      spawnTable: ['astral_sentinel', 'starfall_caster'], bossId: 'star_emperor_boss', eliteId: 'celestial_golem',
+      chestTiers: ['ancient', 'ancient', 'ancient', 'ancient'],
+      resources: [
+        { name: 'Starfall Aether Node', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 16, y: 11 },
+        { name: 'Meteor Obsidian Chunk', kind: 'ore', itemId: 'mat_obsidian', x: 24, y: 11 },
+        { name: 'Celestial Wild Honey', kind: 'berry', itemId: 'mat_honey', x: 16, y: 21 },
+        { name: 'Starbloom Spice', kind: 'herb', itemId: 'mat_spice', x: 23, y: 21 },
+      ],
+    }),
+    gerbang_kehampaan: buildOpenWorldRegion({
+      id: 'gerbang_kehampaan', name: 'Threshold of the Void', subtitle: 'Endgame Frontier (Lv. 44–50) · Gate to the 50F Labyrinth',
+      dangerLevel: 10, minLevel: 44, maxLevel: 50, biome: 'ruins',
+      borderTile: 'wall_obsidian', featureTile: 'lava', decorTile: 'wall_obsidian', style: 3,
+      portals: [
+        { dir: 'W', label: 'West to Starfall Plateau', targetRegion: 'dataran_bintang', targetX: MAP_W - 3, targetY: 14 },
+        { dir: 'N', label: 'North to Umbral Riftlands', targetRegion: 'lembah_bayangan', targetX: 19, targetY: MAP_H - 3 },
+        { dir: 'S', label: 'Enter Abyssal Labyrinth of Eternity (50F Endgame)', targetRegion: 'labirin_abadi', targetX: 19, targetY: 2 },
+      ],
+      spawnTable: ['void_knight', 'chaos_archmage'], bossId: 'eternal_sovereign_boss', eliteId: 'void_behemoth',
+      chestTiers: ['ancient', 'ancient', 'ancient', 'ancient'],
+      resources: [
+        { name: 'Void-Tempered Obsidian', kind: 'ore', itemId: 'mat_obsidian', x: 16, y: 11 },
+        { name: 'Eternal Aether Crystal', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 23, y: 16 },
+        { name: 'Abyssal Spice Pod', kind: 'herb', itemId: 'mat_spice', x: 16, y: 22 },
+      ],
+    }),
+
+    // 7 Multi-Floor Dungeons (10F, 10F, 20F, 20F, 30F, 40F, 50F)
+    sarang_goblin: buildSarangGoblin(),
+    reruntuhan_kuno: buildReruntuhanKuno(),
     gua_vulkanik: buildGuaVulkanik(),
-    gua_vulkanik_lt2: buildGuaVulkanikLt2(),
+    gua_kristal: buildGuaKristal(),
+    benteng_tenggelam: buildBentengTenggelam(),
+    menara_naga: buildMenaraNaga(),
+    labirin_abadi: buildLabirinAbadi(),
   };
 }
 
@@ -1055,12 +1864,12 @@ export function createGuildBoardQuests(): Quest[] {
   return [
     {
       id: 'q_slime_hunt',
-      title: 'Pembersihan Padang Rumput',
-      description: 'Kalahkan Slime Padang yang mengganggu jalur dagang di Padang Rumput Berbisik.',
+      title: 'Clearing the Meadows',
+      description: 'Defeat Meadow Slimes disrupting trade wagons along Whispering Meadows.',
       type: 'hunt',
       targetId: 'slime_green',
-      targetName: 'Slime Padang',
-      regionHint: 'Padang Rumput Berbisik',
+      targetName: 'Meadow Slime',
+      regionHint: 'Whispering Meadows',
       required: 4,
       progress: 0,
       completed: false,
@@ -1071,13 +1880,47 @@ export function createGuildBoardQuests(): Quest[] {
       rewardItemId: 'key_bronze',
     },
     {
+      id: 'q_coast_corsairs',
+      title: 'Raiders of Sunbreak Coast',
+      description: 'Drive back Sunbreak Corsairs plundering the northern wooden piers.',
+      type: 'hunt',
+      targetId: 'coast_corsair',
+      targetName: 'Sunbreak Corsair',
+      regionHint: 'Sunbreak Coast',
+      required: 4,
+      progress: 0,
+      completed: false,
+      claimed: false,
+      rewardGold: 135,
+      rewardExp: 145,
+      rewardJobExp: 110,
+      rewardItemId: 'key_bronze',
+    },
+    {
+      id: 'q_goblin_warlord',
+      title: 'Tenth Floor of Ironfang',
+      description: 'Reach Floor 10 of Ironfang Goblin Warren and defeat Goblin Warlord Grimgor.',
+      type: 'hunt',
+      targetId: 'goblin_warlord',
+      targetName: 'Goblin Warlord Grimgor',
+      regionHint: 'Ironfang Goblin Warren (F10)',
+      required: 1,
+      progress: 0,
+      completed: false,
+      claimed: false,
+      rewardGold: 320,
+      rewardExp: 360,
+      rewardJobExp: 260,
+      rewardItemId: 'key_silver',
+    },
+    {
       id: 'q_bandit_bounty',
-      title: 'Sayembara Bandit Rimba',
-      description: 'Tumpas para Bandit Rimba di Hutan Kegelapan untuk menjaga keamanan desa.',
+      title: 'Woodland Bandit Bounty',
+      description: 'Track down Woodland Bandits prowling the Shadowed Woods to keep roads safe.',
       type: 'hunt',
       targetId: 'forest_bandit',
-      targetName: 'Bandit Rimba',
-      regionHint: 'Hutan Kegelapan',
+      targetName: 'Woodland Bandit',
+      regionHint: 'Shadowed Woods',
       required: 4,
       progress: 0,
       completed: false,
@@ -1088,13 +1931,30 @@ export function createGuildBoardQuests(): Quest[] {
       rewardItemId: 'key_silver',
     },
     {
+      id: 'q_canyon_wyverns',
+      title: 'Wings Over Crimson Canyon',
+      description: 'Hunt Canyon Wyverns nesting above the red-rock gorges of Crimson Canyon.',
+      type: 'hunt',
+      targetId: 'canyon_wyvern',
+      targetName: 'Canyon Wyvern',
+      regionHint: 'Crimson Canyon',
+      required: 3,
+      progress: 0,
+      completed: false,
+      claimed: false,
+      rewardGold: 260,
+      rewardExp: 290,
+      rewardJobExp: 220,
+      rewardItemId: 'key_silver',
+    },
+    {
       id: 'q_treasure_hunter',
-      title: 'Pemburu Peti Valdris',
-      description: 'Temukan dan buka 3 peti harta karun di wilayah mana pun.',
+      title: 'Relic Seeker of Valdris',
+      description: 'Discover and unlock 3 treasure chests anywhere in the realm.',
       type: 'chest',
       targetId: 'any_chest',
-      targetName: 'Peti Harta Karun',
-      regionHint: 'Semua Zona',
+      targetName: 'Treasure Chest',
+      regionHint: 'Any Region',
       required: 3,
       progress: 0,
       completed: false,
@@ -1106,12 +1966,12 @@ export function createGuildBoardQuests(): Quest[] {
     },
     {
       id: 'q_swamp_shroom',
-      title: 'Pesanan Alkemis Rawa',
-      description: 'Kumpulkan 2 Jamur Bercahaya dari Rawa Terkutuk untuk penelitian Guild.',
+      title: 'Alchemist Mire Order',
+      description: 'Gather 2 Luminous Mire Caps from the Cursed Mire for Guild research.',
       type: 'gather',
       targetId: 'mat_swamp_shroom',
-      targetName: 'Jamur Bercahaya Rawa',
-      regionHint: 'Rawa Terkutuk',
+      targetName: 'Luminous Mire Cap',
+      regionHint: 'Cursed Mire',
       required: 2,
       progress: 0,
       completed: false,
@@ -1123,19 +1983,87 @@ export function createGuildBoardQuests(): Quest[] {
     },
     {
       id: 'q_dragon_slayer',
-      title: 'Legenda Naga Obsidian',
-      description: 'Taklukkan Naga Obsidian Ignis di kedalaman Gua Vulkanik Ignis.',
+      title: 'Legend of the Obsidian Dragon',
+      description: 'Slay the Obsidian Dragon Ignis on Floor 10 of Ignis Volcanic Cavern.',
       type: 'hunt',
       targetId: 'obsidian_dragon',
-      targetName: 'Naga Obsidian Ignis',
-      regionHint: 'Gua Vulkanik Ignis',
+      targetName: 'Obsidian Dragon Ignis',
+      regionHint: 'Ignis Volcanic Cavern (F10)',
       required: 1,
       progress: 0,
       completed: false,
       claimed: false,
-      rewardGold: 800,
-      rewardExp: 900,
-      rewardJobExp: 650,
+      rewardGold: 950,
+      rewardExp: 1100,
+      rewardJobExp: 800,
+      rewardItemId: 'key_ancient',
+    },
+    {
+      id: 'q_storm_lord',
+      title: 'Tempest of Stormpeak',
+      description: 'Defeat Stormlord Voltaris atop the lightning-swept Stormpeak Highlands.',
+      type: 'hunt',
+      targetId: 'thunder_lord_boss',
+      targetName: 'Stormlord Voltaris',
+      regionHint: 'Stormpeak Highlands',
+      required: 1,
+      progress: 0,
+      completed: false,
+      claimed: false,
+      rewardGold: 1650,
+      rewardExp: 2400,
+      rewardJobExp: 1700,
+      rewardItemId: 'key_ancient',
+    },
+    {
+      id: 'q_crystal_archon',
+      title: 'Heart of the Crystal Depths',
+      description: 'Vanquish Crystal Archon Aetheria in Azure Crystal Basin or Prismatic Crystal Depths F20.',
+      type: 'hunt',
+      targetId: 'crystal_leviathan_boss',
+      targetName: 'Crystal Archon Aetheria',
+      regionHint: 'Azure Crystal Basin / Crystal Depths F20',
+      required: 1,
+      progress: 0,
+      completed: false,
+      claimed: false,
+      rewardGold: 2600,
+      rewardExp: 4200,
+      rewardJobExp: 3000,
+      rewardItemId: 'food_dragon_roast',
+    },
+    {
+      id: 'q_elder_wyrm',
+      title: 'Sovereign of Dragonspine',
+      description: 'Slay Crimson Elder Wyrm Drakonis at Dragonspine Summit or Obsidian Spire F30.',
+      type: 'hunt',
+      targetId: 'obsidian_wyrm_boss',
+      targetName: 'Crimson Elder Wyrm Drakonis',
+      regionHint: 'Dragonspine Summit / Obsidian Spire F30',
+      required: 1,
+      progress: 0,
+      completed: false,
+      claimed: false,
+      rewardGold: 4800,
+      rewardExp: 8500,
+      rewardJobExp: 6200,
+      rewardItemId: 'drink_astral_elixir',
+    },
+    {
+      id: 'q_eternal_sovereign',
+      title: 'Apex of the Fifty Floors (Lv. 50)',
+      description: 'Conquer Eternal Void Sovereign Xaroth at Threshold of the Void or Floor 50 of Abyssal Labyrinth.',
+      type: 'hunt',
+      targetId: 'eternal_sovereign_boss',
+      targetName: 'Eternal Void Sovereign Xaroth',
+      regionHint: 'Threshold of the Void / Abyssal Labyrinth F50',
+      required: 1,
+      progress: 0,
+      completed: false,
+      claimed: false,
+      rewardGold: 10000,
+      rewardExp: 18000,
+      rewardJobExp: 12000,
       rewardItemId: 'key_ancient',
     },
   ];

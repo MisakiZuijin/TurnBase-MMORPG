@@ -1,18 +1,23 @@
 import {
   ActiveStatus,
   AllyEntity,
+  BattleAnimEvent,
+  BattleAnimHit,
   BattleEncounter,
   BattleLogLine,
+  BattleVfxType,
   ChestEntity,
   ChestTier,
   CraftingRecipe,
   EquipSlot,
   GameSaveData,
   ItemInstance,
+  ItemTemplate,
   JobId,
   LifeSkillKey,
   LogEntry,
   MonsterEntity,
+  MonsterSkillDef,
   NpcEntity,
   PartyTactic,
   PlayerState,
@@ -20,6 +25,8 @@ import {
   RegionId,
   RegionState,
   ResourceNode,
+  SelectablePassiveDef,
+  SelectablePassiveEffect,
   SkillDef,
   StatKey,
   StatusEffectType,
@@ -27,13 +34,32 @@ import {
   WeaponType,
   WorldState,
 } from '../types/game';
-import { getArmorAffinity, getWeaponAffinity, JOB_LIST, JOBS } from '../data/jobs';
-import { createItemInstance, ITEM_TEMPLATES, RARITY_CONFIG, rollRarity } from '../data/items';
+import { getArmorAffinity, getWeaponAffinity, JOB_LIST, JOBS, STARTER_JOBS } from '../data/jobs';
+import { ALL_SELECTABLE_PASSIVES_MAP } from '../data/jobSkills';
+import { createItemInstance, ITEM_TEMPLATES, RARITY_CONFIG, rollCraftRarity, rollRarity } from '../data/items';
 import { MONSTER_TEMPLATES } from '../data/monsters';
-import { createGuildBoardQuests, createInitialRegions, isTileWalkable, MAP_H, MAP_W, spawnMonsterInstance } from '../data/regions';
+import {
+  applyDungeonFloor,
+  createGuildBoardQuests,
+  createInitialRegions,
+  isTileWalkable,
+  MAP_H,
+  MAP_W,
+  spawnMonsterInstance,
+  TOWN_SPAWN_X,
+  TOWN_SPAWN_Y,
+} from '../data/regions';
 import { audio } from './audio';
 
 export const SAVE_STORAGE_KEY = 'kronik_valdris_save_v1';
+export const MAX_EQUIPPED_SKILLS = 6;
+export const MAX_EQUIPPED_PASSIVES = 4;
+export const MAX_PLAYER_LEVEL = 50;
+
+export function getBaseNextExp(level: number): number {
+  const lv = Math.max(1, Math.min(MAX_PLAYER_LEVEL, level));
+  return Math.round(100 + (lv - 1) * 60 + Math.pow(lv - 1, 2) * 32);
+}
 
 export interface GameBundle {
   player: PlayerState;
@@ -58,7 +84,15 @@ export interface DerivedStats {
   mag: number;
   def: number;
   critChance: number;
+  critDamagePct: number;
   dodgeChance: number;
+  lifeStealPct: number;
+  mpCostReductionPct: number;
+  healPowerPct: number;
+  goldFindPct: number;
+  expBonusPct: number;
+  flatHpRegen: number;
+  flatMpRegen: number;
   maxHp: number;
   maxMp: number;
   maxStamina: number;
@@ -90,8 +124,8 @@ export function pushWorldFeed(world: WorldState, text: string) {
 }
 
 export function hasPassive(player: PlayerState, jobId: JobId): boolean {
-  // Active job passive is active once job level >= 2, OR if equipped in cross-class slots
-  if (player.activeJob === jobId && player.jobProgress[jobId].level >= 2) return true;
+  // Active job signature passive activates once job level >= 5, OR if equipped in cross-class slots
+  if (player.activeJob === jobId && player.jobProgress[jobId].level >= 5) return true;
   return player.equippedPassives.includes(jobId);
 }
 
@@ -114,13 +148,647 @@ export function applyStatus(statuses: ActiveStatus[], type: StatusEffectType, tu
   }
 }
 
+// =========================================================================
+// SKILL TREE, SELECTABLE PASSIVES, STAT SCALING & JOB ADVANCEMENT
+// =========================================================================
+
+export function getPassiveLevel(player: PlayerState | undefined, passiveId: string): number {
+  if (!player) return 0;
+  if (!(player.unlockedPassiveIds || []).includes(passiveId)) return 0;
+  return Math.max(1, player.passiveLevels?.[passiveId] || 1);
+}
+
+export function getScaledPassiveEffects(
+  passive: SelectablePassiveDef,
+  level: number
+): SelectablePassiveEffect {
+  const lv = Math.max(1, Math.min(passive.maxLevel || 10, level));
+  const maxLv = Math.max(2, passive.maxLevel || 10);
+  const out: SelectablePassiveEffect = {};
+  const keys = Object.keys(passive.effects) as (keyof SelectablePassiveEffect)[];
+  for (const k of keys) {
+    const v1 = passive.effects[k];
+    if (typeof v1 !== 'number') continue;
+    const vMax = passive.maxEffects?.[k] ?? v1;
+    out[k] = Math.round(v1 + ((vMax - v1) * (lv - 1)) / (maxLv - 1));
+  }
+  return out;
+}
+
+export function getEquippedPassiveBonuses(player?: PlayerState): Required<SelectablePassiveEffect> {
+  const acc: Required<SelectablePassiveEffect> = {
+    atkPct: 0,
+    magPct: 0,
+    defPct: 0,
+    maxHpPct: 0,
+    maxMpPct: 0,
+    critChance: 0,
+    critDamagePct: 0,
+    dodgeChance: 0,
+    mpCostReductionPct: 0,
+    healPowerPct: 0,
+    lifeStealPct: 0,
+    goldFindPct: 0,
+    expBonusPct: 0,
+    statusBonusPct: 0,
+    flatHpRegen: 0,
+    flatMpRegen: 0,
+  };
+  if (!player?.equippedPassiveIds) return acc;
+  for (const pid of player.equippedPassiveIds) {
+    const p = ALL_SELECTABLE_PASSIVES_MAP[pid];
+    if (!p) continue;
+    const lv = getPassiveLevel(player, pid);
+    if (lv <= 0) continue;
+    const ef = getScaledPassiveEffects(p, lv);
+    if (ef.atkPct) acc.atkPct += ef.atkPct;
+    if (ef.magPct) acc.magPct += ef.magPct;
+    if (ef.defPct) acc.defPct += ef.defPct;
+    if (ef.maxHpPct) acc.maxHpPct += ef.maxHpPct;
+    if (ef.maxMpPct) acc.maxMpPct += ef.maxMpPct;
+    if (ef.critChance) acc.critChance += ef.critChance;
+    if (ef.critDamagePct) acc.critDamagePct += ef.critDamagePct;
+    if (ef.dodgeChance) acc.dodgeChance += ef.dodgeChance;
+    if (ef.mpCostReductionPct) acc.mpCostReductionPct += ef.mpCostReductionPct;
+    if (ef.healPowerPct) acc.healPowerPct += ef.healPowerPct;
+    if (ef.lifeStealPct) acc.lifeStealPct += ef.lifeStealPct;
+    if (ef.goldFindPct) acc.goldFindPct += ef.goldFindPct;
+    if (ef.expBonusPct) acc.expBonusPct += ef.expBonusPct;
+    if (ef.statusBonusPct) acc.statusBonusPct += ef.statusBonusPct;
+    if (ef.flatHpRegen) acc.flatHpRegen += ef.flatHpRegen;
+    if (ef.flatMpRegen) acc.flatMpRegen += ef.flatMpRegen;
+  }
+  acc.mpCostReductionPct = Math.min(40, acc.mpCostReductionPct);
+  return acc;
+}
+
+export function getPassiveSummaryChips(ef: SelectablePassiveEffect): string[] {
+  const chips: string[] = [];
+  if (ef.atkPct) chips.push(`ATK +${ef.atkPct}%`);
+  if (ef.magPct) chips.push(`MAG +${ef.magPct}%`);
+  if (ef.defPct) chips.push(`DEF +${ef.defPct}%`);
+  if (ef.maxHpPct) chips.push(`Max HP +${ef.maxHpPct}%`);
+  if (ef.maxMpPct) chips.push(`Max MP +${ef.maxMpPct}%`);
+  if (ef.critChance) chips.push(`Crit +${ef.critChance}%`);
+  if (ef.critDamagePct) chips.push(`Crit DMG +${ef.critDamagePct}%`);
+  if (ef.dodgeChance) chips.push(`Dodge +${ef.dodgeChance}%`);
+  if (ef.mpCostReductionPct) chips.push(`MP Cost -${ef.mpCostReductionPct}%`);
+  if (ef.healPowerPct) chips.push(`Healing +${ef.healPowerPct}%`);
+  if (ef.lifeStealPct) chips.push(`Lifesteal +${ef.lifeStealPct}%`);
+  if (ef.goldFindPct) chips.push(`Gold +${ef.goldFindPct}%`);
+  if (ef.expBonusPct) chips.push(`EXP +${ef.expBonusPct}%`);
+  if (ef.statusBonusPct) chips.push(`Status Chance +${ef.statusBonusPct}%`);
+  if (ef.flatHpRegen) chips.push(`HP Regen +${ef.flatHpRegen}/t`);
+  if (ef.flatMpRegen) chips.push(`MP Regen +${ef.flatMpRegen}/t`);
+  return chips;
+}
+
+export function formatStatusValue(type: StatusEffectType, power: number): string {
+  switch (type) {
+    case 'buff_str': return `ATK +${power}%`;
+    case 'buff_def': return `DEF +${power}%`;
+    case 'buff_int': return `MAG +${power}%`;
+    case 'buff_agi': return `AGI +${power}% / Dodge +${Math.round(power * 0.55)}%`;
+    case 'rage': return `Fury +${power}% ATK / -12% DEF`;
+    case 'shield': return `Shield ${power} HP`;
+    case 'armor_break': return `Sunder -${power}% DEF`;
+    case 'curse': return `Curse -${power}% ATK/MAG`;
+    case 'burn': return `Burn -${power} HP/t`;
+    case 'poison': return `Poison -${power} HP/t`;
+    case 'bleed': return `Bleed -${power} HP/t`;
+    case 'stun': return 'Stunned (Skip)';
+    case 'freeze': return 'Frozen (Skip)';
+    case 'slow': return 'Slow (-15% ATK)';
+    case 'stealth': return 'Stealth (Guaranteed Crit)';
+    case 'taunt': return 'Taunted';
+    case 'night_vision': return 'Night Vision';
+  }
+}
+
+export function formatStatusBadge(st: ActiveStatus): string {
+  switch (st.type) {
+    case 'buff_str': return `ATK +${st.power}% (${st.turns}t)`;
+    case 'buff_def': return `DEF +${st.power}% (${st.turns}t)`;
+    case 'buff_int': return `MAG +${st.power}% (${st.turns}t)`;
+    case 'buff_agi': return `Dodge +${Math.round(st.power * 0.55)}% (${st.turns}t)`;
+    case 'rage': return `Fury +${st.power}% ATK (${st.turns}t)`;
+    case 'shield': return `Shield ${st.power} HP (${st.turns}t)`;
+    case 'armor_break': return `DEF -${st.power}% (${st.turns}t)`;
+    case 'curse': return `Curse -${st.power}% ATK (${st.turns}t)`;
+    case 'burn': return `Burn -${st.power}/t (${st.turns}t)`;
+    case 'poison': return `Poison -${st.power}/t (${st.turns}t)`;
+    case 'bleed': return `Bleed -${st.power}/t (${st.turns}t)`;
+    case 'stun': return `Stunned (${st.turns}t)`;
+    case 'freeze': return `Frozen (${st.turns}t)`;
+    case 'slow': return `Slow -15% (${st.turns}t)`;
+    case 'stealth': return `Stealth (${st.turns}t)`;
+    case 'taunt': return `Taunted (${st.turns}t)`;
+    case 'night_vision': return `Vision (${st.turns}t)`;
+  }
+}
+
+export function getSkillLevel(player: PlayerState, skillId: string): number {
+  return player.skillLevels?.[skillId] || 0;
+}
+
+export interface EffectiveSkillStats {
+  level: number;
+  mpCost: number;
+  staminaCost: number;
+  damageMult?: number;
+  statFlatBonus: number;
+  scalingStat?: StatKey;
+  scalingStatValue: number;
+  estimatedPower?: number;
+  healAmount?: number;
+  selfStatus?: { type: StatusEffectType; turns: number; power: number };
+  statusApply?: { type: StatusEffectType; turns: number; power: number; chance: number };
+  summonBonus: number;
+}
+
+export function getEffectiveSkill(skill: SkillDef, level: number, player?: PlayerState): EffectiveSkillStats {
+  const rank = Math.max(1, Math.min(skill.maxLevel || 5, level));
+  const extra = rank - 1;
+  const passives = getEquippedPassiveBonuses(player);
+  const derived = player ? getDerivedStats(player) : undefined;
+  const scalingStat = skill.scalingStat;
+  const scalingStatValue = scalingStat && derived ? derived[scalingStat] : 0;
+  const ratio = skill.scalingRatio ?? 0.45;
+
+  const rawMp = skill.mpCost + extra * (skill.mpPerLevel || 2);
+  const mpCost = rawMp > 0
+    ? Math.max(2, Math.round(rawMp * (1 - passives.mpCostReductionPct / 100)))
+    : 0;
+
+  const damageMult = skill.damageMult
+    ? Number((skill.damageMult + extra * (skill.dmgMultPerLevel || 0.1)).toFixed(2))
+    : undefined;
+
+  const statFlatBonus = damageMult && scalingStatValue > 0
+    ? Math.round(scalingStatValue * ratio)
+    : 0;
+
+  let estimatedPower: number | undefined;
+  if (damageMult && derived) {
+    const isPhys = skill.damageType === 'physical';
+    const baseOff = isPhys ? derived.atk : derived.mag;
+    estimatedPower = Math.max(4, Math.round(baseOff * damageMult + statFlatBonus));
+  }
+
+  let healAmount: number | undefined;
+  if (skill.healAmount) {
+    const baseHeal = skill.healAmount + extra * (skill.healPerLevel || 6);
+    const statHeal = scalingStatValue > 0 ? Math.round(scalingStatValue * Math.max(0.55, ratio)) : 0;
+    const clericBonus = player && hasPassive(player, 'cleric') ? 1.15 : 1.0;
+    const passiveHealMult = 1 + passives.healPowerPct / 100;
+    healAmount = Math.round((baseHeal + statHeal) * clericBonus * passiveHealMult);
+  }
+
+  let selfStatus: { type: StatusEffectType; turns: number; power: number } | undefined;
+  if (skill.selfStatus) {
+    const baseP = skill.selfStatus.power + extra * (skill.powerPerLevel || 2);
+    let finalP = baseP;
+    if (skill.selfStatus.type === 'shield') {
+      finalP = Math.round(baseP + scalingStatValue * Math.max(0.5, ratio));
+    } else if (['buff_str', 'buff_def', 'buff_int', 'buff_agi', 'rage'].includes(skill.selfStatus.type)) {
+      const statPctBoost = Math.round(scalingStatValue * ratio * 0.32);
+      finalP = Math.min(60, baseP + statPctBoost);
+    }
+    selfStatus = { ...skill.selfStatus, power: finalP };
+  }
+
+  let statusApply: { type: StatusEffectType; turns: number; power: number; chance: number } | undefined;
+  if (skill.statusApply) {
+    const baseP = skill.statusApply.power + extra * (skill.powerPerLevel || 2);
+    let finalP = baseP;
+    if (skill.statusApply.type === 'armor_break' || skill.statusApply.type === 'curse') {
+      finalP = Math.min(45, baseP + Math.round(scalingStatValue * ratio * 0.28));
+    } else if (['burn', 'poison', 'bleed'].includes(skill.statusApply.type)) {
+      finalP = Math.round(baseP + scalingStatValue * ratio * 0.35);
+    }
+    const chance = Math.min(0.95, Number((skill.statusApply.chance + passives.statusBonusPct / 100).toFixed(2)));
+    statusApply = { ...skill.statusApply, power: finalP, chance };
+  }
+
+  return {
+    level: rank,
+    mpCost,
+    staminaCost: skill.staminaCost,
+    damageMult,
+    statFlatBonus,
+    scalingStat,
+    scalingStatValue,
+    estimatedPower,
+    healAmount,
+    selfStatus,
+    statusApply,
+    summonBonus: extra * (skill.powerPerLevel || 5) + Math.round(scalingStatValue * 0.4),
+  };
+}
+
+export function canUpgradeSkill(
+  player: PlayerState,
+  skill: SkillDef
+): { canUpgrade: boolean; reason?: string; currentLevel: number; nextLevel: number } {
+  const currentLevel = getSkillLevel(player, skill.id);
+  const maxLv = skill.maxLevel || 5;
+  if (currentLevel >= maxLv) {
+    return { canUpgrade: false, reason: 'Max Rank', currentLevel, nextLevel: maxLv };
+  }
+  const jp = player.jobProgress[skill.jobId];
+  if ((jp?.level || 1) < skill.unlockJobLevel) {
+    return {
+      canUpgrade: false,
+      reason: `Requires Job Lv. ${skill.unlockJobLevel}`,
+      currentLevel,
+      nextLevel: currentLevel + 1,
+    };
+  }
+  if (skill.prerequisiteSkillIds && skill.prerequisiteSkillIds.length > 0) {
+    const reqLv = skill.prerequisiteLevel || 1;
+    const job = JOBS[skill.jobId];
+    for (const preId of skill.prerequisiteSkillIds) {
+      if (getSkillLevel(player, preId) < reqLv) {
+        const preSkill = job.skills.find((s) => s.id === preId);
+        return {
+          canUpgrade: false,
+          reason: `Requires ${preSkill?.name || 'prerequisite'} Lv.${reqLv}`,
+          currentLevel,
+          nextLevel: currentLevel + 1,
+        };
+      }
+    }
+  }
+  if ((player.skillPoints || 0) <= 0) {
+    return { canUpgrade: false, reason: 'Needs 1 SP', currentLevel, nextLevel: currentLevel + 1 };
+  }
+  return { canUpgrade: true, currentLevel, nextLevel: currentLevel + 1 };
+}
+
+export function ensureJobStarterSkill(player: PlayerState, jobId: JobId) {
+  if (!player.skillLevels) player.skillLevels = {};
+  if (!player.equippedSkillIds) player.equippedSkillIds = [];
+  const job = JOBS[jobId];
+  // Unlock Tier 1 Offense + Tier 1 Tactical starter skills so every newly switched job is immediately fun
+  const tier1Skills = job.skills.filter((s) => s.treeTier === 1);
+  const starterPicks = tier1Skills.length >= 2 ? tier1Skills.slice(0, 2) : job.skills.slice(0, 2);
+  starterPicks.forEach((sk) => {
+    if (!player.skillLevels[sk.id]) {
+      player.skillLevels[sk.id] = 1;
+    }
+  });
+  // Ensure equippedSkillIds holds valid learned skills for this job
+  const validJobEquipped = player.equippedSkillIds.filter(
+    (id) => job.skills.some((s) => s.id === id) && (player.skillLevels[id] || 0) > 0
+  );
+  if (validJobEquipped.length === 0) {
+    const learnedForJob = job.skills
+      .filter((s) => (player.skillLevels[s.id] || 0) > 0)
+      .slice(0, MAX_EQUIPPED_SKILLS)
+      .map((s) => s.id);
+    player.equippedSkillIds = learnedForJob;
+  } else {
+    player.equippedSkillIds = validJobEquipped.slice(0, MAX_EQUIPPED_SKILLS);
+  }
+}
+
+export function getEquippedBattleSkills(player: PlayerState): SkillDef[] {
+  const job = JOBS[player.activeJob];
+  const equippedIds = (player.equippedSkillIds || []).filter(
+    (id) => job.skills.some((s) => s.id === id) && (player.skillLevels?.[id] || 0) > 0
+  );
+  if (equippedIds.length > 0) {
+    return equippedIds
+      .slice(0, MAX_EQUIPPED_SKILLS)
+      .map((id) => job.skills.find((s) => s.id === id)!)
+      .filter(Boolean);
+  }
+  return job.skills.filter((s) => (player.skillLevels?.[s.id] || 0) > 0).slice(0, MAX_EQUIPPED_SKILLS);
+}
+
+export function toggleEquipSkill(player: PlayerState, skillId: string): { ok: boolean; msg: string } {
+  const job = JOBS[player.activeJob];
+  const skill = job.skills.find((s) => s.id === skillId);
+  if (!skill || getSkillLevel(player, skillId) <= 0) {
+    audio.error();
+    return { ok: false, msg: 'Unlock this skill first before equipping it.' };
+  }
+  if (!player.equippedSkillIds) player.equippedSkillIds = [];
+  if (player.equippedSkillIds.includes(skillId)) {
+    if (player.equippedSkillIds.length <= 1) {
+      audio.error();
+      return { ok: false, msg: 'You must keep at least 1 active skill equipped.' };
+    }
+    player.equippedSkillIds = player.equippedSkillIds.filter((id) => id !== skillId);
+    audio.uiClick();
+    return { ok: true, msg: `Unequipped ${skill.name}.` };
+  }
+  if (player.equippedSkillIds.length >= MAX_EQUIPPED_SKILLS) {
+    audio.error();
+    return { ok: false, msg: `All ${MAX_EQUIPPED_SKILLS} Battle Skill Slots are full! Unequip one first.` };
+  }
+  player.equippedSkillIds.push(skillId);
+  audio.uiClick();
+  return { ok: true, msg: `Equipped ${skill.name} to Battle Slot ${player.equippedSkillIds.length}.` };
+}
+
+export function upgradeSkill(
+  player: PlayerState,
+  world: WorldState,
+  skill: SkillDef
+): { ok: boolean; msg: string } {
+  const check = canUpgradeSkill(player, skill);
+  if (!check.canUpgrade) {
+    audio.error();
+    return { ok: false, msg: check.reason || 'Cannot upgrade skill.' };
+  }
+  player.skillPoints -= 1;
+  if (!player.skillLevels) player.skillLevels = {};
+  player.skillLevels[skill.id] = check.nextLevel;
+  // Auto-equip newly unlocked skill if Battle Loadout has an open slot
+  if (check.currentLevel === 0 && skill.jobId === player.activeJob) {
+    if (!player.equippedSkillIds) player.equippedSkillIds = [];
+    if (!player.equippedSkillIds.includes(skill.id) && player.equippedSkillIds.length < MAX_EQUIPPED_SKILLS) {
+      player.equippedSkillIds.push(skill.id);
+    }
+  }
+  audio.levelUp();
+  const actionWord = check.currentLevel === 0 ? 'Unlocked' : `Upgraded to Rank ${check.nextLevel}`;
+  const msg = `${actionWord}: ${skill.name}!`;
+  pushLog(world, `Skill Tree: ${msg}`, 'system');
+  return { ok: true, msg };
+}
+
+export function canUpgradeSelectablePassive(
+  player: PlayerState,
+  passive: SelectablePassiveDef
+): { ok: boolean; reason?: string; unlocked: boolean; currentLevel: number; nextLevel: number; spCost: number } {
+  const currentLevel = getPassiveLevel(player, passive.id);
+  const unlocked = currentLevel > 0;
+  const maxLv = passive.maxLevel || 10;
+  if (currentLevel >= maxLv) {
+    return { ok: false, reason: `MAX Lv.${maxLv}`, unlocked: true, currentLevel, nextLevel: maxLv, spCost: 0 };
+  }
+  const jp = player.jobProgress[passive.jobId];
+  if (!unlocked && (jp?.level || 1) < passive.unlockJobLevel) {
+    return {
+      ok: false,
+      reason: `Requires Job Lv. ${passive.unlockJobLevel}`,
+      unlocked: false,
+      currentLevel: 0,
+      nextLevel: 1,
+      spCost: passive.spCost,
+    };
+  }
+  const spCost = unlocked ? 1 : passive.spCost;
+  if ((player.skillPoints || 0) < spCost) {
+    return {
+      ok: false,
+      reason: `Needs ${spCost} SP`,
+      unlocked,
+      currentLevel,
+      nextLevel: currentLevel + 1,
+      spCost,
+    };
+  }
+  return { ok: true, unlocked, currentLevel, nextLevel: currentLevel + 1, spCost };
+}
+
+export function canUnlockSelectablePassive(
+  player: PlayerState,
+  passive: SelectablePassiveDef
+): { ok: boolean; reason?: string; unlocked: boolean } {
+  const res = canUpgradeSelectablePassive(player, passive);
+  return { ok: res.ok, reason: res.reason, unlocked: res.unlocked };
+}
+
+export function upgradeSelectablePassive(
+  player: PlayerState,
+  world: WorldState,
+  passive: SelectablePassiveDef
+): { ok: boolean; msg: string } {
+  const check = canUpgradeSelectablePassive(player, passive);
+  if (!check.ok) {
+    audio.error();
+    return { ok: false, msg: check.reason || 'Cannot upgrade passive.' };
+  }
+  player.skillPoints -= check.spCost;
+  if (!player.unlockedPassiveIds) player.unlockedPassiveIds = [];
+  if (!player.passiveLevels) player.passiveLevels = {};
+  if (!player.equippedPassiveIds) player.equippedPassiveIds = [];
+
+  if (!check.unlocked) {
+    player.unlockedPassiveIds.push(passive.id);
+    player.passiveLevels[passive.id] = 1;
+    if (player.equippedPassiveIds.length < MAX_EQUIPPED_PASSIVES) {
+      player.equippedPassiveIds.push(passive.id);
+    }
+  } else {
+    player.passiveLevels[passive.id] = check.nextLevel;
+  }
+
+  const d = getDerivedStats(player);
+  player.maxHp = d.maxHp;
+  player.maxMp = d.maxMp;
+  player.maxStamina = d.maxStamina;
+  audio.levelUp();
+  const msg = !check.unlocked
+    ? `Unlocked Passive: ${passive.name} (Lv.1)!`
+    : `Upgraded Passive: ${passive.name} to Lv.${check.nextLevel}!`;
+  pushLog(world, `Passives: ${msg}`, 'system');
+  return { ok: true, msg };
+}
+
+export function unlockSelectablePassive(
+  player: PlayerState,
+  world: WorldState,
+  passive: SelectablePassiveDef
+): { ok: boolean; msg: string } {
+  return upgradeSelectablePassive(player, world, passive);
+}
+
+export function checkGearRequirements(
+  player: PlayerState,
+  tpl: ItemTemplate
+): { ok: boolean; reqBaseLv: number; reqSkillLv: number; skillLabel: string; curSkillLv: number; reason?: string } {
+  const reqBaseLv = tpl.minLevel || 1;
+  const reqSkillLv = tpl.requiredSkillLevel || 1;
+  const isWeapon = tpl.category === 'weapon' && !!tpl.weaponType;
+  const skillLabel = isWeapon
+    ? `${tpl.weaponType!.toUpperCase()} Mastery`
+    : 'Job Lv';
+  const curSkillLv = isWeapon
+    ? player.weaponMastery[tpl.weaponType!]?.level || 1
+    : player.jobProgress[player.activeJob]?.level || 1;
+
+  if (player.baseLevel < reqBaseLv) {
+    return {
+      ok: false,
+      reqBaseLv,
+      reqSkillLv,
+      skillLabel,
+      curSkillLv,
+      reason: `Requires Base Lv.${reqBaseLv} (Current: Lv.${player.baseLevel})`,
+    };
+  }
+  if (curSkillLv < reqSkillLv) {
+    return {
+      ok: false,
+      reqBaseLv,
+      reqSkillLv,
+      skillLabel,
+      curSkillLv,
+      reason: `Requires ${skillLabel} Lv.${reqSkillLv} (Current: Lv.${curSkillLv})`,
+    };
+  }
+  return { ok: true, reqBaseLv, reqSkillLv, skillLabel, curSkillLv };
+}
+
+export function toggleEquipSelectablePassive(player: PlayerState, passiveId: string): { ok: boolean; msg: string } {
+  const passive = ALL_SELECTABLE_PASSIVES_MAP[passiveId];
+  if (!passive || !(player.unlockedPassiveIds || []).includes(passiveId)) {
+    audio.error();
+    return { ok: false, msg: 'Unlock this passive first.' };
+  }
+  if (!player.equippedPassiveIds) player.equippedPassiveIds = [];
+  if (player.equippedPassiveIds.includes(passiveId)) {
+    player.equippedPassiveIds = player.equippedPassiveIds.filter((id) => id !== passiveId);
+    const d = getDerivedStats(player);
+    player.maxHp = d.maxHp;
+    player.maxMp = d.maxMp;
+    player.hp = Math.min(player.hp, player.maxHp);
+    player.mp = Math.min(player.mp, player.maxMp);
+    audio.uiClick();
+    return { ok: true, msg: `Unequipped passive: ${passive.name}.` };
+  }
+  if (player.equippedPassiveIds.length >= MAX_EQUIPPED_PASSIVES) {
+    audio.error();
+    return { ok: false, msg: `All ${MAX_EQUIPPED_PASSIVES} Passive Slots are full! Unequip one first.` };
+  }
+  player.equippedPassiveIds.push(passiveId);
+  const d = getDerivedStats(player);
+  player.maxHp = d.maxHp;
+  player.maxMp = d.maxMp;
+  audio.uiClick();
+  return { ok: true, msg: `Equipped passive: ${passive.name}!` };
+}
+
+export function canUnlockOrSwitchJob(
+  player: PlayerState,
+  targetJobId: JobId,
+  inSafeZone: boolean
+): { ok: boolean; isUnlocked: boolean; cost: number; missingReasons: string[] } {
+  const job = JOBS[targetJobId];
+  const isUnlocked = (player.unlockedJobs || [player.activeJob]).includes(targetJobId);
+  const discount = hasPassive(player, 'bard') ? 0.85 : 1.0;
+  const cost = Math.round((isUnlocked ? job.switchCost : job.unlockCost) * discount);
+  const missingReasons: string[] = [];
+
+  if (player.activeJob === targetJobId) {
+    return { ok: false, isUnlocked: true, cost: 0, missingReasons: ['Currently Active'] };
+  }
+  if (!inSafeZone) {
+    missingReasons.push('Visit Valdris Village (Safe Zone)');
+  }
+  if (!isUnlocked) {
+    if (player.baseLevel < job.minBaseLevel) {
+      missingReasons.push(`Base Lv. ${job.minBaseLevel}+ (You: Lv.${player.baseLevel})`);
+    }
+    if (job.requiredJobs && job.requiredJobs.length > 0) {
+      for (const req of job.requiredJobs) {
+        const curLv = player.jobProgress[req.jobId]?.level || 1;
+        if (curLv < req.minLevel) {
+          missingReasons.push(`${JOBS[req.jobId].name} JLv.${req.minLevel}+ (Current: JLv.${curLv})`);
+        }
+      }
+    }
+  }
+  if (player.gold < cost) {
+    missingReasons.push(`Needs ${cost} Gold (Have ${player.gold}G)`);
+  }
+
+  return {
+    ok: missingReasons.length === 0,
+    isUnlocked,
+    cost,
+    missingReasons,
+  };
+}
+
+export function unlockOrSwitchJob(
+  player: PlayerState,
+  world: WorldState,
+  targetJobId: JobId
+): { ok: boolean; msg: string } {
+  const region = world.regions[player.regionId];
+  const check = canUnlockOrSwitchJob(player, targetJobId, region.isSafeZone);
+  if (!check.ok) {
+    audio.error();
+    return { ok: false, msg: check.missingReasons[0] || 'Cannot change job.' };
+  }
+
+  const job = JOBS[targetJobId];
+  player.gold -= check.cost;
+  if (!player.unlockedJobs) player.unlockedJobs = [player.activeJob];
+  const wasLocked = !player.unlockedJobs.includes(targetJobId);
+  if (wasLocked) {
+    player.unlockedJobs.push(targetJobId);
+  }
+  player.activeJob = targetJobId;
+  player.equippedSkillIds = [];
+  ensureJobStarterSkill(player, targetJobId);
+
+  const d = getDerivedStats(player);
+  player.maxHp = d.maxHp;
+  player.maxMp = d.maxMp;
+  player.maxStamina = d.maxStamina;
+  player.hp = Math.min(player.hp, player.maxHp);
+  player.mp = Math.min(player.mp, player.maxMp);
+
+  audio.levelUp();
+  const msg = wasLocked
+    ? `Unlocked & switched to ${job.name} (${check.cost} Gold)!`
+    : `Switched class to ${job.name} (${check.cost} Gold).`;
+  pushLog(world, `Guild: ${msg}`, 'system');
+  return { ok: true, msg };
+}
+
+export function allocatePlayerStat(player: PlayerState, stat: StatKey): { ok: boolean; gain: number } {
+  if (player.statPoints <= 0) {
+    audio.error();
+    return { ok: false, gain: 0 };
+  }
+  const gain = 1;
+  const prevDerived = getDerivedStats(player);
+  player.statPoints -= 1;
+  player.stats[stat] += gain;
+  const nextDerived = getDerivedStats(player);
+  player.maxHp = nextDerived.maxHp;
+  player.maxMp = nextDerived.maxMp;
+  player.maxStamina = nextDerived.maxStamina;
+  player.hp = Math.min(player.maxHp, player.hp + Math.max(0, nextDerived.maxHp - prevDerived.maxHp));
+  player.mp = Math.min(player.maxMp, player.mp + Math.max(0, nextDerived.maxMp - prevDerived.maxMp));
+  player.stamina = Math.min(player.maxStamina, player.stamina + Math.max(0, nextDerived.maxStamina - prevDerived.maxStamina));
+  audio.uiClick();
+  return { ok: true, gain };
+}
+
 export function getDerivedStats(player: PlayerState): DerivedStats {
   const s = { ...player.stats };
+  const passives = getEquippedPassiveBonuses(player);
 
-  // Status buffs
-  s.str += getStatusPower(player.statuses, 'buff_str');
-  s.agi += getStatusPower(player.statuses, 'buff_agi');
-  s.int += getStatusPower(player.statuses, 'buff_int');
+  // Percentage status buff powers
+  const strBuffPct = getStatusPower(player.statuses, 'buff_str');
+  const defBuffPct = getStatusPower(player.statuses, 'buff_def');
+  const intBuffPct = getStatusPower(player.statuses, 'buff_int');
+  const agiBuffPct = getStatusPower(player.statuses, 'buff_agi');
+  const ragePct = getStatusPower(player.statuses, 'rage');
+  const cursePct = getStatusPower(player.statuses, 'curse');
+  const sunderPct = getStatusPower(player.statuses, 'armor_break');
+
+  if (agiBuffPct > 0) {
+    s.agi = Math.round(s.agi * (1 + agiBuffPct / 100));
+  }
 
   const isHungry = player.hunger < 25;
   const isThirsty = player.thirst < 25;
@@ -129,6 +797,7 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
   let equipMag = 0;
   let equipDef = 0;
   let equipCrit = 0;
+  let equipCritDmg = 0;
   let equipHp = 0;
   let equipMp = 0;
   let armorDodgePenalty = 0;
@@ -153,8 +822,9 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
     equipMag += (tpl.mag || 0) + inst.bonusMag;
     equipDef += pieceDef;
     equipCrit += (tpl.crit || 0) + inst.bonusCrit;
-    equipHp += tpl.maxHp || 0;
-    equipMp += tpl.maxMp || 0;
+    equipCritDmg += (tpl.critDmg ?? tpl.crit ?? 0) + (inst.bonusCritDmg ?? inst.bonusCrit ?? 0);
+    equipHp += (tpl.maxHp || 0) + (inst.bonusMaxHp || 0);
+    equipMp += (tpl.maxMp || 0) + (inst.bonusMaxMp || 0);
     inst.affixes.forEach((af) => {
       equipHp += af.maxHp || 0;
       equipMp += af.maxMp || 0;
@@ -169,48 +839,90 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
     gearPenalties.unshift(`${weaponInst.name}: ${affinity.label}`);
   }
   const masteryLv = weaponType ? player.weaponMastery[weaponType]?.level || 1 : 1;
-  const masteryMult = 1 + (masteryLv - 1) * 0.06;
+  const masteryMult = 1 + (masteryLv - 1) * 0.055;
 
-  // Rebalanced Base Level scaling to match 5 Map Level Tiers (Lv 1-20)
   const lv = player.baseLevel;
-  let atk = Math.round((6 + lv * 2.1 + s.str * 1.85 + equipAtk) * affinity.multiplier * masteryMult);
+  const physOffStat =
+    weaponType === 'bow' || weaponType === 'dagger'
+      ? Math.max(s.str, s.dex * 0.9)
+      : s.str;
+  let atk = Math.round((3 + lv * 1.45 + physOffStat * 1.35 + equipAtk) * affinity.multiplier * masteryMult);
   let mag = Math.round(
-    (6 + lv * 2.1 + s.int * 1.9 + s.wis * 0.65 + equipMag) *
+    (2 + lv * 1.45 + s.int * 1.32 + s.wis * 0.42 + equipMag) *
       (weaponType === 'staff' || weaponType === 'grimoire' || weaponType === 'mace' || weaponType === 'lute'
         ? affinity.multiplier * masteryMult
         : affinity.status === 'penalty'
           ? 0.85
           : 1)
   );
-  let def = Math.round(3 + lv * 1.35 + s.vit * 1.1 + equipDef + getStatusPower(player.statuses, 'buff_def'));
+  let def = Math.round(1 + lv * 0.95 + s.vit * 0.8 + equipDef);
 
-  if (hasPassive(player, 'knight')) def += 6;
+  // Cross-class signature passives
+  if (hasPassive(player, 'knight')) def += 4;
   if (hasPassive(player, 'blacksmith') && (weaponType === 'hammer' || weaponType === 'axe' || weaponType === 'mace')) {
-    atk += 4;
+    atk += 3;
   }
-  if (hasPassive(player, 'mage')) mag = Math.round(mag * 1.18);
+  if (hasPassive(player, 'mage')) mag = Math.round(mag * 1.1);
   if (hasPassive(player, 'berserker') && player.hp < player.maxHp * 0.5) {
-    atk = Math.round(atk * 1.25);
+    atk = Math.round(atk * 1.15);
   }
-  if (hasStatus(player.statuses, 'rage')) {
-    atk = Math.round(atk * 1.4);
+
+  // Selectable passive % multipliers
+  if (passives.atkPct) atk = Math.round(atk * (1 + passives.atkPct / 100));
+  if (passives.magPct) mag = Math.round(mag * (1 + passives.magPct / 100));
+  if (passives.defPct) def = Math.round(def * (1 + passives.defPct / 100));
+
+  // Active status % buffs & debuffs
+  if (strBuffPct > 0) atk = Math.round(atk * (1 + strBuffPct / 100));
+  if (intBuffPct > 0) mag = Math.round(mag * (1 + intBuffPct / 100));
+  if (defBuffPct > 0) def = Math.round(def * (1 + defBuffPct / 100));
+  if (ragePct > 0) {
+    atk = Math.round(atk * (1 + ragePct / 100));
+    def = Math.round(def * 0.88);
   }
-  if (hasStatus(player.statuses, 'curse')) {
-    atk = Math.round(atk * 0.8);
-    def = Math.round(def * 0.8);
+  if (cursePct > 0) {
+    const cFactor = Math.max(0.55, 1 - cursePct / 100);
+    atk = Math.round(atk * cFactor);
+    mag = Math.round(mag * cFactor);
   }
+  if (sunderPct > 0) {
+    def = Math.max(0, Math.round(def * Math.max(0.45, 1 - sunderPct / 100)));
+  }
+
   if (isHungry) atk = Math.round(atk * 0.85);
   if (isThirsty) mag = Math.round(mag * 0.85);
 
-  let critChance = 6 + s.dex * 0.55 + s.luk * 0.6 + equipCrit + (masteryLv - 1) * 2 - affinity.critPenalty;
-  if (hasPassive(player, 'ranger')) critChance += 12;
-  critChance = Math.max(2, Math.min(75, Math.round(critChance)));
+  const statCrit = Math.max(0, (s.dex - 6) * 0.55) + Math.max(0, (s.luk - 6) * 0.6);
+  let critChance =
+    statCrit + equipCrit + (masteryLv - 1) * 1.5 - affinity.critPenalty + passives.critChance;
+  if (hasPassive(player, 'ranger')) critChance += 8;
+  critChance = Math.max(0, Math.min(65, Math.round(critChance)));
 
-  const dodgeChance = Math.max(0, Math.min(45, Math.round(4 + s.agi * 0.85 + s.luk * 0.25 - armorDodgePenalty)));
+  // Flat base Crit DMG = 125% (+25% over normal hit), scaling from DEX/LUK, Mastery, Gear & Passives at the same rate as Crit Rate
+  const critDamagePct = Math.max(
+    125,
+    Math.round(
+      125 +
+        statCrit +
+        equipCritDmg +
+        (masteryLv - 1) * 1.5 +
+        (hasPassive(player, 'rogue') ? 10 : 0) +
+        passives.critDamagePct
+    )
+  );
 
-  const maxHp = Math.round(74 + lv * 18 + s.vit * 7 + equipHp + (hasPassive(player, 'berserker') ? 20 : 0));
-  const maxMp = Math.round(32 + lv * 6 + s.int * 3 + s.wis * 3.5 + equipMp);
-  const maxStamina = Math.round(72 + s.vit * 2 + s.agi * 2);
+  const statDodge = Math.max(0, (s.agi - 5) * 0.5) + Math.max(0, (s.luk - 7) * 0.2);
+  const agiDodgeBonus = agiBuffPct > 0 ? Math.round(agiBuffPct * 0.45) : 0;
+  const dodgeChance = Math.max(
+    0,
+    Math.min(38, Math.round(statDodge - armorDodgePenalty + passives.dodgeChance + agiDodgeBonus))
+  );
+
+  let maxHp = Math.round(44 + lv * 10 + s.vit * 4.5 + equipHp + (hasPassive(player, 'berserker') ? 10 : 0));
+  let maxMp = Math.round(20 + lv * 4 + s.int * 2.2 + s.wis * 2.5 + equipMp);
+  if (passives.maxHpPct) maxHp = Math.round(maxHp * (1 + passives.maxHpPct / 100));
+  if (passives.maxMpPct) maxMp = Math.round(maxMp * (1 + passives.maxMpPct / 100));
+  const maxStamina = Math.round(64 + s.vit * 1.5 + s.agi * 1.5);
 
   let attackRange = weaponTpl?.range || 1;
   if (attackRange > 1 && hasPassive(player, 'ranger')) {
@@ -223,7 +935,15 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
     mag,
     def,
     critChance,
+    critDamagePct,
     dodgeChance,
+    lifeStealPct: passives.lifeStealPct,
+    mpCostReductionPct: passives.mpCostReductionPct,
+    healPowerPct: passives.healPowerPct,
+    goldFindPct: passives.goldFindPct,
+    expBonusPct: passives.expBonusPct,
+    flatHpRegen: passives.flatHpRegen,
+    flatMpRegen: passives.flatMpRegen,
     maxHp,
     maxMp,
     maxStamina,
@@ -302,22 +1022,38 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
   });
 
   const starterWeapon = createItemInstance(job.starterWeaponId, 1, 'common');
-  const starterArmorId = job.preferredArmorClasses.includes('light') && !job.preferredArmorClasses.includes('medium')
-    ? 'arm_cloth_novice'
-    : 'arm_leather';
+  const starterArmorId =
+    job.preferredArmorClasses.includes('heavy')
+      ? 'arm_heavy_squire'
+      : job.preferredArmorClasses.includes('light') && !job.preferredArmorClasses.includes('medium')
+        ? 'arm_cloth_novice'
+        : 'arm_leather';
   const starterArmor = createItemInstance(starterArmorId, 1, 'common');
 
+  const starterTier1 = job.skills.filter((s) => s.treeTier === 1).slice(0, 2);
+  const initialSkillLevels: Record<string, number> = {};
+  starterTier1.forEach((s) => {
+    initialSkillLevels[s.id] = 1;
+  });
+
   const player: PlayerState = {
-    name: name.trim() || 'Pengelana',
-    x: 13,
-    y: 11,
+    name: name.trim() || 'Wayfarer',
+    x: TOWN_SPAWN_X,
+    y: TOWN_SPAWN_Y,
     facing: 'right',
     regionId: 'desa_awal',
     activeJob: jobId,
+    unlockedJobs: [jobId],
     baseLevel: 1,
     baseExp: 0,
-    baseNextExp: 100,
+    baseNextExp: getBaseNextExp(1),
     statPoints: 2,
+    skillPoints: 3,
+    skillLevels: initialSkillLevels,
+    equippedSkillIds: starterTier1.map((s) => s.id),
+    unlockedPassiveIds: [],
+    passiveLevels: {},
+    equippedPassiveIds: [],
     stats: { ...job.baseStats },
     hp: 100,
     maxHp: 100,
@@ -371,13 +1107,13 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
     regions,
     guildBoardQuests: createGuildBoardQuests(),
     worldFeed: [
-      makeLog(1, 'Selamat datang di Dunia Valdris! Petualang lain tampak aktif di sekitar alun-alun.', 'world'),
-      makeLog(1, 'Rumor Guild: Raja Slime Berbisik terlihat di timur Padang Rumput Berbisik.', 'world'),
-      makeLog(1, 'Peringatan: Naga Obsidian Ignis masih menguasai Gua Vulkanik Ignis.', 'world'),
+      makeLog(1, 'Welcome to the Realm of Valdris! Fellow adventurers are gathering around the village plaza.', 'world'),
+      makeLog(1, 'Guild Rumor: King Slime of the Glade has been spotted in eastern Whispering Meadows.', 'world'),
+      makeLog(1, 'Warning: Obsidian Dragon Ignis still slumbers within the Volcanic Cavern Caldera.', 'world'),
     ],
     actionLog: [
-      makeLog(1, `${player.name} memulai perjalanan sebagai ${job.name} di Desa Valdris.`, 'system'),
-      makeLog(1, 'Tips: Gunakan WASD/Panah atau klik kotak untuk melangkah. Kunjungi Guild untuk Misi & Rekrut Party!', 'system'),
+      makeLog(1, `${player.name} begins their journey as a ${job.name} in Valdris Village.`, 'system'),
+      makeLog(1, 'Tip: Use WASD/Arrows or click tiles to move. Open Skills & Jobs (K) to invest your starting Skill Points!', 'system'),
     ],
   };
 
@@ -388,7 +1124,7 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
 export function saveGame(bundle: GameBundle): boolean {
   try {
     const payload: GameSaveData = {
-      version: 1,
+      version: 2,
       savedAt: new Date().toISOString(),
       player: bundle.player,
       world: bundle.world,
@@ -407,8 +1143,23 @@ export function loadGame(): GameBundle | null {
     const parsed = JSON.parse(raw) as GameSaveData;
     if (!parsed?.player || !parsed?.world) return null;
 
-    // Migrate regions metadata, portals, dungeon floors & ensure Equipment Merchant exists in older saves
+    // Migrate legacy static dungeon floor IDs to unified multi-floor dungeons
+    const legacyRegionMap: Record<string, { id: RegionId; floor: number }> = {
+      reruntuhan_lt2: { id: 'reruntuhan_kuno', floor: 2 },
+      reruntuhan_lt3: { id: 'reruntuhan_kuno', floor: 3 },
+      gua_vulkanik_lt2: { id: 'gua_vulkanik', floor: 2 },
+      benteng_tenggelam_lt2: { id: 'benteng_tenggelam', floor: 2 },
+    };
+    const rawRid = parsed.player.regionId as string;
+    let migratedLegacyFloor: number | null = null;
+    if (legacyRegionMap[rawRid]) {
+      parsed.player.regionId = legacyRegionMap[rawRid].id;
+      migratedLegacyFloor = legacyRegionMap[rawRid].floor;
+    }
+
+    // Migrate regions metadata, expanded 40x30 dimensions, dynamic 10-50F dungeons, portals, NPCs & English display strings
     const freshRegions = createInitialRegions();
+    let resizedAnyRegion = false;
     (Object.keys(freshRegions) as RegionId[]).forEach((rid) => {
       const savedReg = parsed.world.regions[rid];
       const freshReg = freshRegions[rid];
@@ -416,36 +1167,123 @@ export function loadGame(): GameBundle | null {
         parsed.world.regions[rid] = freshReg;
         return;
       }
+      // Upgrade older smaller maps or old static dungeons into dynamic 10F-50F dungeons
+      if (
+        savedReg.width !== freshReg.width ||
+        savedReg.height !== freshReg.height ||
+        (freshReg.dungeonMaxFloors && savedReg.dungeonMaxFloors !== freshReg.dungeonMaxFloors)
+      ) {
+        const openedChestIds = new Set(savedReg.chests.filter((c) => c.opened).map((c) => c.id));
+        freshReg.chests.forEach((c) => {
+          if (openedChestIds.has(c.id)) c.opened = true;
+        });
+        parsed.world.regions[rid] = freshReg;
+        resizedAnyRegion = true;
+        return;
+      }
       savedReg.name = freshReg.name;
       savedReg.subtitle = freshReg.subtitle;
-      savedReg.minLevel = freshReg.minLevel;
-      savedReg.maxLevel = freshReg.maxLevel;
+      if (!freshReg.dungeonMaxFloors) {
+        savedReg.minLevel = freshReg.minLevel;
+        savedReg.maxLevel = freshReg.maxLevel;
+        savedReg.dangerLabel = freshReg.dangerLabel;
+        savedReg.portals = freshReg.portals;
+      } else {
+        savedReg.dungeonCategory = freshReg.dungeonCategory;
+        savedReg.dungeonBaseMinLevel = freshReg.dungeonBaseMinLevel;
+        savedReg.dungeonBaseMaxLevel = freshReg.dungeonBaseMaxLevel;
+        savedReg.dungeonExitRegion = freshReg.dungeonExitRegion;
+        savedReg.dungeonExitX = freshReg.dungeonExitX;
+        savedReg.dungeonExitY = freshReg.dungeonExitY;
+        savedReg.dungeonBossPool = freshReg.dungeonBossPool;
+        savedReg.dungeonMiniBossPool = freshReg.dungeonMiniBossPool;
+        savedReg.dungeonHighestFloor = Math.max(savedReg.dungeonHighestFloor || 1, savedReg.dungeonFloor || 1);
+      }
       savedReg.dangerLevel = freshReg.dangerLevel;
-      savedReg.dangerLabel = freshReg.dangerLabel;
       savedReg.dungeonName = freshReg.dungeonName;
-      savedReg.dungeonFloor = freshReg.dungeonFloor;
       savedReg.dungeonMaxFloors = freshReg.dungeonMaxFloors;
-      savedReg.portals = freshReg.portals;
       savedReg.spawnTable = freshReg.spawnTable;
-      // Ensure new portal tiles are carved into older saved tile grids
-      freshReg.portals.forEach((p) => {
-        if (savedReg.tiles[p.y]?.[p.x] !== undefined) {
-          savedReg.tiles[p.y][p.x] = 'portal';
-        }
-        // Carve walkable tile immediately inward from portal
-        const ix = Math.max(1, Math.min(savedReg.width - 2, p.x === 0 ? 1 : p.x === savedReg.width - 1 ? savedReg.width - 2 : p.x));
-        const iy = Math.max(1, Math.min(savedReg.height - 2, p.y === 0 ? 1 : p.y === savedReg.height - 1 ? savedReg.height - 2 : p.y));
-        if (savedReg.tiles[iy]?.[ix] && !isTileWalkable(savedReg.tiles[iy][ix])) {
-          savedReg.tiles[iy][ix] = freshReg.tiles[iy][ix];
+      // Sync monster, NPC, and resource names to English
+      savedReg.monsters.forEach((m) => {
+        const tpl = MONSTER_TEMPLATES[m.templateId];
+        if (tpl) m.name = tpl.name;
+      });
+      savedReg.npcs.forEach((npc) => {
+        const freshNpc = freshReg.npcs.find((fn) => fn.id === npc.id);
+        if (freshNpc) {
+          npc.name = freshNpc.name;
+          npc.title = freshNpc.title;
+          npc.dialogue = freshNpc.dialogue;
         }
       });
+      savedReg.resources.forEach((res) => {
+        const freshRes = freshReg.resources.find((fr) => fr.id === res.id);
+        if (freshRes) res.name = freshRes.name;
+      });
+      if (!freshReg.dungeonMaxFloors) {
+        freshReg.portals.forEach((p) => {
+          if (savedReg.tiles[p.y]?.[p.x] !== undefined) {
+            savedReg.tiles[p.y][p.x] = 'portal';
+          }
+          const ix = Math.max(1, Math.min(savedReg.width - 2, p.x === 0 ? 1 : p.x === savedReg.width - 1 ? savedReg.width - 2 : p.x));
+          const iy = Math.max(1, Math.min(savedReg.height - 2, p.y === 0 ? 1 : p.y === savedReg.height - 1 ? savedReg.height - 2 : p.y));
+          if (savedReg.tiles[iy]?.[ix] && !isTileWalkable(savedReg.tiles[iy][ix])) {
+            savedReg.tiles[iy][ix] = freshReg.tiles[iy][ix];
+          }
+        });
+      }
     });
 
-    // Guard against invalid saved regionId
+    if (migratedLegacyFloor && parsed.world.regions[parsed.player.regionId]?.dungeonMaxFloors) {
+      applyDungeonFloor(parsed.world.regions[parsed.player.regionId], migratedLegacyFloor);
+      parsed.player.x = 19;
+      parsed.player.y = 2;
+    }
+
+    // Add newly introduced Guild Board quests to existing saves
+    const freshBoardQuests = createGuildBoardQuests();
+    if (!Array.isArray(parsed.world.guildBoardQuests)) {
+      parsed.world.guildBoardQuests = freshBoardQuests;
+    } else {
+      const existingIds = new Set([
+        ...parsed.world.guildBoardQuests.map((q) => q.id),
+        ...(parsed.player.quests || []).map((q) => q.id),
+      ]);
+      freshBoardQuests.forEach((fq) => {
+        if (!existingIds.has(fq.id)) parsed.world.guildBoardQuests.push(fq);
+      });
+    }
+
     if (!parsed.world.regions[parsed.player.regionId]) {
       parsed.player.regionId = 'desa_awal';
-      parsed.player.x = 14;
-      parsed.player.y = 11;
+      parsed.player.x = TOWN_SPAWN_X;
+      parsed.player.y = TOWN_SPAWN_Y;
+    } else if (resizedAnyRegion) {
+      const curReg = parsed.world.regions[parsed.player.regionId];
+      if (parsed.player.regionId === 'desa_awal') {
+        parsed.player.x = TOWN_SPAWN_X;
+        parsed.player.y = TOWN_SPAWN_Y;
+      } else {
+        const cx = Math.max(2, Math.min(curReg.width - 3, parsed.player.x));
+        const cy = Math.max(2, Math.min(curReg.height - 3, parsed.player.y));
+        if (isTileWalkable(curReg.tiles[cy]?.[cx])) {
+          parsed.player.x = cx;
+          parsed.player.y = cy;
+        } else {
+          // Place near the first portal entrance if previous tile is no longer walkable
+          const firstPortal = curReg.portals[0];
+          const safeX = firstPortal
+            ? Math.max(2, Math.min(curReg.width - 3, firstPortal.x === 0 ? 2 : firstPortal.x === curReg.width - 1 ? curReg.width - 3 : firstPortal.x))
+            : Math.floor(curReg.width / 2);
+          const safeY = firstPortal
+            ? Math.max(2, Math.min(curReg.height - 3, firstPortal.y === 0 ? 2 : firstPortal.y === curReg.height - 1 ? curReg.height - 3 : firstPortal.y))
+            : Math.floor(curReg.height / 2);
+          parsed.player.x = safeX;
+          parsed.player.y = safeY;
+        }
+      }
+      revealFog(curReg, parsed.player.x, parsed.player.y, 8);
+      repositionAlliesNearPlayer(parsed.player, curReg);
     }
 
     const townNpcs = parsed.world.regions.desa_awal.npcs;
@@ -453,6 +1291,65 @@ export function loadGame(): GameBundle | null {
     if (freshEquipNpc && !townNpcs.some((n) => n.id === 'npc_equip_merch')) {
       townNpcs.push(freshEquipNpc);
     }
+
+    // Refresh Guild board quests & active quest labels to English
+    const freshQuests = createGuildBoardQuests();
+    parsed.world.guildBoardQuests = (parsed.world.guildBoardQuests || freshQuests).map((q) => {
+      const fq = freshQuests.find((x) => x.id === q.id);
+      return fq ? { ...q, title: fq.title, description: fq.description, targetName: fq.targetName, regionHint: fq.regionHint } : q;
+    });
+    parsed.player.quests = (parsed.player.quests || []).map((q) => {
+      const fq = freshQuests.find((x) => x.id === q.id);
+      return fq ? { ...q, title: fq.title, description: fq.description, targetName: fq.targetName, regionHint: fq.regionHint } : q;
+    });
+
+    // Migrate item names to English
+    const syncItemName = (inst?: ItemInstance) => {
+      if (!inst) return;
+      const tpl = ITEM_TEMPLATES[inst.templateId];
+      if (!tpl) return;
+      inst.name = inst.affixes?.length ? `${tpl.name} [${inst.affixes[0].label}]` : tpl.name;
+    };
+    (parsed.player.inventory || []).forEach(syncItemName);
+    Object.values(parsed.player.equipment || {}).forEach(syncItemName);
+
+    // Migrate Skill Tree, Selectable Passives & Tiered Jobs for older saves
+    if (!Array.isArray(parsed.player.unlockedJobs) || parsed.player.unlockedJobs.length === 0) {
+      const unlocked = new Set<JobId>([parsed.player.activeJob]);
+      STARTER_JOBS.forEach((sj) => {
+        if ((parsed.player.jobProgress?.[sj.id]?.level || 1) > 1) unlocked.add(sj.id);
+      });
+      parsed.player.unlockedJobs = Array.from(unlocked);
+    }
+    if (typeof parsed.player.skillPoints !== 'number') {
+      parsed.player.skillPoints = Math.max(3, (parsed.player.baseLevel || 1) + 2);
+    }
+    if (!parsed.player.skillLevels || typeof parsed.player.skillLevels !== 'object') {
+      parsed.player.skillLevels = {};
+    }
+    if (!Array.isArray(parsed.player.equippedSkillIds)) {
+      parsed.player.equippedSkillIds = [];
+    }
+    if (!Array.isArray(parsed.player.unlockedPassiveIds)) {
+      parsed.player.unlockedPassiveIds = [];
+    }
+    if (!parsed.player.passiveLevels || typeof parsed.player.passiveLevels !== 'object') {
+      parsed.player.passiveLevels = {};
+    }
+    parsed.player.unlockedPassiveIds.forEach((pid) => {
+      if (!parsed.player.passiveLevels[pid] || parsed.player.passiveLevels[pid] < 1) {
+        parsed.player.passiveLevels[pid] = 1;
+      }
+    });
+    if (!Array.isArray(parsed.player.equippedPassiveIds)) {
+      parsed.player.equippedPassiveIds = [];
+    }
+    parsed.player.baseLevel = Math.min(MAX_PLAYER_LEVEL, Math.max(1, parsed.player.baseLevel || 1));
+    parsed.player.baseNextExp = getBaseNextExp(parsed.player.baseLevel);
+    if (parsed.player.baseLevel >= MAX_PLAYER_LEVEL) {
+      parsed.player.baseExp = 0;
+    }
+    ensureJobStarterSkill(parsed.player, parsed.player.activeJob);
 
     parsed.player.allies = (parsed.player.allies || []).map((a) => ({
       ...a,
@@ -562,7 +1459,7 @@ function gainWeaponMastery(player: PlayerState, world: WorldState, weaponType: W
     m.exp -= m.nextExp;
     m.level += 1;
     m.nextExp = Math.round(m.nextExp * 1.45);
-    pushLog(world, `Penguasaan Senjata (${weaponType.toUpperCase()}) naik ke Lv. ${m.level}!`, 'system');
+    pushLog(world, `Weapon Mastery (${weaponType.toUpperCase()}) reached Lv. ${m.level}!`, 'system');
   }
 }
 
@@ -570,52 +1467,94 @@ export function gainLifeSkill(player: PlayerState, world: WorldState, skill: Lif
   const ls = player.lifeSkills[skill];
   ls.exp += amount;
   const labels: Record<LifeSkillKey, string> = {
-    cooking: 'Memasak',
-    alchemy: 'Meracik',
+    cooking: 'Cooking',
+    alchemy: 'Alchemy',
     lockpicking: 'Lockpicking',
-    smithing: 'Menempa',
-    foraging: 'Mengumpulkan Bahan',
+    smithing: 'Smithing',
+    foraging: 'Foraging',
   };
   while (ls.exp >= ls.nextExp) {
     ls.exp -= ls.nextExp;
     ls.level += 1;
     ls.nextExp = Math.round(ls.nextExp * 1.45);
-    pushLog(world, `Keahlian ${labels[skill]} meningkat ke Lv. ${ls.level}!`, 'system');
+    pushLog(world, `${labels[skill]} skill increased to Lv. ${ls.level}!`, 'system');
   }
 }
 
-export function grantExperience(player: PlayerState, world: WorldState, baseExp: number, jobExp: number, fx?: FxSink) {
-  player.baseExp += baseExp;
+export function calculateLevelScaledExp(
+  rawExp: number,
+  playerLevel: number,
+  mobLevel: number
+): { exp: number; penaltyPct: number } {
+  const levelDiff = playerLevel - mobLevel;
+  if (levelDiff <= 0) {
+    return { exp: Math.max(1, rawExp), penaltyPct: 0 };
+  }
+  const penaltyPct = Math.min(100, levelDiff * 15);
+  const mult = Math.max(0, 1 - levelDiff * 0.15);
+  const scaled = Math.max(1, Math.round(rawExp * mult));
+  return { exp: scaled, penaltyPct };
+}
+
+export function grantExperience(
+  player: PlayerState,
+  world: WorldState,
+  baseExp: number,
+  jobExp: number,
+  fx?: FxSink,
+  skipExpBonus = false
+) {
+  const passives = getEquippedPassiveBonuses(player);
+  const expMult = skipExpBonus ? 1 : 1 + passives.expBonusPct / 100;
+  const finalBaseExp = Math.max(1, Math.round(baseExp * expMult));
+  const finalJobExp = Math.max(1, Math.round(jobExp * expMult));
+
   let leveled = false;
-  while (player.baseExp >= player.baseNextExp) {
-    player.baseExp -= player.baseNextExp;
-    player.baseLevel += 1;
-    player.baseNextExp = Math.round(player.baseNextExp * 1.38);
-    player.statPoints += 3;
-    const job = JOBS[player.activeJob];
-    (Object.keys(job.growth) as StatKey[]).forEach((k) => {
-      player.stats[k] += job.growth[k] || 0;
-    });
-    const d = getDerivedStats(player);
-    player.maxHp = d.maxHp;
-    player.maxMp = d.maxMp;
-    player.maxStamina = d.maxStamina;
-    player.hp = player.maxHp;
-    player.mp = player.maxMp;
-    player.stamina = player.maxStamina;
-    leveled = true;
-    pushLog(world, `NAIK LEVEL! Base Level kini Lv. ${player.baseLevel} (+3 Poin Stat bebas).`, 'system');
+  if (player.baseLevel < MAX_PLAYER_LEVEL) {
+    player.baseExp += finalBaseExp;
+    while (player.baseLevel < MAX_PLAYER_LEVEL && player.baseExp >= player.baseNextExp) {
+      player.baseExp -= player.baseNextExp;
+      player.baseLevel += 1;
+      player.baseNextExp = getBaseNextExp(player.baseLevel);
+      // Grant 2 or 3 Stat Points per Base Level Up (alternating +3 on even levels, +2 on odd levels) and +1 Skill Point
+      const gainedStatPts = player.baseLevel % 2 === 0 ? 3 : 2;
+      player.statPoints += gainedStatPts;
+      player.skillPoints = (player.skillPoints || 0) + 1;
+      const d = getDerivedStats(player);
+      player.maxHp = d.maxHp;
+      player.maxMp = d.maxMp;
+      player.maxStamina = d.maxStamina;
+      player.hp = player.maxHp;
+      player.mp = player.maxMp;
+      player.stamina = player.maxStamina;
+      leveled = true;
+      pushLog(
+        world,
+        player.baseLevel >= MAX_PLAYER_LEVEL
+          ? `MAX LEVEL REACHED! Base Level is now Lv. ${MAX_PLAYER_LEVEL} (+${gainedStatPts} Stat Points, +1 Skill Point)!`
+          : `LEVEL UP! Base Level is now Lv. ${player.baseLevel} (+${gainedStatPts} Stat Points, +1 Skill Point).`,
+        'system'
+      );
+    }
+    if (player.baseLevel >= MAX_PLAYER_LEVEL) {
+      player.baseExp = 0;
+    }
   }
 
   const jp = player.jobProgress[player.activeJob];
-  jp.exp += jobExp;
+  jp.exp += finalJobExp;
   while (jp.exp >= jp.nextExp) {
     jp.exp -= jp.nextExp;
     jp.level += 1;
-    jp.nextExp = Math.round(jp.nextExp * 1.45);
+    jp.nextExp = Math.round(jp.nextExp * 1.44);
+    player.skillPoints = (player.skillPoints || 0) + 1;
     leveled = true;
     const job = JOBS[player.activeJob];
-    pushLog(world, `Job ${job.name} naik ke Job Lv. ${jp.level}! Cek panel Job (K) untuk skill/pasif baru.`, 'system');
+    pushLog(
+      world,
+      `${job.name} reached Job Lv. ${jp.level}! (+1 Skill Point — open Skills & Jobs (K) to unlock Active & Passive skills!)`,
+      'system'
+    );
   }
 
   if (leveled) {
@@ -632,7 +1571,7 @@ export function updateQuestProgress(player: PlayerState, world: WorldState, type
       q.progress = Math.min(q.required, q.progress + qty);
       if (q.progress >= q.required) {
         q.completed = true;
-        pushLog(world, `Misi "${q.title}" selesai! Klaim hadiah di panel Misi (Q) atau Guild.`, 'quest');
+        pushLog(world, `Quest "${q.title}" completed! Claim your reward in the Quests panel (Q).`, 'quest');
         audio.levelUp();
       }
     }
@@ -650,22 +1589,30 @@ function handleMonsterDeath(
   region.monsters = region.monsters.filter((m) => m.id !== mob.id);
   player.killsTotal += 1;
 
+  const passives = getEquippedPassiveBonuses(player);
   const goldBase = tpl.goldMin + Math.floor(Math.random() * (tpl.goldMax - tpl.goldMin + 1));
-  const goldMult = hasPassive(player, 'bard') ? 1.3 : 1.0;
+  const goldMult = (hasPassive(player, 'bard') ? 1.25 : 1.0) + passives.goldFindPct / 100;
   const goldEarned = Math.round(goldBase * goldMult);
   player.gold += goldEarned;
 
-  pushLog(world, `${mob.name} tumbang! (+${tpl.expReward} EXP, +${tpl.jobExpReward} Job EXP, +${goldEarned} Gold)`, 'combat');
-  grantExperience(player, world, tpl.expReward, tpl.jobExpReward, fx);
+  const scaledBase = calculateLevelScaledExp(tpl.expReward, player.baseLevel, mob.level);
+  const scaledJob = calculateLevelScaledExp(tpl.jobExpReward, player.baseLevel, mob.level);
+  const penaltyNote = scaledBase.penaltyPct > 0 ? ` [-${scaledBase.penaltyPct}% lv gap]` : '';
+
+  pushLog(
+    world,
+    `${mob.name} defeated! (+${scaledBase.exp} EXP, +${scaledJob.exp} Job EXP${penaltyNote}, +${goldEarned} Gold)`,
+    'combat'
+  );
+  grantExperience(player, world, scaledBase.exp, scaledJob.exp, fx, scaledBase.penaltyPct >= 100);
   updateQuestProgress(player, world, 'hunt', mob.templateId, 1);
 
   if (hasPassive(player, 'necromancer')) {
-    player.hp = Math.min(player.maxHp, player.hp + 12);
-    player.mp = Math.min(player.maxMp, player.mp + 6);
-    fx?.floatText(player.x, player.y, '+12 HP/+6 MP', '#c084fc');
+    player.hp = Math.min(player.maxHp, player.hp + 9);
+    player.mp = Math.min(player.maxMp, player.mp + 4);
+    fx?.floatText(player.x, player.y, '+9 HP/+4 MP', '#c084fc');
   }
 
-  // Calibrated Drop & Rarity Rates
   const luckBonus = player.stats.luk * 0.004;
   const drops: string[] = [];
   tpl.drops.forEach((drop) => {
@@ -679,16 +1626,16 @@ function handleMonsterDeath(
       const inst = createItemInstance(drop.itemId, 1, rarity);
       addItemToInventory(player, inst);
       drops.push(`${inst.name} (${RARITY_CONFIG[inst.rarity].label})`);
-      pushLog(world, `Jarahan: memperoleh ${inst.name} [${RARITY_CONFIG[inst.rarity].label}]!`, 'loot');
+      pushLog(world, `Loot: obtained ${inst.name} [${RARITY_CONFIG[inst.rarity].label}]!`, 'loot');
       fx?.floatText(mob.x, mob.y, `+${inst.name}`, RARITY_CONFIG[inst.rarity].color);
     }
   });
 
   if (mob.tier === 'boss') {
-    pushWorldFeed(world, `PENGUMUMAN: ${player.name} berhasil menaklukkan ${mob.name} di ${region.name}!`);
+    pushWorldFeed(world, `ANNOUNCEMENT: ${player.name} has vanquished ${mob.name} in ${region.name}!`);
   }
 
-  return { exp: tpl.expReward, jobExp: tpl.jobExpReward, gold: goldEarned, drops };
+  return { exp: scaledBase.exp, jobExp: scaledJob.exp, gold: goldEarned, drops };
 }
 
 export function performBasicAttack(
@@ -701,7 +1648,7 @@ export function performBasicAttack(
   const d = getDerivedStats(player);
   const dist = Math.abs(player.x - targetMob.x) + Math.abs(player.y - targetMob.y);
   if (dist > d.attackRange) {
-    pushLog(world, 'Target terlalu jauh untuk serangan dasar.', 'combat');
+    pushLog(world, 'Target is out of basic attack range.', 'combat');
     return false;
   }
 
@@ -732,7 +1679,7 @@ export function performBasicAttack(
   if (isCrit) {
     audio.crit();
     fx?.shake(6);
-    fx?.floatText(targetMob.x, targetMob.y, `KRITIS -${dmg}!`, '#facc15', true);
+    fx?.floatText(targetMob.x, targetMob.y, `CRIT -${dmg}!`, '#facc15', true);
   } else {
     audio.slash();
     fx?.shake(2.5);
@@ -740,7 +1687,7 @@ export function performBasicAttack(
   }
   fx?.vfx(targetMob.x, targetMob.y, isMagicWeapon ? 'lightning' : 'slash', isMagicWeapon ? '#38bdf8' : '#fef3c7');
 
-  pushLog(world, `Menyerang ${targetMob.name} sebesar ${dmg} damage${isCrit ? ' (Kritis!)' : ''}.`, 'combat');
+  pushLog(world, `Struck ${targetMob.name} for ${dmg} damage${isCrit ? ' (Critical!)' : ''}.`, 'combat');
 
   if (targetMob.hp <= 0) {
     handleMonsterDeath(player, world, region, targetMob, fx);
@@ -758,19 +1705,26 @@ export function performSkill(
 ): boolean {
   const region = world.regions[player.regionId];
   const d = getDerivedStats(player);
+  const rank = getSkillLevel(player, skill.id);
+  if (rank <= 0) {
+    pushLog(world, `${skill.name} is not unlocked yet. Learn it in the Skill Tree (K)!`, 'combat');
+    audio.error();
+    return false;
+  }
+  const eff = getEffectiveSkill(skill, rank, player);
 
   if ((player.cooldowns[skill.id] || 0) > 0) {
-    pushLog(world, `${skill.name} masih dalam cooldown (${player.cooldowns[skill.id]} giliran).`, 'combat');
+    pushLog(world, `${skill.name} is on cooldown (${player.cooldowns[skill.id]} turns left).`, 'combat');
     audio.error();
     return false;
   }
-  if (player.mp < skill.mpCost) {
-    pushLog(world, `MP tidak cukup untuk ${skill.name}!`, 'combat');
+  if (player.mp < eff.mpCost) {
+    pushLog(world, `Not enough MP for ${skill.name}!`, 'combat');
     audio.error();
     return false;
   }
-  if (player.stamina < skill.staminaCost) {
-    pushLog(world, `Stamina tidak cukup untuk ${skill.name}!`, 'combat');
+  if (player.stamina < eff.staminaCost) {
+    pushLog(world, `Not enough Stamina for ${skill.name}!`, 'combat');
     audio.error();
     return false;
   }
@@ -778,48 +1732,44 @@ export function performSkill(
   const effRange = skill.range > 1 && hasPassive(player, 'ranger') ? skill.range + 1 : skill.range;
   const dist = Math.abs(player.x - tx) + Math.abs(player.y - ty);
   if (skill.targetType !== 'self' && dist > effRange) {
-    pushLog(world, 'Target di luar jangkauan skill.', 'combat');
+    pushLog(world, 'Target is outside skill range.', 'combat');
     audio.error();
     return false;
   }
 
-  // Special tile validations
   if (skill.special === 'summon_skeleton') {
     if (!isTileWalkable(region.tiles[ty][tx]) || region.monsters.some((m) => m.x === tx && m.y === ty)) {
-      pushLog(world, 'Pilih kotak kosong yang dapat dipijak untuk memanggil Tengkorak.', 'combat');
+      pushLog(world, 'Choose an open walkable tile to raise a Skeleton.', 'combat');
       return false;
     }
   }
   if (skill.special === 'dash_back') {
     if (!isTileWalkable(region.tiles[ty][tx]) || region.monsters.some((m) => m.x === tx && m.y === ty)) {
-      pushLog(world, 'Pilih kotak kosong untuk Langkah Mundur.', 'combat');
+      pushLog(world, 'Choose an open tile to reposition.', 'combat');
       return false;
     }
   }
 
-  // Pay costs
-  player.mp -= skill.mpCost;
-  player.stamina -= skill.staminaCost;
+  player.mp -= eff.mpCost;
+  player.stamina -= eff.staminaCost;
   player.cooldowns[skill.id] = skill.cooldown;
   player.facing = tx < player.x ? 'left' : 'right';
 
-  // Self buffs / healing
-  if (skill.selfStatus) {
-    applyStatus(player.statuses, skill.selfStatus.type, skill.selfStatus.turns, skill.selfStatus.power);
+  if (eff.selfStatus) {
+    applyStatus(player.statuses, eff.selfStatus.type, eff.selfStatus.turns, eff.selfStatus.power);
     fx?.floatText(player.x, player.y, `+${skill.name}`, skill.color);
   }
   if (skill.special === 'purify') {
     player.statuses = player.statuses.filter((s) => !['poison', 'burn', 'bleed', 'curse', 'slow'].includes(s.type));
-    pushLog(world, `${skill.name} membersihkan seluruh efek buruk!`, 'combat');
+    pushLog(world, `${skill.name} cleansed all negative ailments!`, 'combat');
   }
-  if (skill.healAmount) {
+  if (eff.healAmount) {
     const healMult = hasPassive(player, 'cleric') ? 1.3 : 1.0;
-    const healVal = Math.round((skill.healAmount + d.wis * 1.4) * healMult);
+    const healVal = Math.round((eff.healAmount + d.wis * 1.4) * healMult);
     player.hp = Math.min(player.maxHp, player.hp + healVal);
     fx?.floatText(player.x, player.y, `+${healVal} HP`, '#4ade80');
     fx?.vfx(player.x, player.y, 'heal', '#4ade80', 1.2);
     audio.heal();
-    // Also heal allies in range
     player.allies.forEach((al) => {
       al.hp = Math.min(al.maxHp, al.hp + Math.round(healVal * 0.8));
       fx?.floatText(al.x, al.y, `+${Math.round(healVal * 0.8)} HP`, '#4ade80');
@@ -827,12 +1777,11 @@ export function performSkill(
   }
   if (skill.special === 'party_buff') {
     player.allies.forEach((al) => {
-      applyStatus(al.statuses, skill.selfStatus?.type || 'buff_str', 4, 10);
+      applyStatus(al.statuses, eff.selfStatus?.type || 'buff_str', 4, eff.selfStatus?.power || 8);
       fx?.floatText(al.x, al.y, 'BUFF!', '#facc15');
     });
   }
 
-  // Special terrain/summon skills
   if (skill.special === 'trap') {
     region.traps.push({
       id: `trap_${Date.now()}_${Math.random()}`,
@@ -843,8 +1792,8 @@ export function performSkill(
       triggered: false,
     });
     audio.uiClick();
-    fx?.floatText(tx, ty, 'Jebakan Terpasang', '#a3e635');
-    pushLog(world, `Memasang ${skill.name} di (${tx}, ${ty}).`, 'combat');
+    fx?.floatText(tx, ty, 'Snare Placed', '#a3e635');
+    pushLog(world, `Placed ${skill.name} at (${tx}, ${ty}).`, 'combat');
     return true;
   }
 
@@ -853,27 +1802,26 @@ export function performSkill(
     player.y = ty;
     audio.step();
     fx?.vfx(tx, ty, 'smoke', '#86efac');
-    pushLog(world, `Melompat cepat dengan ${skill.name}!`, 'combat');
+    pushLog(world, `Repositioned swiftly with ${skill.name}!`, 'combat');
     return true;
   }
 
   if (skill.special === 'summon_skeleton') {
-    // Max 2 summoned skeletons at once
     const skeletons = player.allies.filter((a) => a.kind === 'skeleton');
     if (skeletons.length >= 2) {
       player.allies = player.allies.filter((a) => a.id !== skeletons[0].id);
     }
     const skel: AllyEntity = {
       id: `skel_${Date.now()}`,
-      name: 'Prajurit Tengkorak',
+      name: 'Skeletal Warrior',
       spriteKey: 'ally_skeleton',
       kind: 'skeleton',
       x: tx,
       y: ty,
-      hp: 65 + player.baseLevel * 12,
-      maxHp: 65 + player.baseLevel * 12,
-      atk: 14 + Math.round(d.mag * 0.55),
-      def: 8 + player.baseLevel,
+      hp: 65 + player.baseLevel * 12 + eff.summonBonus * 2,
+      maxHp: 65 + player.baseLevel * 12 + eff.summonBonus * 2,
+      atk: 14 + Math.round(d.mag * 0.55) + Math.round(eff.summonBonus * 0.6),
+      def: 8 + player.baseLevel + Math.round(eff.summonBonus * 0.3),
       range: 1,
       turnsRemaining: 12,
       statuses: [],
@@ -882,12 +1830,11 @@ export function performSkill(
     player.allies.push(skel);
     audio.magic();
     fx?.vfx(tx, ty, 'dark', '#a855f7', 1.2);
-    fx?.floatText(tx, ty, 'Tengkorak Bangkit!', '#4ade80');
-    pushLog(world, 'Membangkitkan Prajurit Tengkorak sekutu di medan perang!', 'combat');
+    fx?.floatText(tx, ty, 'Skeleton Raised!', '#4ade80');
+    pushLog(world, 'Raised a Skeletal Warrior ally onto the battlefield!', 'combat');
     return true;
   }
 
-  // Damage & AoE skills
   const centerX = skill.targetType === 'self' ? player.x : tx;
   const centerY = skill.targetType === 'self' ? player.y : ty;
   const targets = region.monsters.filter((m) => {
@@ -897,7 +1844,7 @@ export function performSkill(
     return Math.abs(m.x - centerX) <= skill.aoeRadius && Math.abs(m.y - centerY) <= skill.aoeRadius;
   });
 
-  if (skill.damageMult || (skill.statusApply && targets.length > 0)) {
+  if (eff.damageMult || (eff.statusApply && targets.length > 0)) {
     const vfxKind: VisualEffect['kind'] =
       skill.damageType === 'fire'
         ? 'fire'
@@ -918,12 +1865,12 @@ export function performSkill(
     let totalDrained = 0;
 
     targets.forEach((mob) => {
-      if (skill.damageMult) {
+      if (eff.damageMult) {
         const isPhys = skill.damageType === 'physical';
         const baseStat = isPhys ? d.atk : d.mag;
-        let mult = skill.damageMult;
-        if (skill.damageType === 'holy' && mob.isUndead) mult *= 2.0;
-        if (skill.special === 'backstab' && isStealth) mult *= 2.0;
+        let mult = eff.damageMult;
+        if (skill.damageType === 'holy' && mob.isUndead) mult *= 1.5;
+        if (skill.special === 'backstab' && isStealth) mult *= 1.65;
 
         const isCrit = isStealth || Math.random() * 100 < d.critChance + 8;
         const critMult = isCrit ? (hasPassive(player, 'rogue') ? 1.85 : 1.6) : 1.0;
@@ -934,34 +1881,19 @@ export function performSkill(
         mob.hp -= dmg;
         mob.hitFlash = 1;
         mob.alerted = true;
-        if (skill.special === 'drain') totalDrained += Math.round(dmg * 0.5);
+        if (skill.special === 'drain') totalDrained += Math.round(dmg * 0.45);
         if (skill.special === 'gold_steal') {
-          const stolen = 12 + mob.level * 4;
+          const stolen = 12 + mob.level * 4 + (eff.level - 1) * 4;
           player.gold += stolen;
           fx?.floatText(mob.x, mob.y - 0.4, `+${stolen}G`, '#facc15');
         }
 
-        fx?.floatText(mob.x, mob.y, isCrit ? `KRITIS -${dmg}` : `-${dmg}`, isCrit ? '#facc15' : skill.color, isCrit);
+        fx?.floatText(mob.x, mob.y, isCrit ? `CRIT -${dmg}` : `-${dmg}`, isCrit ? '#facc15' : skill.color, isCrit);
         if (isCrit) fx?.shake(5);
       }
 
-      if (skill.statusApply && Math.random() < skill.statusApply.chance) {
-        applyStatus(mob.statuses, skill.statusApply.type, skill.statusApply.turns, skill.statusApply.power);
-      }
-
-      if (skill.special === 'knockback' && mob.hp > 0) {
-        const dx = Math.sign(mob.x - player.x);
-        const dy = Math.sign(mob.y - player.y);
-        const kx = mob.x + dx;
-        const ky = mob.y + dy;
-        if (
-          kx >= 0 && kx < region.width && ky >= 0 && ky < region.height &&
-          isTileWalkable(region.tiles[ky][kx]) &&
-          !region.monsters.some((o) => o.x === kx && o.y === ky)
-        ) {
-          mob.x = kx;
-          mob.y = ky;
-        }
+      if (eff.statusApply && Math.random() < eff.statusApply.chance) {
+        applyStatus(mob.statuses, eff.statusApply.type, eff.statusApply.turns, eff.statusApply.power);
       }
 
       if (mob.hp <= 0) {
@@ -977,10 +1909,10 @@ export function performSkill(
       player.statuses = player.statuses.filter((s) => s.type !== 'stealth');
     }
     gainWeaponMastery(player, world, d.weaponType, 8);
-    pushLog(world, `Menggunakan ${skill.name} mengenai ${targets.length} musuh.`, 'combat');
+    pushLog(world, `Cast ${skill.name} Lv.${eff.level}, hitting ${targets.length} target(s).`, 'combat');
   } else {
     audio.magic();
-    pushLog(world, `Mengaktifkan ${skill.name}!`, 'combat');
+    pushLog(world, `Activated ${skill.name} Lv.${eff.level}!`, 'combat');
   }
 
   return true;
@@ -997,19 +1929,18 @@ export function useConsumableItem(
   const tpl = ITEM_TEMPLATES[templateId];
   if (!tpl) return false;
   if (countItem(player, templateId) <= 0) {
-    pushLog(world, `${tpl.name} habis!`, 'system');
+    pushLog(world, `Out of ${tpl.name}!`, 'system');
     audio.error();
     return false;
   }
 
   const region = world.regions[player.regionId];
 
-  // Throwable Flasks
   if (tpl.throwable) {
     if (targetX === undefined || targetY === undefined) return false;
     const dist = Math.abs(player.x - targetX) + Math.abs(player.y - targetY);
     if (dist > tpl.throwable.range) {
-      pushLog(world, 'Target lemparan terlalu jauh!', 'combat');
+      pushLog(world, 'Throw target is too far away!', 'combat');
       return false;
     }
     removeItemByTemplate(player, templateId, 1);
@@ -1028,20 +1959,19 @@ export function useConsumableItem(
       fx?.floatText(m.x, m.y, `-${dmg}`, color);
       if (m.hp <= 0) handleMonsterDeath(player, world, region, m, fx);
     });
-    pushLog(world, `Melempar ${tpl.name} mengenai ${hitMobs.length} musuh!`, 'combat');
+    pushLog(world, `Threw ${tpl.name}, hitting ${hitMobs.length} enemy(s)!`, 'combat');
     return true;
   }
 
-  // Utility items
   if (tpl.utilityAction === 'return_scroll') {
     removeItemByTemplate(player, templateId, 1);
     player.regionId = 'desa_awal';
-    player.x = 13;
-    player.y = 11;
+    player.x = TOWN_SPAWN_X;
+    player.y = TOWN_SPAWN_Y;
     repositionAlliesNearPlayer(player, world.regions.desa_awal);
     audio.portal();
     fx?.vfx(player.x, player.y, 'heal', '#38bdf8', 1.4);
-    pushLog(world, 'Gulungan Pulang membawa Anda kembali ke Alun-Alun Desa Valdris!', 'system');
+    pushLog(world, 'Scroll of Recall teleported you back to Valdris Village Plaza!', 'system');
     return true;
   }
 
@@ -1051,15 +1981,14 @@ export function useConsumableItem(
     region.monsters.forEach((m) => { m.alerted = false; });
     audio.magic();
     fx?.vfx(player.x, player.y, 'smoke', '#94a3b8', 1.6);
-    fx?.floatText(player.x, player.y, 'Siluman!', '#cbd5e1');
-    pushLog(world, 'Bom Asap meledak! Seluruh musuh kehilangan jejak Anda.', 'combat');
+    fx?.floatText(player.x, player.y, 'Stealth!', '#cbd5e1');
+    pushLog(world, 'Smoke Bomb detonated! All nearby monsters lost sight of you.', 'combat');
     return true;
   }
 
-  // Potions, Foods, Drinks
   removeItemByTemplate(player, templateId, 1);
-  const healMult = hasPassive(player, 'cleric') ? 1.3 : 1.0;
-  const buffMult = hasPassive(player, 'alchemist') ? 1.5 : 1.0;
+  const healMult = hasPassive(player, 'cleric') ? 1.2 : 1.0;
+  const buffMult = hasPassive(player, 'alchemist') ? 1.25 : 1.0;
 
   if (tpl.healHp) {
     const amt = Math.round(tpl.healHp * healMult);
@@ -1075,11 +2004,11 @@ export function useConsumableItem(
   }
   if (tpl.hungerRestore) {
     player.hunger = Math.min(100, player.hunger + tpl.hungerRestore);
-    fx?.floatText(player.x, player.y, `+${tpl.hungerRestore} Lapar`, '#fbbf24');
+    fx?.floatText(player.x, player.y, `+${tpl.hungerRestore} Hunger`, '#fbbf24');
   }
   if (tpl.thirstRestore) {
     player.thirst = Math.min(100, player.thirst + tpl.thirstRestore);
-    fx?.floatText(player.x, player.y - 0.3, `+${tpl.thirstRestore} Haus`, '#38bdf8');
+    fx?.floatText(player.x, player.y - 0.3, `+${tpl.thirstRestore} Thirst`, '#38bdf8');
   }
   if (tpl.cureStatus) {
     player.statuses = player.statuses.filter((s) => !tpl.cureStatus!.includes(s.type));
@@ -1091,7 +2020,7 @@ export function useConsumableItem(
 
   audio.potion();
   fx?.vfx(player.x, player.y, 'heal', tpl.category === 'food' ? '#fbbf24' : '#4ade80', 0.9);
-  pushLog(world, `Menggunakan ${tpl.name}.`, tpl.category === 'food' || tpl.category === 'drink' ? 'survival' : 'system');
+  pushLog(world, `Used ${tpl.name}.`, tpl.category === 'food' || tpl.category === 'drink' ? 'survival' : 'system');
   return true;
 }
 
@@ -1163,37 +2092,35 @@ export function openChest(
   method: 'free' | 'key' | 'lockpick',
   fx?: FxSink
 ): { success: boolean; message: string } {
-  if (chest.opened) return { success: false, message: 'Peti ini sudah kosong.' };
+  if (chest.opened) return { success: false, message: 'This chest is already empty.' };
   const region = world.regions[player.regionId];
 
   if (method === 'key') {
     const keyId = getKeyForTier(chest.tier);
     if (!keyId || !removeItemByTemplate(player, keyId, 1)) {
       audio.error();
-      return { success: false, message: 'Anda tidak memiliki kunci yang sesuai!' };
+      return { success: false, message: 'You do not have the matching key!' };
     }
   } else if (method === 'lockpick') {
     if (countItem(player, 'util_lockpick') <= 0) {
       audio.error();
-      return { success: false, message: 'Anda tidak memiliki Kawat Lockpick!' };
+      return { success: false, message: 'You do not have any Iron Lockpicks!' };
     }
     const chance = getLockpickChance(player, chest);
     const roll = Math.random() * 100;
     if (roll > chance) {
-      // Lockpick failed
       removeItemByTemplate(player, 'util_lockpick', 1);
       gainLifeSkill(player, world, 'lockpicking', 8);
       audio.lockFail();
-      let msg = 'Kawat Lockpick patah!';
+      let msg = 'Lockpick snapped!';
       if (chest.trapped) {
         const trapDmg = 14 + region.dangerLevel * 8;
         player.hp = Math.max(1, player.hp - trapDmg);
         applyStatus(player.statuses, 'poison', 3, 6);
-        fx?.floatText(player.x, player.y, `Jebakan -${trapDmg}!`, '#ef4444', true);
+        fx?.floatText(player.x, player.y, `Trap -${trapDmg}!`, '#ef4444', true);
         fx?.shake(6);
-        msg += ` Jebakan peti terpicu (-${trapDmg} HP & Racun)!`;
+        msg += ` Chest trap sprung (-${trapDmg} HP & Poison)!`;
       }
-      // Alert nearby monsters
       region.monsters.forEach((m) => {
         if (Math.hypot(m.x - chest.x, m.y - chest.y) <= 7) m.alerted = true;
       });
@@ -1203,7 +2130,6 @@ export function openChest(
     gainLifeSkill(player, world, 'lockpicking', 22);
   }
 
-  // Open chest!
   chest.opened = true;
   player.chestsOpened += 1;
   const loot = generateChestLoot(player, chest.tier);
@@ -1215,7 +2141,7 @@ export function openChest(
   fx?.floatText(chest.x, chest.y, `+${loot.gold}G`, '#facc15', true);
 
   const itemNames = loot.items.map((i) => i.name).join(', ');
-  const msg = `Peti terbuka! Mendapat ${loot.gold} Gold dan ${itemNames}.`;
+  const msg = `Chest unlocked! Found ${loot.gold} Gold and ${itemNames}.`;
   pushLog(world, msg, 'loot');
   updateQuestProgress(player, world, 'chest', 'any_chest', 1);
   grantExperience(player, world, 15 + chest.difficulty, 10, fx);
@@ -1224,7 +2150,7 @@ export function openChest(
 
 export function gatherResource(player: PlayerState, world: WorldState, node: ResourceNode, fx?: FxSink): boolean {
   if (node.depletedTurns > 0) {
-    pushLog(world, `${node.name} belum tumbuh kembali (${node.depletedTurns} giliran lagi).`, 'survival');
+    pushLog(world, `${node.name} has not regrown yet (${node.depletedTurns} turns remaining).`, 'survival');
     return false;
   }
   const bonusQty = Math.random() < player.lifeSkills.foraging.level * 0.12 ? 2 : 1;
@@ -1235,28 +2161,32 @@ export function gatherResource(player: PlayerState, world: WorldState, node: Res
   updateQuestProgress(player, world, 'gather', node.itemId, bonusQty);
   audio.coin();
   fx?.floatText(node.x, node.y, `+${bonusQty} ${inst.name}`, '#4ade80');
-  pushLog(world, `Mengumpulkan ${bonusQty}x ${inst.name} dari ${node.name}.`, 'loot');
+  pushLog(world, `Gathered ${bonusQty}x ${inst.name} from ${node.name}.`, 'loot');
   return true;
 }
 
-export function craftRecipe(player: PlayerState, world: WorldState, recipe: CraftingRecipe): { ok: boolean; msg: string } {
+export function craftRecipe(
+  player: PlayerState,
+  world: WorldState,
+  recipe: CraftingRecipe
+): { ok: boolean; msg: string; createdItem?: ItemInstance } {
   const ls = player.lifeSkills[recipe.requiredLifeSkill];
   if (ls.level < recipe.minSkillLevel) {
     audio.error();
-    return { ok: false, msg: `Butuh keahlian Lv. ${recipe.minSkillLevel}.` };
+    return { ok: false, msg: `Requires ${recipe.requiredLifeSkill} Lv. ${recipe.minSkillLevel}.` };
   }
   const region = world.regions[player.regionId];
   if (recipe.requiresCampfireOrTown) {
     const nearFire = region.isSafeZone || region.torches.some((t) => t.kind === 'campfire' && Math.hypot(t.x - player.x, t.y - player.y) <= 3);
     if (!nearFire) {
       audio.error();
-      return { ok: false, msg: 'Harus berada di Desa Valdris atau dekat Api Unggun untuk memasak!' };
+      return { ok: false, msg: 'Requires Valdris Village or a nearby Campfire.' };
     }
   }
   for (const ing of recipe.ingredients) {
     if (countItem(player, ing.itemId) < ing.qty) {
       audio.error();
-      return { ok: false, msg: `Bahan tidak cukup: ${ITEM_TEMPLATES[ing.itemId]?.name}.` };
+      return { ok: false, msg: `Missing ${ITEM_TEMPLATES[ing.itemId]?.name}.` };
     }
   }
   for (const ing of recipe.ingredients) {
@@ -1265,21 +2195,25 @@ export function craftRecipe(player: PlayerState, world: WorldState, recipe: Craf
 
   const outTpl = ITEM_TEMPLATES[recipe.outputItemId];
   const isEquip = ['weapon', 'helm', 'armor', 'boots', 'accessory'].includes(outTpl.category);
-  const smithBonus = recipe.station === 'smithing' && hasPassive(player, 'blacksmith') ? 16 : 0;
-  const rarity = isEquip ? rollRarity(player.stats.luk + ls.level * 4 + smithBonus, outTpl.rarity, 'craft') : outTpl.rarity;
+  const smithBonus = recipe.station === 'smithing' && hasPassive(player, 'blacksmith') ? 15 : 0;
+  const craftBonusScore = player.stats.luk + ls.level * 4 + smithBonus;
+  const rarity = isEquip
+    ? rollCraftRarity(craftBonusScore, recipe.craftTier || 1)
+    : outTpl.rarity;
 
   let qty = recipe.outputQty;
-  if (recipe.station === 'alchemy' && hasPassive(player, 'alchemist') && Math.random() < 0.35) {
+  if ((recipe.station === 'alchemy' || recipe.station === 'refining') && hasPassive(player, 'alchemist') && Math.random() < 0.3) {
     qty += 1;
   }
 
   const created = createItemInstance(recipe.outputItemId, qty, rarity);
   addItemToInventory(player, created);
-  gainLifeSkill(player, world, recipe.requiredLifeSkill, 20);
+  gainLifeSkill(player, world, recipe.requiredLifeSkill, recipe.station === 'refining' ? 14 : 22);
   audio.chestOpen();
-  const msg = `Berhasil membuat ${qty}x ${created.name}!`;
+  const rarityTag = isEquip ? ` (${RARITY_CONFIG[created.rarity].label})` : '';
+  const msg = `Crafted ${qty}x ${created.name}${rarityTag}!`;
   pushLog(world, msg, 'loot');
-  return { ok: true, msg };
+  return { ok: true, msg, createdItem: created };
 }
 
 export function repositionAlliesNearPlayer(player: PlayerState, region: RegionState) {
@@ -1351,21 +2285,44 @@ export function movePlayerStep(
     return { acted: ok };
   }
 
-  // Check portal
+  // Check portal (supports open-world transitions AND dynamic 10F-50F dungeon floor transitions)
   const portal = region.portals.find((p) => p.x === nx && p.y === ny);
   if (portal) {
+    const nextRegion = world.regions[portal.targetRegion];
+    let floorInfo: { isBossFloor: boolean; hasMiniBoss: boolean; bossName?: string; miniBossName?: string } | null = null;
+    if (portal.floorDelta && nextRegion.dungeonMaxFloors) {
+      const nextFloor = Math.max(1, Math.min(nextRegion.dungeonMaxFloors, (region.dungeonFloor || 1) + portal.floorDelta));
+      floorInfo = applyDungeonFloor(nextRegion, nextFloor);
+    } else if (nextRegion.dungeonMaxFloors && portal.targetRegion !== player.regionId) {
+      // Entering a dungeon from the overworld starts cleanly on Floor 1
+      floorInfo = applyDungeonFloor(nextRegion, 1);
+    }
     player.regionId = portal.targetRegion;
     player.x = portal.targetX;
     player.y = portal.targetY;
-    const nextRegion = world.regions[portal.targetRegion];
     repositionAlliesNearPlayer(player, nextRegion);
     revealFog(nextRegion, player.x, player.y, hasStatus(player.statuses, 'night_vision') ? 8 : 6);
     audio.portal();
-    pushLog(world, `Memasuki wilayah ${nextRegion.name} (${nextRegion.dangerLabel}).`, 'system');
+    pushLog(world, `Entered ${nextRegion.name} (${nextRegion.dangerLabel}).`, 'system');
+    if (floorInfo?.isBossFloor && floorInfo.bossName) {
+      pushLog(
+        world,
+        `BOSS FLOOR (F${nextRegion.dungeonFloor})! ${floorInfo.bossName} awaits in the Sanctum ahead!`,
+        'combat'
+      );
+      fx?.floatText(player.x, player.y, `BOSS FLOOR F${nextRegion.dungeonFloor}!`, '#f43f5e', true);
+    } else if (floorInfo?.hasMiniBoss && floorInfo.miniBossName) {
+      pushLog(
+        world,
+        `MINI-BOSS ALERT: A roaming ${floorInfo.miniBossName} lurks on Floor ${nextRegion.dungeonFloor}!`,
+        'combat'
+      );
+      fx?.floatText(player.x, player.y, 'Mini-Boss Lurks Here!', '#fbbf24', true);
+    }
     if (!nextRegion.isSafeZone && player.baseLevel < nextRegion.minLevel) {
       pushLog(
         world,
-        `PERINGATAN BAHAYA: ${nextRegion.name} direkomendasikan untuk Lv. ${nextRegion.minLevel}–${nextRegion.maxLevel} (Level Anda Lv. ${player.baseLevel})!`,
+        `DANGER WARNING: ${nextRegion.name} is recommended for Lv. ${nextRegion.minLevel}–${nextRegion.maxLevel} (Your Level: Lv. ${player.baseLevel})!`,
         'combat'
       );
     }
@@ -1385,16 +2342,16 @@ export function movePlayerStep(
   const tile = region.tiles[ny][nx];
   if (tile === 'swamp_water' && !hasStatus(player.statuses, 'poison') && Math.random() < 0.35) {
     applyStatus(player.statuses, 'poison', 3, 6);
-    fx?.floatText(player.x, player.y, 'Keracunan Rawa!', '#4ade80');
-    pushLog(world, 'Air Rawa Terkutuk meracuni kaki Anda! Gunakan jembatan atau Penawar Racun.', 'survival');
+    fx?.floatText(player.x, player.y, 'Mire Poison!', '#4ade80');
+    pushLog(world, 'Toxic bog water poisoned you! Stick to wooden bridges or drink an Antidote.', 'survival');
   } else if (tile === 'trap_spike') {
     const trapDmg = 15 + region.dangerLevel * 5;
     player.hp = Math.max(1, player.hp - trapDmg);
     applyStatus(player.statuses, 'bleed', 2, 6);
-    fx?.floatText(player.x, player.y, `Duri -${trapDmg}!`, '#ef4444', true);
+    fx?.floatText(player.x, player.y, `Spikes -${trapDmg}!`, '#ef4444', true);
     fx?.shake(5);
     audio.hit();
-    pushLog(world, `Menginjak jebakan duri kuno (-${trapDmg} HP & Pendarahan)!`, 'combat');
+    pushLog(world, `Stepped on ancient floor spikes (-${trapDmg} HP & Bleed)!`, 'combat');
   }
 
   const vision = hasStatus(player.statuses, 'night_vision')
@@ -1407,16 +2364,16 @@ export function movePlayerStep(
 }
 
 const WORLD_EVENTS = [
-  'Petualang Lyran baru saja membuka Peti Emas di Reruntuhan Kuno!',
-  'Pedagang keliling tiba di Desa Valdris membawa persediaan Kunci Perak.',
-  'Sera dan kelompoknya menaklukkan kawanan Bandit Rimba di Hutan Kegelapan.',
-  'Gemuruh terdengar dari Gua Vulkanik Ignis — Naga Obsidian sedang terjaga!',
-  'Kabut beracun menebal di Rawa Terkutuk; Jamur Bercahaya tumbuh subur.',
-  'Alden mengajak petualang baru berlatih di alun-alun Desa Valdris.',
-  'Bounty baru tersedia di Papan Misi Guild Valdris.',
+  'Adventurer Lyran just unlocked a Golden Chest deep inside the Ancient Ruins!',
+  'A traveling caravan arrived in Valdris Village with fresh Silver Keys.',
+  'Sera and her company cleared a Woodland Bandit camp in Shadowed Woods.',
+  'A tremor echoed from Ignis Volcanic Cavern — the Obsidian Dragon stirs!',
+  'Toxic mist thickens across the Cursed Mire; Luminous Mire Caps are blooming.',
+  'Alden is sparring with recruits at the Valdris Village plaza.',
+  'New hunting bounties have been posted on the Valdris Guild Board.',
 ];
 
-// Advance 1 full overworld turn: cooldowns, survival, status ticks, allies follow, enemy patrol/chase -> collision triggers Battle Event
+// Advance 1 full overworld turn
 export function advanceWorldTurn(
   player: PlayerState,
   world: WorldState,
@@ -1430,7 +2387,7 @@ export function advanceWorldTurn(
     if (world.hour >= 24) {
       world.hour = 0;
       world.day += 1;
-      pushWorldFeed(world, `Hari ke-${world.day} fajar menyingsing di Kerajaan Valdris.`);
+      pushWorldFeed(world, `Day ${world.day} dawns across the Realm of Valdris.`);
     }
   }
 
@@ -1475,9 +2432,9 @@ export function advanceWorldTurn(
   if (player.hunger <= 0 || player.thirst <= 0) {
     const starveDmg = (player.hunger <= 0 ? 4 : 0) + (player.thirst <= 0 ? 5 : 0);
     player.hp = Math.max(0, player.hp - starveDmg);
-    fx?.floatText(player.x, player.y, `-${starveDmg} Kelaparan/Haus`, '#f97316');
+    fx?.floatText(player.x, player.y, `-${starveDmg} Starving/Thirsty`, '#f97316');
     if (world.turn % 3 === 0) {
-      pushLog(world, 'Anda kehabisan makan/minum! Segera makan atau minum dari ransel (I) / Quick-Slot!', 'survival');
+      pushLog(world, 'You are starving or dehydrated! Eat or drink from your Inventory (I) or Quick-Slots!', 'survival');
     }
   }
 
@@ -1497,12 +2454,12 @@ export function advanceWorldTurn(
     if (r.depletedTurns > 0) r.depletedTurns -= 1;
   });
 
-  // Allies follow player on overworld (combat happens inside Battle Event)
+  // Allies follow player on overworld
   player.allies = player.allies.filter((ally) => {
     if (ally.turnsRemaining !== undefined) {
       ally.turnsRemaining -= 1;
       if (ally.turnsRemaining <= 0) {
-        pushLog(world, `${ally.name} kembali menjadi abu.`, 'combat');
+        pushLog(world, `${ally.name} crumbled back into ash.`, 'combat');
         return false;
       }
     }
@@ -1659,8 +2616,16 @@ export function advanceWorldTurn(
           Math.hypot(rx - player.x, ry - player.y) > 7 &&
           !region.monsters.some((m) => m.x === rx && m.y === ry)
         ) {
-          const tplId = region.spawnTable[Math.floor(Math.random() * region.spawnTable.length)];
-          region.monsters.push(spawnMonsterInstance(tplId, rx, ry));
+          const isBossFloor = !!region.dungeonMaxFloors && (region.dungeonFloor || 0) % 10 === 0;
+          const pool = isBossFloor
+            ? region.spawnTable.filter((id) => MONSTER_TEMPLATES[id]?.tier === 'normal')
+            : region.spawnTable;
+          const usePool = pool.length > 0 ? pool : region.spawnTable;
+          const tplId = usePool[Math.floor(Math.random() * usePool.length)];
+          const lvOverride = region.dungeonMaxFloors
+            ? region.minLevel + Math.floor(Math.random() * Math.max(1, region.maxLevel - region.minLevel + 1))
+            : undefined;
+          region.monsters.push(spawnMonsterInstance(tplId, rx, ry, lvOverride));
           break;
         }
       }
@@ -1678,10 +2643,10 @@ export function advanceWorldTurn(
 
 export function equipItem(player: PlayerState, world: WorldState, uid: string): { ok: boolean; msg: string } {
   const idx = player.inventory.findIndex((i) => i.uid === uid);
-  if (idx === -1) return { ok: false, msg: 'Item tidak ditemukan di ransel.' };
+  if (idx === -1) return { ok: false, msg: 'Item not found in inventory.' };
   const inst = player.inventory[idx];
   const tpl = ITEM_TEMPLATES[inst.templateId];
-  if (!tpl) return { ok: false, msg: 'Template item tidak valid.' };
+  if (!tpl) return { ok: false, msg: 'Invalid item template.' };
   const slotMap: Partial<Record<string, EquipSlot>> = {
     weapon: 'weapon',
     helm: 'helm',
@@ -1690,13 +2655,12 @@ export function equipItem(player: PlayerState, world: WorldState, uid: string): 
     accessory: 'accessory',
   };
   const slot = slotMap[tpl.category];
-  if (!slot) return { ok: false, msg: 'Item ini tidak bisa dipakai sebagai perlengkapan.' };
+  if (!slot) return { ok: false, msg: 'This item cannot be equipped.' };
 
-  // Strict Grade Level check
-  const reqLv = tpl.minLevel || 1;
-  if (player.baseLevel < reqLv) {
+  const req = checkGearRequirements(player, tpl);
+  if (!req.ok) {
     audio.error();
-    const msg = `Grade Level tidak cukup! ${inst.name} membutuhkan Base Lv. ${reqLv} (Level Anda: Lv. ${player.baseLevel}).`;
+    const msg = `Cannot equip ${inst.name}: ${req.reason}.`;
     pushLog(world, msg, 'system');
     return { ok: false, msg };
   }
@@ -1713,22 +2677,21 @@ export function equipItem(player: PlayerState, world: WorldState, uid: string): 
   player.hp = Math.min(player.hp, player.maxHp);
   player.mp = Math.min(player.mp, player.maxMp);
 
-  // Check mismatch penalty warning
   let penaltyWarn = '';
   if (slot === 'weapon') {
     const aff = getWeaponAffinity(player.activeJob, tpl.weaponType);
     if (aff.status === 'penalty') {
-      penaltyWarn = ` (PERINGATAN: ${aff.label})`;
+      penaltyWarn = ` (WARNING: ${aff.label})`;
     }
   } else if (tpl.armorClass && tpl.armorClass !== 'all') {
     const aff = getArmorAffinity(player.activeJob, tpl.armorClass);
     if (aff.status === 'penalty') {
-      penaltyWarn = ` (PERINGATAN: ${aff.label})`;
+      penaltyWarn = ` (WARNING: ${aff.label})`;
     }
   }
 
   audio.uiClick();
-  const msg = `Memakai ${inst.name}${penaltyWarn}.`;
+  const msg = `Equipped ${inst.name}${penaltyWarn}.`;
   pushLog(world, msg, 'system');
   return { ok: true, msg };
 }
@@ -1738,7 +2701,7 @@ export function restAtCampfireOrInn(player: PlayerState, world: WorldState, isIn
     const cost = hasPassive(player, 'bard') ? 16 : 20;
     if (player.gold < cost) {
       audio.error();
-      pushLog(world, `Gold tidak cukup untuk menginap (butuh ${cost} Gold).`, 'system');
+      pushLog(world, `Not enough Gold to rest at the inn (requires ${cost} Gold).`, 'system');
       return false;
     }
     player.gold -= cost;
@@ -1761,7 +2724,13 @@ export function restAtCampfireOrInn(player: PlayerState, world: WorldState, isIn
   world.hour = (world.hour + 6) % 24;
   if (world.hour < 6) world.day += 1;
   audio.campfire();
-  pushLog(world, isInn ? 'Beristirahat pulas di Penginapan Fajar Hangat. HP, MP, Lapar & Haus penuh!' : 'Beristirahat hangat di Api Unggun. HP, MP & Stamina pulih penuh!', 'survival');
+  pushLog(
+    world,
+    isInn
+      ? 'Rested soundly at the Warm Dawn Inn. HP, MP, Hunger & Thirst fully restored!'
+      : 'Rested by the warm Campfire. HP, MP & Stamina fully restored!',
+    'survival'
+  );
   return true;
 }
 
@@ -1769,12 +2738,12 @@ export function recruitNpcToParty(player: PlayerState, world: WorldState, npc: N
   const partyNpcs = player.allies.filter((a) => a.kind === 'party_npc');
   if (partyNpcs.length >= 2) {
     audio.error();
-    return { ok: false, msg: 'Party sudah penuh (maksimal 2 petualang sekutu).' };
+    return { ok: false, msg: 'Your party is full (max 2 adventurer companions).' };
   }
   const cost = Math.round((npc.recruitCost || 60) * (hasPassive(player, 'bard') ? 0.8 : 1));
   if (player.gold < cost) {
     audio.error();
-    return { ok: false, msg: `Gold tidak cukup (butuh ${cost} Gold).` };
+    return { ok: false, msg: `Not enough Gold (requires ${cost} Gold).` };
   }
   player.gold -= cost;
   const region = world.regions[player.regionId];
@@ -1800,9 +2769,9 @@ export function recruitNpcToParty(player: PlayerState, world: WorldState, npc: N
   });
 
   audio.levelUp();
-  pushLog(world, `${npc.name} bergabung ke dalam Party Anda!`, 'system');
-  pushWorldFeed(world, `${npc.name} resmi bergabung dengan party ${player.name}.`);
-  return { ok: true, msg: `${npc.name} kini bertarung bersama Anda!` };
+  pushLog(world, `${npc.name} joined your Party!`, 'system');
+  pushWorldFeed(world, `${npc.name} officially joined ${player.name}'s party.`);
+  return { ok: true, msg: `${npc.name} now fights by your side!` };
 }
 
 export function setAllyTactic(player: PlayerState, allyId: string, tactic: PartyTactic) {
@@ -1815,7 +2784,7 @@ export function setAllyTactic(player: PlayerState, allyId: string, tactic: Party
 
 export function dismissPartyAlly(player: PlayerState, world: WorldState, allyId: string): { ok: boolean; msg: string } {
   const idx = player.allies.findIndex((a) => a.id === allyId);
-  if (idx === -1) return { ok: false, msg: 'Anggota party tidak ditemukan.' };
+  if (idx === -1) return { ok: false, msg: 'Party member not found.' };
   const ally = player.allies[idx];
   player.allies.splice(idx, 1);
 
@@ -1829,14 +2798,14 @@ export function dismissPartyAlly(player: PlayerState, world: WorldState, allyId:
       townNpcs.push({ ...orig });
     }
     audio.uiClick();
-    const msg = `${ally.name} dibatalkan dari Party dan kembali ke Alun-Alun Desa Valdris.`;
+    const msg = `${ally.name} left your Party and returned to Valdris Village Plaza.`;
     pushLog(world, msg, 'system');
-    pushWorldFeed(world, `${ally.name} berpisah secara baik-baik dari party ${player.name}.`);
+    pushWorldFeed(world, `${ally.name} parted ways amicably with ${player.name}.`);
     return { ok: true, msg };
   }
 
   audio.uiClick();
-  const msg = `${ally.name} dibubarkan.`;
+  const msg = `${ally.name} was dismissed.`;
   pushLog(world, msg, 'system');
   return { ok: true, msg };
 }
@@ -1865,7 +2834,6 @@ export function createBattleEncounter(
   const region = world.regions[player.regionId];
   const enemies: MonsterEntity[] = [leadMob];
 
-  // Determine multi-mob group size (2–3 enemies in most battles, Bosses bring escorts)
   const isDeepDungeon = (region.dungeonFloor || 0) >= 2;
   let desiredCount = 2;
   if (leadMob.tier === 'boss') {
@@ -1878,7 +2846,6 @@ export function createBattleEncounter(
     desiredCount = Math.random() < 0.62 ? 3 : 2;
   }
 
-  // 1. Pull nearby alive monsters on the map within 4 tiles (closest first)
   const nearbyMapMobs = region.monsters
     .filter(
       (m) =>
@@ -1899,14 +2866,21 @@ export function createBattleEncounter(
     enemies.push(mob);
   }
 
-  // 2. Spawn pack reinforcements / boss escorts if fewer than desiredCount
-  const escortPool = region.spawnTable.filter((tplId) => MONSTER_TEMPLATES[tplId]?.tier !== 'boss');
+  const isBossFloor = !!region.dungeonMaxFloors && (region.dungeonFloor || 0) % 10 === 0;
+  const escortPool = region.spawnTable.filter((tplId) => {
+    const tier = MONSTER_TEMPLATES[tplId]?.tier;
+    if (tier === 'boss') return false;
+    if (isBossFloor && tier === 'elite') return false;
+    return true;
+  });
   const fallbackPool = escortPool.length > 0 ? escortPool : region.spawnTable;
   while (enemies.length < desiredCount && fallbackPool.length > 0) {
     const pickTpl = fallbackPool[Math.floor(Math.random() * fallbackPool.length)];
-    const extra = spawnMonsterInstance(pickTpl, leadMob.x, leadMob.y);
+    const lvOverride = region.dungeonMaxFloors
+      ? region.minLevel + Math.floor(Math.random() * Math.max(1, region.maxLevel - region.minLevel + 1))
+      : undefined;
+    const extra = spawnMonsterInstance(pickTpl, leadMob.x, leadMob.y, lvOverride);
     extra.id = `${extra.id}_pack`;
-    // Slightly soften reinforcement HP so multi-mob battles stay brisk and tactical
     extra.maxHp = Math.max(18, Math.round(extra.maxHp * 0.85));
     extra.hp = extra.maxHp;
     region.monsters.push(extra);
@@ -1916,10 +2890,12 @@ export function createBattleEncounter(
   const enemyNames = enemies.map((e) => `${e.name} (Lv.${e.level})`).join(', ');
   const intro =
     leadMob.tier === 'boss'
-      ? `BOSS & PENGAWAL MUNCUL (${enemies.length} Musuh)! ${enemyNames} menghadang jalan Anda!`
-      : enemies.length > 1
-        ? `Pertempuran Grup (${enemies.length} Musuh)! ${enemyNames} mengepung Anda!`
-        : `Event Pertempuran dimulai melawan ${enemyNames}!`;
+      ? `BOSS ENCOUNTER (${enemies.length} Foes)! ${enemyNames} block your path!`
+      : leadMob.tier === 'elite'
+        ? `ELITE ENCOUNTER (${enemies.length} Foes)! ${enemyNames} challenge you!`
+        : enemies.length > 1
+          ? `Pack Battle (${enemies.length} Foes)! ${enemyNames} surround you!`
+          : `Battle started against ${enemyNames}!`;
 
   pushLog(world, intro, 'combat');
 
@@ -1934,13 +2910,242 @@ export function createBattleEncounter(
       makeBattleLog(intro, 'system'),
       makeBattleLog(
         enemies.length > 1
-          ? 'Klik kartu musuh untuk berganti target, atau gunakan Skill AoE (1–4) untuk menghantam seluruh musuh sekaligus!'
-          : 'Pilih Serang Dasar, Skill Job (1–4), Item Tempur, Bertahan, atau Kabur.',
+          ? 'Click any enemy in the 3D arena to switch target, or cast equipped Skills (1–6)!'
+          : 'Choose Attack, equipped Skills (1–6), Battle Items, Guard, or Flee.',
         'system'
       ),
     ],
     status: 'active',
   };
+}
+
+function mapSkillVfx(skill: SkillDef): { motion: BattleAnimEvent['motion']; vfx: BattleVfxType } {
+  if (skill.special === 'drain') return { motion: 'cast', vfx: 'drain' };
+  if (skill.special === 'purify' || (skill.healAmount && !skill.damageMult)) return { motion: 'heal', vfx: 'heal' };
+  if (skill.selfStatus?.type === 'shield' && !skill.damageMult) return { motion: 'guard', vfx: 'shield' };
+  if (skill.targetType === 'self' && !skill.damageMult) return { motion: 'cast', vfx: 'buff' };
+  if (skill.special === 'trap') return { motion: 'ranged', vfx: 'impact' };
+  if (skill.special === 'dash_back' || (skill.jobId === 'ranger' && skill.damageType === 'physical')) {
+    return { motion: 'ranged', vfx: 'arrow' };
+  }
+  if (skill.damageType === 'fire') return { motion: 'cast', vfx: 'fire' };
+  if (skill.damageType === 'ice') return { motion: 'cast', vfx: 'ice' };
+  if (skill.damageType === 'lightning') return { motion: 'cast', vfx: 'lightning' };
+  if (skill.damageType === 'poison') return { motion: skill.aoeRadius > 0 ? 'ranged' : 'lunge', vfx: 'poison' };
+  if (skill.damageType === 'holy') return { motion: 'cast', vfx: 'holy' };
+  if (skill.damageType === 'dark' || skill.damageType === 'magic') return { motion: 'cast', vfx: 'dark' };
+  if (skill.aoeRadius > 0) return { motion: 'lunge', vfx: 'cleave' };
+  if (skill.statusApply?.type === 'stun' || skill.statusApply?.type === 'armor_break') {
+    return { motion: 'lunge', vfx: 'impact' };
+  }
+  return { motion: 'lunge', vfx: 'slash' };
+}
+
+// Disruptive tactical skills used by normal, elite, and boss monsters
+const MONSTER_TACTICAL_SKILLS: Record<string, MonsterSkillDef[]> = {
+  slime_green: [
+    { id: 'ms_acid_spit', name: 'Corrosive Gel', vfx: 'poison', motion: 'ranged', color: '#4ade80', damageMult: 0.92, statusApply: { type: 'armor_break', turns: 2, power: 16, chance: 0.72 } },
+    { id: 'ms_slime_goo', name: 'Sticky Glop', vfx: 'poison', motion: 'ranged', color: '#a3e635', damageMult: 0.85, statusApply: { type: 'slow', turns: 2, power: 1, chance: 0.7 } },
+  ],
+  wild_wolf: [
+    { id: 'ms_hamstring', name: 'Hamstring Bite', vfx: 'slash', motion: 'lunge', color: '#ef4444', damageMult: 1.08, statusApply: { type: 'bleed', turns: 2, power: 5, chance: 0.75 } },
+    { id: 'ms_pack_howl', name: 'Pack Howl', vfx: 'buff', motion: 'cast', color: '#f97316', damageMult: 0, selfBuff: { type: 'buff_str', turns: 3, power: 20 } },
+  ],
+  goblin_scout: [
+    { id: 'ms_pocket_sand', name: 'Blinding Sand', vfx: 'impact', motion: 'ranged', color: '#eab308', damageMult: 0.85, statusApply: { type: 'curse', turns: 2, power: 16, chance: 0.75 } },
+    { id: 'ms_shiv_break', name: 'Dirty Shiv', vfx: 'slash', motion: 'lunge', color: '#fb923c', damageMult: 1.05, statusApply: { type: 'armor_break', turns: 2, power: 18, chance: 0.72 } },
+  ],
+  slime_king: [
+    { id: 'ms_king_quake', name: 'BOSS ART · Royal Quake Slam', vfx: 'impact', motion: 'lunge', color: '#22c55e', damageMult: 1.24, isAoe: true, statusApply: { type: 'stun', turns: 1, power: 1, chance: 0.4 } },
+    { id: 'ms_king_acid', name: 'Acidic Deluge', vfx: 'poison', motion: 'cast', color: '#4ade80', damageMult: 1.05, statusApply: { type: 'armor_break', turns: 3, power: 22, chance: 0.8 }, drainMp: 6 },
+  ],
+  forest_bandit: [
+    { id: 'ms_bandit_sunder', name: 'Rending Cleave', vfx: 'slash', motion: 'lunge', color: '#fb923c', damageMult: 1.12, statusApply: { type: 'armor_break', turns: 3, power: 20, chance: 0.72 } },
+    { id: 'ms_bandit_stun', name: 'Pommel Smash', vfx: 'impact', motion: 'lunge', color: '#facc15', damageMult: 0.95, statusApply: { type: 'stun', turns: 1, power: 1, chance: 0.35 } },
+  ],
+  bandit_archer: [
+    { id: 'ms_cripple_shot', name: 'Crippling Arrow', vfx: 'arrow', motion: 'ranged', color: '#f59e0b', damageMult: 1.08, statusApply: { type: 'slow', turns: 2, power: 1, chance: 0.72 } },
+    { id: 'ms_venom_arrow', name: 'Barbed Poison Bolt', vfx: 'poison', motion: 'ranged', color: '#4ade80', damageMult: 1.0, statusApply: { type: 'poison', turns: 3, power: 7, chance: 0.75 } },
+  ],
+  giant_spider: [
+    { id: 'ms_web_snare', name: 'Web Snare', vfx: 'impact', motion: 'ranged', color: '#cbd5e1', damageMult: 0.85, statusApply: { type: 'stun', turns: 1, power: 1, chance: 0.38 } },
+    { id: 'ms_neurotoxin', name: 'Paralytic Fang', vfx: 'poison', motion: 'lunge', color: '#4ade80', damageMult: 1.08, statusApply: { type: 'poison', turns: 3, power: 9, chance: 0.8 } },
+  ],
+  bandit_chief: [
+    { id: 'ms_chief_crush', name: 'ELITE ART · Warlord Execution', vfx: 'cleave', motion: 'lunge', color: '#f59e0b', damageMult: 1.24, isAoe: true, statusApply: { type: 'armor_break', turns: 3, power: 24, chance: 0.8 } },
+    { id: 'ms_chief_rally', name: 'Raider Warcry', vfx: 'buff', motion: 'cast', color: '#ef4444', damageMult: 0, selfBuff: { type: 'buff_str', turns: 3, power: 24 } },
+  ],
+  mist_stalker: [
+    { id: 'ms_mist_lunge', name: 'Mist Ambush', vfx: 'slash', motion: 'lunge', color: '#38bdf8', damageMult: 1.12, statusApply: { type: 'bleed', turns: 3, power: 8, chance: 0.75 } },
+    { id: 'ms_mist_evade', name: 'Silver Shroud', vfx: 'buff', motion: 'cast', color: '#94a3b8', damageMult: 0, selfBuff: { type: 'buff_def', turns: 3, power: 22 } },
+  ],
+  mist_wraith: [
+    { id: 'ms_mana_sap', name: 'Mana Syphon', vfx: 'drain', motion: 'cast', color: '#818cf8', damageMult: 0.96, drainMp: 10, lifestealPct: 30 },
+    { id: 'ms_wraith_hex', name: 'Chilling Hex', vfx: 'dark', motion: 'cast', color: '#a855f7', damageMult: 0.98, statusApply: { type: 'curse', turns: 3, power: 20, chance: 0.78 } },
+  ],
+  skeleton_warrior: [
+    { id: 'ms_bone_bash', name: 'Bone Shield Bash', vfx: 'impact', motion: 'lunge', color: '#facc15', damageMult: 1.05, statusApply: { type: 'stun', turns: 1, power: 1, chance: 0.35 } },
+    { id: 'ms_bone_guard', name: 'Rattling Bulwark', vfx: 'buff', motion: 'cast', color: '#60a5fa', damageMult: 0, selfBuff: { type: 'buff_def', turns: 3, power: 24 } },
+  ],
+  ancient_lich: [
+    { id: 'ms_lich_drain', name: 'Soul & Mana Leech', vfx: 'drain', motion: 'cast', color: '#c084fc', damageMult: 1.04, drainMp: 12, lifestealPct: 35 },
+    { id: 'ms_lich_curse', name: 'Withering Curse', vfx: 'dark', motion: 'cast', color: '#a855f7', damageMult: 1.0, statusApply: { type: 'curse', turns: 3, power: 22, chance: 0.82 } },
+  ],
+  stone_guardian: [
+    { id: 'ms_golem_slam', name: 'ELITE ART · Seismic Crush', vfx: 'impact', motion: 'lunge', color: '#f59e0b', damageMult: 1.2, isAoe: true, statusApply: { type: 'stun', turns: 1, power: 1, chance: 0.4 } },
+    { id: 'ms_stone_shell', name: 'Granite Fortress', vfx: 'buff', motion: 'cast', color: '#94a3b8', damageMult: 0, selfBuff: { type: 'buff_def', turns: 3, power: 28 } },
+  ],
+  crypt_sentinel: [
+    { id: 'ms_crypt_sunder', name: 'ELITE ART · Tomb Cleaver', vfx: 'dark', motion: 'lunge', color: '#a855f7', damageMult: 1.22, statusApply: { type: 'armor_break', turns: 3, power: 24, chance: 0.8 } },
+    { id: 'ms_crypt_hex', name: 'Dread Seal', vfx: 'dark', motion: 'cast', color: '#c084fc', damageMult: 0.96, statusApply: { type: 'curse', turns: 3, power: 22, chance: 0.78 }, drainMp: 10 },
+  ],
+  cursed_knight_boss: [
+    { id: 'ms_aldric_exec', name: 'BOSS ART · Sovereign Execution', vfx: 'dark', motion: 'lunge', color: '#a855f7', damageMult: 1.26, isAoe: true, statusApply: { type: 'curse', turns: 3, power: 24, chance: 0.85 }, drainMp: 12 },
+    { id: 'ms_aldric_sunder', name: 'Abyssal Sunder', vfx: 'cleave', motion: 'lunge', color: '#ef4444', damageMult: 1.15, statusApply: { type: 'armor_break', turns: 3, power: 25, chance: 0.8 } },
+  ],
+  swamp_ghoul: [
+    { id: 'ms_plague_bite', name: 'Plague Rending', vfx: 'poison', motion: 'lunge', color: '#4ade80', damageMult: 1.1, statusApply: { type: 'poison', turns: 3, power: 13, chance: 0.8 }, lifestealPct: 25 },
+    { id: 'ms_rot_claw', name: 'Rotting Claws', vfx: 'slash', motion: 'lunge', color: '#a3e635', damageMult: 1.05, statusApply: { type: 'armor_break', turns: 3, power: 20, chance: 0.75 } },
+  ],
+  swamp_witch: [
+    { id: 'ms_bog_hex', name: 'Hex of Frailty', vfx: 'dark', motion: 'cast', color: '#a855f7', damageMult: 1.04, statusApply: { type: 'curse', turns: 3, power: 24, chance: 0.82 }, drainMp: 12 },
+    { id: 'ms_mire_toxin', name: 'Toxic Boil', vfx: 'poison', motion: 'cast', color: '#4ade80', damageMult: 1.08, statusApply: { type: 'poison', turns: 3, power: 15, chance: 0.82 } },
+  ],
+  mire_queen: [
+    { id: 'ms_queen_miasma', name: 'BOSS ART · Abyssal Miasma', vfx: 'poison', motion: 'cast', color: '#4ade80', damageMult: 1.25, isAoe: true, statusApply: { type: 'poison', turns: 3, power: 16, chance: 0.88 }, drainMp: 14 },
+    { id: 'ms_queen_drain', name: 'Siphon Swamp Essence', vfx: 'drain', motion: 'cast', color: '#c084fc', damageMult: 1.12, statusApply: { type: 'curse', turns: 3, power: 24, chance: 0.82 }, lifestealPct: 35 },
+  ],
+  frost_wraith: [
+    { id: 'ms_frost_nova', name: 'Glacial Snap', vfx: 'ice', motion: 'cast', color: '#38bdf8', damageMult: 1.05, statusApply: { type: 'freeze', turns: 1, power: 1, chance: 0.36 } },
+    { id: 'ms_frost_drain', name: 'Rime Syphon', vfx: 'drain', motion: 'cast', color: '#60a5fa', damageMult: 1.0, drainMp: 14, statusApply: { type: 'slow', turns: 2, power: 1, chance: 0.75 } },
+  ],
+  frost_golem: [
+    { id: 'ms_perma_crush', name: 'ELITE ART · Permafrost Slam', vfx: 'ice', motion: 'lunge', color: '#38bdf8', damageMult: 1.22, isAoe: true, statusApply: { type: 'freeze', turns: 1, power: 1, chance: 0.38 } },
+    { id: 'ms_ice_armor', name: 'Glacier Shell', vfx: 'buff', motion: 'cast', color: '#60a5fa', damageMult: 0, selfBuff: { type: 'buff_def', turns: 3, power: 30 } },
+  ],
+  frost_king: [
+    { id: 'ms_boreas_ruin', name: 'BOSS ART · Glacial Ruin', vfx: 'ice', motion: 'cast', color: '#38bdf8', damageMult: 1.26, isAoe: true, statusApply: { type: 'freeze', turns: 1, power: 1, chance: 0.42 }, drainMp: 14 },
+    { id: 'ms_boreas_sunder', name: 'Winter Cleave', vfx: 'cleave', motion: 'lunge', color: '#60a5fa', damageMult: 1.16, statusApply: { type: 'armor_break', turns: 3, power: 25, chance: 0.82 } },
+  ],
+  fire_salamander: [
+    { id: 'ms_napalm', name: 'Scorching Napalm', vfx: 'fire', motion: 'ranged', color: '#f97316', damageMult: 1.1, statusApply: { type: 'burn', turns: 3, power: 16, chance: 0.8 } },
+    { id: 'ms_melt_armor', name: 'Melt Armor', vfx: 'fire', motion: 'ranged', color: '#ef4444', damageMult: 1.04, statusApply: { type: 'armor_break', turns: 3, power: 24, chance: 0.78 } },
+  ],
+  magma_golem: [
+    { id: 'ms_magma_quake', name: 'ELITE ART · Eruption Slam', vfx: 'fire', motion: 'lunge', color: '#f97316', damageMult: 1.24, isAoe: true, statusApply: { type: 'stun', turns: 1, power: 1, chance: 0.4 } },
+    { id: 'ms_molten_hide', name: 'Obsidian Carapace', vfx: 'buff', motion: 'cast', color: '#fb923c', damageMult: 0, selfBuff: { type: 'buff_def', turns: 3, power: 30 } },
+  ],
+  obsidian_dragon: [
+    { id: 'ms_ignis_breath', name: 'BOSS ART · Cataclysm Breath', vfx: 'fire', motion: 'cast', color: '#f97316', damageMult: 1.3, isAoe: true, statusApply: { type: 'burn', turns: 3, power: 20, chance: 0.88 }, drainMp: 16 },
+    { id: 'ms_ignis_crush', name: 'BOSS ART · Dragon Tail Sunder', vfx: 'impact', motion: 'lunge', color: '#ef4444', damageMult: 1.2, statusApply: { type: 'armor_break', turns: 3, power: 28, chance: 0.85 } },
+  ],
+  coral_crab: [
+    { id: 'ms_coral_clamp', name: 'Pincer Clamp', vfx: 'slash', motion: 'lunge', color: '#fb7185', damageMult: 1.05, statusApply: { type: 'bleed', turns: 2, power: 5, chance: 0.7 } },
+    { id: 'ms_shell_guard', name: 'Reef Carapace', vfx: 'buff', motion: 'cast', color: '#38bdf8', damageMult: 0, selfBuff: { type: 'buff_def', turns: 3, power: 22 } },
+  ],
+  coast_corsair: [
+    { id: 'ms_cutlass_slash', name: 'Corsair Flurry', vfx: 'slash', motion: 'lunge', color: '#f59e0b', damageMult: 1.1, statusApply: { type: 'armor_break', turns: 2, power: 18, chance: 0.72 } },
+    { id: 'ms_salt_toss', name: 'Sea-Salt Blind', vfx: 'impact', motion: 'ranged', color: '#bae6fd', damageMult: 0.88, statusApply: { type: 'curse', turns: 2, power: 16, chance: 0.72 } },
+  ],
+  tide_serpent: [
+    { id: 'ms_tidal_surge', name: 'ELITE ART · Tidal Surge', vfx: 'ice', motion: 'cast', color: '#38bdf8', damageMult: 1.2, isAoe: true, statusApply: { type: 'slow', turns: 2, power: 1, chance: 0.78 } },
+    { id: 'ms_undertow', name: 'Crushing Undertow', vfx: 'drain', motion: 'cast', color: '#60a5fa', damageMult: 1.04, drainMp: 8, statusApply: { type: 'armor_break', turns: 3, power: 20, chance: 0.75 } },
+  ],
+  canyon_raider: [
+    { id: 'ms_raider_cleave', name: 'Redscale Cleave', vfx: 'cleave', motion: 'lunge', color: '#f97316', damageMult: 1.14, statusApply: { type: 'bleed', turns: 3, power: 10, chance: 0.75 } },
+    { id: 'ms_canyon_bash', name: 'Sandstone Smash', vfx: 'impact', motion: 'lunge', color: '#fb923c', damageMult: 1.02, statusApply: { type: 'armor_break', turns: 3, power: 22, chance: 0.74 } },
+  ],
+  canyon_wyvern: [
+    { id: 'ms_wyvern_flame', name: 'Scorching Swoop', vfx: 'fire', motion: 'ranged', color: '#f97316', damageMult: 1.12, statusApply: { type: 'burn', turns: 3, power: 13, chance: 0.78 } },
+    { id: 'ms_gale_wing', name: 'Canyon Gale', vfx: 'impact', motion: 'cast', color: '#fdba74', damageMult: 1.0, isAoe: true, statusApply: { type: 'slow', turns: 2, power: 1, chance: 0.7 } },
+  ],
+  minotaur_chief: [
+    { id: 'ms_ironhorn_charge', name: 'ELITE ART · Ironhorn Gore', vfx: 'cleave', motion: 'lunge', color: '#ef4444', damageMult: 1.24, isAoe: true, statusApply: { type: 'stun', turns: 1, power: 1, chance: 0.38 } },
+    { id: 'ms_warlord_roar', name: 'Canyon Warcry', vfx: 'buff', motion: 'cast', color: '#f59e0b', damageMult: 0, selfBuff: { type: 'buff_str', turns: 3, power: 26 } },
+  ],
+  dune_scorpion: [
+    { id: 'ms_desert_sting', name: 'Venom Tail Strike', vfx: 'poison', motion: 'lunge', color: '#4ade80', damageMult: 1.12, statusApply: { type: 'poison', turns: 3, power: 16, chance: 0.82 } },
+    { id: 'ms_sand_burrow', name: 'Chitin Guard', vfx: 'buff', motion: 'cast', color: '#fcd34d', damageMult: 0, selfBuff: { type: 'buff_def', turns: 3, power: 26 } },
+  ],
+  sand_revenant: [
+    { id: 'ms_dune_curse', name: 'Curse of the Dunes', vfx: 'dark', motion: 'cast', color: '#a855f7', damageMult: 1.08, statusApply: { type: 'curse', turns: 3, power: 22, chance: 0.8 }, drainMp: 12 },
+    { id: 'ms_sand_reap', name: 'Desiccating Slash', vfx: 'drain', motion: 'lunge', color: '#fbbf24', damageMult: 1.12, lifestealPct: 30 },
+  ],
+  pharaoh_sentinel: [
+    { id: 'ms_solar_decree', name: 'BOSS ART · Solar Judgment', vfx: 'fire', motion: 'cast', color: '#fbbf24', damageMult: 1.28, isAoe: true, statusApply: { type: 'burn', turns: 3, power: 19, chance: 0.85 }, drainMp: 14 },
+    { id: 'ms_khepri_seal', name: 'Pharaoh Hex', vfx: 'dark', motion: 'cast', color: '#a855f7', damageMult: 1.14, statusApply: { type: 'curse', turns: 3, power: 25, chance: 0.82 } },
+  ],
+  citadel_warden: [
+    { id: 'ms_warden_crush', name: 'ELITE ART · Abyssal Hammer', vfx: 'impact', motion: 'lunge', color: '#c084fc', damageMult: 1.24, isAoe: true, statusApply: { type: 'armor_break', turns: 3, power: 26, chance: 0.82 } },
+    { id: 'ms_citadel_aegis', name: 'Obsidian Bulwark', vfx: 'buff', motion: 'cast', color: '#60a5fa', damageMult: 0, selfBuff: { type: 'buff_def', turns: 3, power: 32 } },
+  ],
+  abyssal_sovereign: [
+    { id: 'ms_malakor_oblivion', name: 'BOSS ART · Abyssal Oblivion', vfx: 'dark', motion: 'cast', color: '#c084fc', damageMult: 1.32, isAoe: true, statusApply: { type: 'curse', turns: 3, power: 28, chance: 0.9 }, drainMp: 18 },
+    { id: 'ms_malakor_reap', name: 'BOSS ART · Sovereign Soul Reap', vfx: 'drain', motion: 'lunge', color: '#ef4444', damageMult: 1.24, statusApply: { type: 'armor_break', turns: 3, power: 28, chance: 0.85 }, lifestealPct: 28 },
+  ],
+};
+
+function pickMonsterTacticalSkill(mob: MonsterEntity, round: number): MonsterSkillDef | null {
+  const pool = MONSTER_TACTICAL_SKILLS[mob.templateId];
+  if (!pool || pool.length === 0) return null;
+
+  if (mob.tier === 'boss') {
+    if (round % 2 === 0) return pool[0];
+    if (round % 3 === 1 && pool.length > 1) return pool[1];
+    return null;
+  }
+  if (mob.tier === 'elite') {
+    if (round % 3 === 0) return pool[0];
+    if (round >= 2 && Math.random() < 0.35 && pool.length > 1) return pool[1];
+    return null;
+  }
+  // Normal monsters weave disruptive skills ~34% of turns (starting round 1 or 2)
+  if (mob.skillCooldown > 0) {
+    mob.skillCooldown -= 1;
+    return null;
+  }
+  const chance = round === 1 ? 0.25 : 0.38;
+  if (Math.random() < chance) {
+    mob.skillCooldown = 2;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+  return null;
+}
+
+function getEffectiveMobDef(mob: MonsterEntity, isMagic: boolean): number {
+  let def = isMagic ? Math.round(mob.def * 0.52) : mob.def;
+  const buffDefPct = getStatusPower(mob.statuses, 'buff_def');
+  const sunderPct = getStatusPower(mob.statuses, 'armor_break');
+  if (buffDefPct > 0) def = Math.round(def * (1 + buffDefPct / 100));
+  if (sunderPct > 0) def = Math.max(0, Math.round(def * Math.max(0.45, 1 - sunderPct / 100)));
+  return def;
+}
+
+function tryApplyMobStatus(
+  mob: MonsterEntity,
+  type: StatusEffectType,
+  turns: number,
+  power: number,
+  baseChance: number
+): { applied: boolean; reason?: 'immune' | 'resist' } {
+  const isHardCC = type === 'stun' || type === 'freeze';
+  if (isHardCC && (hasStatus(mob.statuses, 'stun') || hasStatus(mob.statuses, 'freeze'))) {
+    return { applied: false, reason: 'immune' };
+  }
+
+  let effectiveChance = baseChance;
+  if (mob.tier === 'boss') {
+    effectiveChance *= isHardCC ? 0.45 : 0.72;
+  } else if (mob.tier === 'elite') {
+    effectiveChance *= isHardCC ? 0.7 : 0.86;
+  }
+
+  if (Math.random() < effectiveChance) {
+    const adjTurns = mob.tier === 'boss' && !isHardCC ? Math.max(1, Math.min(turns, 2)) : turns;
+    applyStatus(mob.statuses, type, adjTurns, power);
+    return { applied: true };
+  }
+  return { applied: false, reason: 'resist' };
 }
 
 export function executeBattleAction(
@@ -1954,6 +3159,11 @@ export function executeBattleAction(
   const region = world.regions[battle.regionId];
   const d = getDerivedStats(player);
   const newLog = [...battle.log];
+  const turnEvents: BattleAnimEvent[] = [];
+  let evtIdx = 1;
+  const pushEvent = (evt: Omit<BattleAnimEvent, 'id'>) => {
+    turnEvents.push({ ...evt, id: `bevt_${Date.now().toString(36)}_${evtIdx++}` });
+  };
   const addLine = (text: string, tone: BattleLogLine['tone']) => {
     newLog.push(makeBattleLog(text, tone));
   };
@@ -1983,9 +3193,9 @@ export function executeBattleAction(
         totalVictory.jobExp += reward.jobExp;
         totalVictory.gold += reward.gold;
         totalVictory.drops.push(...reward.drops);
-        addLine(`${mob.name} tumbang! (+${reward.exp} EXP, +${reward.gold}G)`, 'loot');
+        addLine(`${mob.name} defeated! (+${reward.exp} EXP, +${reward.gold}G)`, 'loot');
         if (reward.drops.length > 0) {
-          addLine(`Loot jatuh: ${reward.drops.join(', ')}`, 'loot');
+          addLine(`Loot dropped: ${reward.drops.join(', ')}`, 'loot');
         }
       }
     });
@@ -1993,21 +3203,38 @@ export function executeBattleAction(
   };
 
   let isGuarding = false;
+  const playerWasHardCC = hasStatus(player.statuses, 'stun') || hasStatus(player.statuses, 'freeze');
 
   // === 1. PLAYER ACTION PHASE ===
-  if (action.type === 'attack') {
+  // If Stunned or Frozen, offensive Attack/Skill is disrupted (1t stagger) — Guard & Items still work to recover!
+  if (playerWasHardCC && (action.type === 'attack' || action.type === 'skill')) {
+    const ccName = hasStatus(player.statuses, 'freeze') ? 'Frozen' : 'Stunned';
+    player.statuses = player.statuses.filter((s) => s.type !== 'stun' && s.type !== 'freeze');
+    player.stamina = Math.min(player.maxStamina, player.stamina + 6);
+    audio.error();
+    addLine(`You are ${ccName} and lose your offensive action! (Recovered +6 STM)`, 'enemy');
+    pushEvent({
+      actorSide: 'player',
+      actorId: 'player',
+      actorName: player.name,
+      label: `${ccName}!`,
+      motion: 'skip',
+      vfx: ccName === 'Frozen' ? 'ice' : 'impact',
+      color: ccName === 'Frozen' ? '#38bdf8' : '#facc15',
+      hits: [{ targetId: 'player', statusText: `${ccName} (Recovering)`, color: '#facc15' }],
+    });
+  } else if (action.type === 'attack') {
     const isStealth = hasStatus(player.statuses, 'stealth');
     const isCrit = isStealth || Math.random() * 100 < d.critChance;
-    const critMult = isCrit ? (hasPassive(player, 'rogue') ? 1.9 : 1.65) : 1.0;
+    const critMult = isCrit ? d.critDamagePct / 100 : 1.0;
     const isMagicWeapon = d.weaponType === 'staff' || d.weaponType === 'grimoire';
+    const isRangedWeapon = d.weaponType === 'bow' || d.weaponType === 'lute';
     const baseOffense = isMagicWeapon ? d.mag : d.atk;
+    const mobDef = getEffectiveMobDef(selectedTarget, isMagicWeapon);
 
-    let mobDef = isMagicWeapon ? Math.round(selectedTarget.def * 0.45) : selectedTarget.def;
-    if (hasStatus(selectedTarget.statuses, 'armor_break')) mobDef = Math.max(0, mobDef - 12);
-
-    let dmg = Math.max(4, Math.round((baseOffense - mobDef * 0.52) * critMult * (0.92 + Math.random() * 0.16)));
+    let dmg = Math.max(4, Math.round((baseOffense - mobDef * 0.5) * critMult * (0.92 + Math.random() * 0.16)));
     if (isStealth) {
-      dmg = Math.round(dmg * 1.4);
+      dmg = Math.round(dmg * 1.24);
       player.statuses = player.statuses.filter((s) => s.type !== 'stealth');
     }
 
@@ -2015,30 +3242,57 @@ export function executeBattleAction(
     selectedTarget.hitFlash = 1;
     audio.slash();
     gainWeaponMastery(player, world, d.weaponType, 7);
+
+    const hits: BattleAnimHit[] = [{ targetId: selectedTarget.id, amount: dmg, isCrit }];
+    if (d.lifeStealPct > 0) {
+      const leech = Math.max(1, Math.round((dmg * d.lifeStealPct) / 100));
+      player.hp = Math.min(player.maxHp, player.hp + leech);
+      hits.push({ targetId: 'player', amount: leech, isHeal: true, color: '#c084fc' });
+    }
+
     addLine(
-      `${player.name} menyerang ${selectedTarget.name}${isCrit ? ' (KRITIS!)' : ''} sebesar ${dmg} damage!`,
+      `${player.name} strikes ${selectedTarget.name}${isCrit ? ` (CRIT ${d.critDamagePct}%!)` : ''} for ${dmg} damage!`,
       'player'
     );
+    pushEvent({
+      actorSide: 'player',
+      actorId: 'player',
+      actorName: player.name,
+      label: isMagicWeapon ? 'Arcane Bolt' : isRangedWeapon ? 'Quick Shot' : 'Basic Strike',
+      motion: isMagicWeapon ? 'cast' : isRangedWeapon ? 'ranged' : 'lunge',
+      vfx: isMagicWeapon ? 'dark' : isRangedWeapon ? 'arrow' : 'slash',
+      color: isMagicWeapon ? '#60a5fa' : isRangedWeapon ? '#4ade80' : '#f59e0b',
+      hits,
+    });
     processDeaths();
   } else if (action.type === 'guard') {
     isGuarding = true;
-    player.stamina = Math.min(player.maxStamina, player.stamina + 14);
-    player.mp = Math.min(player.maxMp, player.mp + 6);
+    player.statuses = player.statuses.filter((s) => s.type !== 'stun' && s.type !== 'freeze');
+    player.stamina = Math.min(player.maxStamina, player.stamina + 10);
+    player.mp = Math.min(player.maxMp, player.mp + 5);
     audio.uiClick();
-    addLine(`${player.name} mengambil kuda-kuda Bertahan (Damage diterima -45%, +14 STM, +6 MP).`, 'player');
+    addLine(`${player.name} braces in Guard stance (Incoming DMG -25%, clears Stun/Freeze, +10 STM, +5 MP).`, 'player');
+    pushEvent({
+      actorSide: 'player',
+      actorId: 'player',
+      actorName: player.name,
+      label: 'Guard (-25% DMG)',
+      motion: 'guard',
+      vfx: 'guard',
+      color: '#38bdf8',
+      hits: [{ targetId: 'player', statusText: 'Guard -25%', color: '#38bdf8' }],
+    });
   } else if (action.type === 'flee') {
     const lead = aliveEnemies[0];
     const hasBoss = aliveEnemies.some((e) => e.tier === 'boss');
-    const stealthBonus = hasStatus(player.statuses, 'stealth') ? 35 : 0;
+    const stealthBonus = hasStatus(player.statuses, 'stealth') ? 30 : 0;
     const fleeChance = Math.max(
       25,
-      Math.min(94, Math.round(54 + (d.agi - lead.agi) * 2.4 + stealthBonus - (hasBoss ? 20 : 0)))
+      Math.min(90, Math.round(52 + (d.agi - lead.agi) * 2.2 + stealthBonus - (hasBoss ? 22 : 0)))
     );
     if (Math.random() * 100 <= fleeChance) {
       audio.step();
-      // Remove spawned temporary pack reinforcements on flee so map doesn't get cluttered
       region.monsters = region.monsters.filter((m) => !m.id.endsWith('_pack'));
-      // Calm remaining map enemies and nudge them 1 tile back if possible
       aliveEnemies.forEach((m) => {
         if (m.id.endsWith('_pack')) return;
         m.alerted = false;
@@ -2055,127 +3309,165 @@ export function executeBattleAction(
           m.y = ny;
         }
       });
-      pushLog(world, 'Anda berhasil melarikan diri dari pertempuran!', 'combat');
+      pushLog(world, 'Escaped safely from battle!', 'combat');
       return {
         ...battle,
         status: 'fled',
-        log: [...newLog, makeBattleLog('Berhasil kabur dari pertempuran!', 'system')].slice(-40),
+        log: [...newLog, makeBattleLog('Escaped safely from battle!', 'system')].slice(-40),
       };
     } else {
       audio.error();
-      addLine(`Gagal kabur! (Peluang ${fleeChance}%) Musuh menutup jalan mundur!`, 'enemy');
+      addLine(`Escape failed! (${fleeChance}% chance) Enemies blocked your retreat!`, 'enemy');
+      pushEvent({
+        actorSide: 'player',
+        actorId: 'player',
+        actorName: player.name,
+        label: 'Flee Failed!',
+        motion: 'skip',
+        vfx: 'flee',
+        color: '#fb923c',
+        hits: [{ targetId: 'player', statusText: 'Blocked!', color: '#fb923c' }],
+      });
     }
   } else if (action.type === 'skill') {
     const skill = action.skill;
-    const jobProg = player.jobProgress[player.activeJob];
+    const skillRank = getSkillLevel(player, skill.id);
     const cd = player.cooldowns[skill.id] || 0;
-    if (jobProg.level < skill.unlockJobLevel) {
+    if (skillRank <= 0) {
       audio.error();
-      addLine(`${skill.name} terkunci (Butuh Job Lv. ${skill.unlockJobLevel}).`, 'system');
+      addLine(`${skill.name} is not unlocked yet. Learn it in the Skill Tree (K)!`, 'system');
       return { ...battle, log: newLog.slice(-40) };
     }
+    const eff = getEffectiveSkill(skill, skillRank, player);
     if (cd > 0) {
       audio.error();
-      addLine(`${skill.name} masih Cooldown (${cd} giliran).`, 'system');
+      addLine(`${skill.name} is on cooldown (${cd} turn${cd > 1 ? 's' : ''}).`, 'system');
       return { ...battle, log: newLog.slice(-40) };
     }
-    if (player.mp < skill.mpCost) {
+    if (player.mp < eff.mpCost) {
       audio.error();
-      addLine(`MP tidak cukup untuk ${skill.name} (butuh ${skill.mpCost} MP).`, 'system');
+      addLine(`Not enough MP for ${skill.name} Lv.${eff.level} (requires ${eff.mpCost} MP).`, 'system');
       return { ...battle, log: newLog.slice(-40) };
     }
-    if (player.stamina < skill.staminaCost) {
+    if (player.stamina < eff.staminaCost) {
       audio.error();
-      addLine(`Stamina tidak cukup untuk ${skill.name} (butuh ${skill.staminaCost} STM).`, 'system');
+      addLine(`Not enough Stamina for ${skill.name} (requires ${eff.staminaCost} STM).`, 'system');
       return { ...battle, log: newLog.slice(-40) };
     }
 
-    player.mp -= skill.mpCost;
-    player.stamina -= skill.staminaCost;
+    player.mp -= eff.mpCost;
+    player.stamina -= eff.staminaCost;
     if (skill.cooldown > 0) player.cooldowns[skill.id] = skill.cooldown + 1;
 
-    // Self status
-    if (skill.selfStatus) {
-      const dur = Math.round(skill.selfStatus.turns * (hasPassive(player, 'alchemist') ? 1.4 : 1));
-      applyStatus(player.statuses, skill.selfStatus.type, dur, skill.selfStatus.power);
-      addLine(`${player.name} mengaktifkan ${skill.name} (${STATUS_LABELS[skill.selfStatus.type].name})!`, 'player');
+    const { motion, vfx } = mapSkillVfx(skill);
+    const skillHits: BattleAnimHit[] = [];
+
+    if (eff.selfStatus) {
+      const dur = Math.max(
+        eff.selfStatus.turns,
+        Math.round(eff.selfStatus.turns * (hasPassive(player, 'alchemist') ? 1.25 : 1))
+      );
+      applyStatus(player.statuses, eff.selfStatus.type, dur, eff.selfStatus.power);
+      const valText = formatStatusValue(eff.selfStatus.type, eff.selfStatus.power);
+      addLine(`${player.name} activates ${skill.name} Lv.${eff.level} (${valText}, ${dur}t)!`, 'player');
+      skillHits.push({ targetId: 'player', statusText: valText, color: skill.color });
     }
 
-    // Purify
     if (skill.special === 'purify') {
-      player.statuses = player.statuses.filter((s) => !['poison', 'burn', 'bleed', 'curse', 'slow'].includes(s.type));
+      player.statuses = player.statuses.filter(
+        (s) => !['poison', 'burn', 'bleed', 'curse', 'slow', 'armor_break', 'stun', 'freeze'].includes(s.type)
+      );
       player.allies.forEach((al) => {
-        al.statuses = al.statuses.filter((s) => !['poison', 'burn', 'bleed', 'curse', 'slow'].includes(s.type));
+        al.statuses = al.statuses.filter(
+          (s) => !['poison', 'burn', 'bleed', 'curse', 'slow', 'armor_break', 'stun', 'freeze'].includes(s.type)
+        );
       });
       audio.heal();
-      addLine(`${skill.name} membersihkan seluruh racun dan kutukan party!`, 'player');
+      addLine(`${skill.name} cleansed all negative debuffs from your party!`, 'player');
+      skillHits.push({ targetId: 'player', statusText: 'Purified!', color: '#f8fafc' });
     }
 
-    // Heal
-    if (skill.healAmount) {
-      const clericMult = hasPassive(player, 'cleric') ? 1.3 : 1.0;
-      const healVal = Math.round((skill.healAmount + d.wis * 1.9 + d.mag * 0.45) * clericMult);
+    if (eff.healAmount) {
+      const healVal = eff.healAmount;
       player.hp = Math.min(player.maxHp, player.hp + healVal);
       audio.heal();
-      addLine(`${skill.name} memulihkan +${healVal} HP Anda.`, 'player');
+      const statNote = eff.scalingStat ? ` [${eff.scalingStat.toUpperCase()}-scaled]` : '';
+      addLine(`${skill.name} Lv.${eff.level} restores +${healVal} HP${statNote}.`, 'player');
+      skillHits.push({ targetId: 'player', amount: healVal, isHeal: true, color: '#4ade80' });
       player.allies.forEach((al) => {
-        const ah = Math.round(healVal * 0.8);
+        const ah = Math.round(healVal * 0.72);
         al.hp = Math.min(al.maxHp, al.hp + ah);
-        addLine(`${al.name} ikut pulih +${ah} HP.`, 'ally');
+        addLine(`${al.name} also recovers +${ah} HP.`, 'ally');
+        skillHits.push({ targetId: al.id, amount: ah, isHeal: true, color: '#4ade80' });
       });
     }
 
-    // Party Buff
     if (skill.special === 'party_buff') {
+      const buffType = eff.selfStatus?.type || 'buff_str';
+      const buffPow = eff.selfStatus?.power || 16;
+      const buffDur = eff.selfStatus?.turns || 3;
+      const valText = formatStatusValue(buffType, buffPow);
       player.allies.forEach((al) => {
-        applyStatus(al.statuses, skill.selfStatus?.type || 'buff_str', 4, 10);
+        applyStatus(al.statuses, buffType, buffDur, buffPow);
+        skillHits.push({ targetId: al.id, statusText: valText, color: skill.color });
       });
       if (player.allies.length > 0) {
-        addLine(`Seluruh anggota party mendapat aura ${skill.name}!`, 'ally');
+        addLine(`Party allies receive ${skill.name}: ${valText} (${buffDur}t)!`, 'ally');
       }
     }
 
-    // Special: Trap inside battle -> instant ambush spike damage + bleed
     if (skill.special === 'trap') {
-      const dmg = Math.max(10, Math.round(d.atk * 1.35 + 10 - selectedTarget.def * 0.35));
+      const trapMult = eff.damageMult || 0.96;
+      const mobDef = getEffectiveMobDef(selectedTarget, true);
+      const dmg = Math.max(8, Math.round(d.atk * trapMult + eff.statFlatBonus - mobDef * 0.42));
       selectedTarget.hp = Math.max(0, selectedTarget.hp - dmg);
-      applyStatus(selectedTarget.statuses, 'bleed', 3, 10);
-      applyStatus(selectedTarget.statuses, 'slow', 2, 1);
+      const stType = eff.statusApply?.type || 'bleed';
+      const stPow = eff.statusApply?.power || 6;
+      const stRes = tryApplyMobStatus(selectedTarget, stType, eff.statusApply?.turns || 3, stPow, eff.statusApply?.chance || 0.75);
+      const slowRes = stType !== 'slow' ? tryApplyMobStatus(selectedTarget, 'slow', 2, 1, 0.55) : { applied: false };
+      const tags = [stRes.applied ? formatStatusValue(stType, stPow) : '', slowRes.applied ? 'Slow' : ''].filter(Boolean).join(' & ');
       audio.hit();
-      addLine(`${skill.name} menjepit ${selectedTarget.name} sebesar ${dmg} damage (+Berdarah & Lambat)!`, 'player');
+      addLine(`${skill.name} Lv.${eff.level} snares ${selectedTarget.name} for ${dmg} DMG${tags ? ` (${tags})` : ''}!`, 'player');
+      skillHits.push({ targetId: selectedTarget.id, amount: dmg, statusText: tags || undefined, color: skill.color });
       processDeaths();
     } else if (skill.special === 'dash_back') {
-      applyStatus(player.statuses, 'buff_agi', 3, 14);
-      const quickDmg = Math.max(6, Math.round(d.atk * 0.9 - selectedTarget.def * 0.4));
+      const dashMult = eff.damageMult || 0.98;
+      const mobDef = getEffectiveMobDef(selectedTarget, true);
+      const quickDmg = Math.max(6, Math.round(d.atk * dashMult + eff.statFlatBonus - mobDef * 0.42));
       selectedTarget.hp = Math.max(0, selectedTarget.hp - quickDmg);
       audio.step();
-      addLine(`${skill.name}! Menghindar lincah (AGI+) sambil melepas tembakan balik ${quickDmg} damage ke ${selectedTarget.name}!`, 'player');
+      addLine(`${skill.name} Lv.${eff.level} strikes ${selectedTarget.name} for ${quickDmg} damage!`, 'player');
+      skillHits.push({ targetId: selectedTarget.id, amount: quickDmg, color: skill.color });
       processDeaths();
     } else if (skill.special === 'summon_skeleton') {
       const skeletons = player.allies.filter((a) => a.kind === 'skeleton');
       if (skeletons.length >= 2) {
         player.allies = player.allies.filter((a) => a.id !== skeletons[0].id);
       }
+      const newSkelId = `skel_${Date.now()}`;
+      const skelHp = 54 + player.baseLevel * 10 + eff.summonBonus * 2;
+      const skelAtk = 11 + Math.round(d.mag * 0.42) + Math.round(eff.summonBonus * 0.65);
       player.allies.push({
-        id: `skel_${Date.now()}`,
-        name: 'Prajurit Tengkorak',
+        id: newSkelId,
+        name: eff.level >= 4 ? 'Ancient Bone Knight' : 'Skeletal Warrior',
         spriteKey: 'ally_skeleton',
         kind: 'skeleton',
         tactic: 'aggressive',
         x: player.x,
         y: player.y,
-        hp: 70 + player.baseLevel * 12,
-        maxHp: 70 + player.baseLevel * 12,
-        atk: 15 + Math.round(d.mag * 0.55),
-        def: 8 + player.baseLevel,
+        hp: skelHp,
+        maxHp: skelHp,
+        atk: skelAtk,
+        def: 6 + Math.floor(player.baseLevel * 0.8) + Math.round(eff.summonBonus * 0.3),
         range: 1,
-        turnsRemaining: 12,
+        turnsRemaining: 8 + Math.floor(eff.level / 2),
         statuses: [],
         hitFlash: 0,
       });
       audio.magic();
-      addLine('Prajurit Tengkorak bangkit dari kegelapan untuk bertarung di sisi Anda!', 'ally');
-    } else if (skill.damageMult || (skill.statusApply && skill.targetType !== 'self')) {
+      addLine(`Raised a Rank ${eff.level} Undead Ally (HP ${skelHp}, ATK ${skelAtk})!`, 'ally');
+      skillHits.push({ targetId: 'player', statusText: 'Undead Raised!', color: '#4ade80' });
+    } else if (eff.damageMult || (eff.statusApply && skill.targetType !== 'self') || (skill.targetType === 'self' && eff.statusApply)) {
       const targets = skill.aoeRadius > 0 ? aliveEnemies : [selectedTarget];
       if (skill.damageType === 'physical') audio.slash();
       else audio.magic();
@@ -2184,74 +3476,111 @@ export function executeBattleAction(
       let totalDrained = 0;
 
       targets.forEach((mob) => {
-        if (skill.damageMult) {
+        const hitRec: BattleAnimHit = { targetId: mob.id, color: skill.color };
+
+        if (eff.damageMult) {
           const isPhys = skill.damageType === 'physical';
           const baseStat = isPhys ? d.atk : d.mag;
-          let mult = skill.damageMult;
-          if (skill.damageType === 'holy' && mob.isUndead) mult *= 2.0;
-          if (skill.special === 'backstab' && isStealth) mult *= 2.0;
+          let mult = eff.damageMult;
+          if (skill.damageType === 'holy' && mob.isUndead) mult *= 1.45;
+          if (skill.special === 'backstab' && isStealth) mult *= 1.45;
 
-          const isCrit = isStealth || Math.random() * 100 < d.critChance + 8;
-          const critMult = isCrit ? (hasPassive(player, 'rogue') ? 1.85 : 1.6) : 1.0;
-          let mobDef = isPhys ? mob.def : Math.round(mob.def * 0.45);
-          if (hasStatus(mob.statuses, 'armor_break')) mobDef = Math.max(0, mobDef - 12);
+          const extraCrit = skill.special === 'backstab' || skill.jobId === 'rogue' || skill.jobId === 'ranger' ? 5 : 0;
+          const isCrit = isStealth || Math.random() * 100 < d.critChance + extraCrit;
+          const critMult = isCrit ? d.critDamagePct / 100 : 1.0;
+          const mobDef = getEffectiveMobDef(mob, !isPhys);
 
+          // Stat-scaled balanced skill damage formula
+          const rawAttack = baseStat * mult + eff.statFlatBonus;
           const dmg = Math.max(
-            6,
-            Math.round((baseStat * mult - mobDef * 0.48) * critMult * (0.92 + Math.random() * 0.16))
+            5,
+            Math.round((rawAttack - mobDef * 0.5) * critMult * (0.93 + Math.random() * 0.14))
           );
           mob.hp = Math.max(0, mob.hp - dmg);
           mob.hitFlash = 1;
-          if (skill.special === 'drain') totalDrained += Math.round(dmg * 0.5);
+          hitRec.amount = dmg;
+          hitRec.isCrit = isCrit;
+
+          if (skill.special === 'drain') totalDrained += Math.round(dmg * 0.38);
+          if (d.lifeStealPct > 0) totalDrained += Math.max(1, Math.round((dmg * d.lifeStealPct) / 100));
           if (skill.special === 'gold_steal') {
-            const stolen = 12 + mob.level * 4;
+            const stolen = 12 + mob.level * 3 + (eff.level - 1) * 4 + Math.round(d.luk * 0.5);
             player.gold += stolen;
-            addLine(`Merampas +${stolen} Gold dari ${mob.name}!`, 'loot');
+            addLine(`Pilfered +${stolen} Gold from ${mob.name}!`, 'loot');
+            hitRec.statusText = `+${stolen}G`;
           }
+          const scaleNote = eff.statFlatBonus > 0 && eff.scalingStat ? ` (+${eff.statFlatBonus} ${eff.scalingStat.toUpperCase()})` : '';
           addLine(
-            `${skill.name} menghantam ${mob.name}${isCrit ? ' (KRITIS!)' : ''} sebesar ${dmg} damage!`,
+            `${skill.name} Lv.${eff.level} hits ${mob.name}${isCrit ? ' (CRIT!)' : ''} for ${dmg} DMG${scaleNote}!`,
             'player'
           );
         }
 
-        if (skill.statusApply && mob.hp > 0 && Math.random() < skill.statusApply.chance) {
-          applyStatus(mob.statuses, skill.statusApply.type, skill.statusApply.turns, skill.statusApply.power);
-          addLine(`${mob.name} terkena efek ${STATUS_LABELS[skill.statusApply.type].name}!`, 'player');
+        if (eff.statusApply && mob.hp > 0) {
+          const res = tryApplyMobStatus(
+            mob,
+            eff.statusApply.type,
+            eff.statusApply.turns,
+            eff.statusApply.power,
+            eff.statusApply.chance
+          );
+          if (res.applied) {
+            const valText = formatStatusValue(eff.statusApply.type, eff.statusApply.power);
+            addLine(`${mob.name} afflicted with ${valText} (${eff.statusApply.turns}t)!`, 'player');
+            hitRec.statusText = hitRec.statusText ? `${hitRec.statusText} · ${valText}` : valText;
+          } else if (res.reason === 'immune') {
+            addLine(`${mob.name} resisted consecutive crowd control!`, 'system');
+            if (!hitRec.statusText) hitRec.statusText = 'CC Immune';
+          } else if (!eff.damageMult) {
+            addLine(`${mob.name} resisted ${STATUS_LABELS[eff.statusApply.type].name}.`, 'system');
+            hitRec.statusText = 'Resisted';
+          }
         }
 
-        if (skill.special === 'knockback' && mob.hp > 0) {
-          applyStatus(mob.statuses, 'stun', 1, 1);
-          addLine(`${mob.name} terhempas dan Pingsan 1 giliran!`, 'player');
-        }
+        skillHits.push(hitRec);
       });
 
       if (totalDrained > 0) {
         player.hp = Math.min(player.maxHp, player.hp + totalDrained);
-        addLine(`Menyerap +${totalDrained} HP dari energi musuh!`, 'player');
+        addLine(`Siphoned +${totalDrained} HP!`, 'player');
+        skillHits.push({ targetId: 'player', amount: totalDrained, isHeal: true, color: '#c084fc' });
       }
-      if (isStealth && targets.length > 0) {
+      if (isStealth && targets.length > 0 && eff.damageMult) {
         player.statuses = player.statuses.filter((s) => s.type !== 'stealth');
       }
-      gainWeaponMastery(player, world, d.weaponType, 9);
+      gainWeaponMastery(player, world, d.weaponType, 8);
       processDeaths();
     }
+
+    pushEvent({
+      actorSide: 'player',
+      actorId: 'player',
+      actorName: player.name,
+      label: `${skill.name} Lv.${eff.level}`,
+      motion,
+      vfx,
+      color: skill.color,
+      isAoe: skill.aoeRadius > 0 && !!eff.damageMult,
+      hits: skillHits,
+    });
   } else if (action.type === 'item') {
     const tpl = ITEM_TEMPLATES[action.templateId];
     if (!tpl || countItem(player, action.templateId) <= 0) {
       audio.error();
-      addLine('Item tidak tersedia!', 'system');
+      addLine('Item unavailable!', 'system');
       return { ...battle, log: newLog.slice(-40) };
     }
 
     if (tpl.utilityAction === 'smoke_bomb') {
       removeItemByTemplate(player, action.templateId, 1);
       audio.magic();
+      region.monsters = region.monsters.filter((m) => !m.id.endsWith('_pack'));
       aliveEnemies.forEach((m) => { m.alerted = false; });
-      pushLog(world, 'Melempar Bom Asap dan meloloskan diri dari pertempuran!', 'combat');
+      pushLog(world, 'Threw a Smoke Bomb and escaped cleanly from battle!', 'combat');
       return {
         ...battle,
         status: 'fled',
-        log: [...newLog, makeBattleLog('Bom Asap meledak! Anda berhasil kabur 100% aman!', 'system')].slice(-40),
+        log: [...newLog, makeBattleLog('Smoke Bomb detonated! Guaranteed 100% safe escape!', 'system')].slice(-40),
       };
     }
 
@@ -2259,25 +3588,50 @@ export function executeBattleAction(
       removeItemByTemplate(player, action.templateId, 1);
       audio.magic();
       const targets = tpl.throwable.aoeRadius > 0 ? aliveEnemies : [selectedTarget];
-      const baseDmg = Math.round(tpl.throwable.damage * (hasPassive(player, 'alchemist') ? 1.35 : 1));
+      const baseDmg = Math.round(tpl.throwable.damage * (hasPassive(player, 'alchemist') ? 1.2 : 1));
+      const itemHits: BattleAnimHit[] = [];
       targets.forEach((m) => {
         m.hp = Math.max(0, m.hp - baseDmg);
-        applyStatus(m.statuses, tpl.throwable!.status, 4, 11);
-        addLine(`${tpl.name} menghantam ${m.name} (-${baseDmg} HP & ${STATUS_LABELS[tpl.throwable!.status].name})!`, 'player');
+        const stRes = tryApplyMobStatus(m, tpl.throwable!.status, 3, 7, 0.75);
+        const stVal = stRes.applied ? formatStatusValue(tpl.throwable!.status, 7) : '';
+        addLine(`${tpl.name} blasts ${m.name} (-${baseDmg} HP${stVal ? ` & ${stVal}` : ''})!`, 'player');
+        itemHits.push({ targetId: m.id, amount: baseDmg, statusText: stVal || undefined });
+      });
+      pushEvent({
+        actorSide: 'player',
+        actorId: 'player',
+        actorName: player.name,
+        label: tpl.name,
+        motion: 'ranged',
+        vfx: tpl.throwable.damageType === 'fire' ? 'fire' : 'poison',
+        color: tpl.throwable.damageType === 'fire' ? '#f97316' : '#4ade80',
+        isAoe: tpl.throwable.aoeRadius > 0,
+        hits: itemHits,
       });
       processDeaths();
     } else {
-      // Potions, bandages, food
+      const prevHp = player.hp;
       const ok = useConsumableItem(player, world, action.templateId);
       if (ok) {
-        addLine(`${player.name} menggunakan ${tpl.name}.`, 'player');
+        const gainedHp = Math.max(0, Math.round(player.hp - prevHp));
+        const buffNote = tpl.applyBuff ? ` (${formatStatusValue(tpl.applyBuff.type, tpl.applyBuff.power)})` : '';
+        addLine(`${player.name} used ${tpl.name}${buffNote}.`, 'player');
+        pushEvent({
+          actorSide: 'player',
+          actorId: 'player',
+          actorName: player.name,
+          label: tpl.name,
+          motion: 'heal',
+          vfx: 'heal',
+          color: '#34d399',
+          hits: [{ targetId: 'player', amount: gainedHp || undefined, isHeal: gainedHp > 0, statusText: gainedHp > 0 ? undefined : (buffNote || tpl.name), color: '#34d399' }],
+        });
       } else {
         return { ...battle, log: newLog.slice(-40) };
       }
     }
   }
 
-  // Check victory after player action
   if (aliveEnemies.length === 0) {
     audio.levelUp();
     return {
@@ -2285,7 +3639,9 @@ export function executeBattleAction(
       isGuarding: false,
       status: 'victory',
       victorySummary: totalVictory,
-      log: [...newLog, makeBattleLog('KEMENANGAN! Seluruh musuh berhasil ditaklukkan!', 'loot')].slice(-40),
+      lastTurnEvents: turnEvents,
+      turnSeq: (battle.turnSeq || 0) + 1,
+      log: [...newLog, makeBattleLog('VICTORY! All enemies have been vanquished!', 'loot')].slice(-40),
     };
   }
 
@@ -2295,7 +3651,7 @@ export function executeBattleAction(
     if (a.turnsRemaining !== undefined) {
       a.turnsRemaining -= 1;
       if (a.turnsRemaining <= 0) {
-        addLine(`${a.name} kembali menjadi abu.`, 'ally');
+        addLine(`${a.name} crumbled back into ash.`, 'ally');
         return false;
       }
     }
@@ -2310,24 +3666,45 @@ export function executeBattleAction(
       allyDefensiveCover = true;
     }
 
-    // Support / Cleric heals injured player
-    if ((ally.jobId === 'cleric' || tactic === 'support') && player.hp < player.maxHp * 0.72) {
-      const heal = (ally.jobId === 'cleric' ? 28 : 16) + player.baseLevel * 3;
+    if ((ally.jobId === 'cleric' || tactic === 'support') && player.hp < player.maxHp * 0.7) {
+      const heal = (ally.jobId === 'cleric' ? 22 : 13) + player.baseLevel * 2;
       player.hp = Math.min(player.maxHp, player.hp + heal);
       audio.heal();
-      addLine(`${ally.name} menyembuhkan Anda sebesar +${heal} HP!`, 'ally');
+      addLine(`${ally.name} heals you for +${heal} HP!`, 'ally');
+      pushEvent({
+        actorSide: 'ally',
+        actorId: ally.id,
+        actorName: ally.name,
+        label: 'Party Mend',
+        motion: 'heal',
+        vfx: 'heal',
+        color: '#fde047',
+        hits: [{ targetId: 'player', amount: heal, isHeal: true, color: '#4ade80' }],
+      });
       if (ally.jobId === 'cleric') continue;
     }
 
     const tgt = aliveEnemies.find((e) => e.id === selectedTarget.id) || aliveEnemies[0];
-    const buffAtk = getStatusPower(ally.statuses, 'buff_str');
-    const mult = tactic === 'aggressive' ? 1.15 : tactic === 'defensive' ? 0.8 : 0.9;
-    const dmg = Math.max(4, Math.round((ally.atk + buffAtk) * mult - tgt.def * 0.45 + (Math.random() * 5 - 2)));
+    const allyAtkPct = getStatusPower(ally.statuses, 'buff_str');
+    const allyAtk = Math.round(ally.atk * (1 + allyAtkPct / 100));
+    const tgtDef = getEffectiveMobDef(tgt, false);
+    const mult = tactic === 'aggressive' ? 1.1 : tactic === 'defensive' ? 0.78 : 0.88;
+    const dmg = Math.max(4, Math.round(allyAtk * mult - tgtDef * 0.48 + (Math.random() * 5 - 2)));
     tgt.hp = Math.max(0, tgt.hp - dmg);
     addLine(
-      `${ally.name} [${tactic === 'aggressive' ? 'Agresif' : tactic === 'defensive' ? 'Bertahan' : 'Bantu'}] menyerang ${tgt.name} (-${dmg} HP)!`,
+      `${ally.name} [${tactic === 'aggressive' ? 'Aggressive' : tactic === 'defensive' ? 'Defensive' : 'Support'}] strikes ${tgt.name} (-${dmg} HP)!`,
       'ally'
     );
+    pushEvent({
+      actorSide: 'ally',
+      actorId: ally.id,
+      actorName: ally.name,
+      label: ally.range > 1 ? 'Ally Volley' : 'Ally Strike',
+      motion: ally.range > 1 ? 'ranged' : 'lunge',
+      vfx: ally.range > 1 ? 'arrow' : 'slash',
+      color: '#38bdf8',
+      hits: [{ targetId: tgt.id, amount: dmg }],
+    });
     processDeaths();
   }
 
@@ -2338,23 +3715,46 @@ export function executeBattleAction(
       isGuarding: false,
       status: 'victory',
       victorySummary: totalVictory,
-      log: [...newLog, makeBattleLog('KEMENANGAN! Party Anda menaklukkan seluruh musuh!', 'loot')].slice(-40),
+      lastTurnEvents: turnEvents,
+      turnSeq: (battle.turnSeq || 0) + 1,
+      log: [...newLog, makeBattleLog('VICTORY! Your party defeated all enemies!', 'loot')].slice(-40),
     };
   }
 
-  // === 3. ENEMY TURN PHASE ===
+  // Re-evaluate player derived stats after player's own buff skills this turn!
+  const liveD = getDerivedStats(player);
+
+  // === 3. ENEMY TURN PHASE (WITH TACTICAL DISRUPTIVE SKILLS) ===
   const playerStealthed = hasStatus(player.statuses, 'stealth');
   for (const mob of [...aliveEnemies]) {
     if (mob.hp <= 0) continue;
 
-    // Enemy DoTs
+    let dotTotal = 0;
+    const dotNames: string[] = [];
     mob.statuses.forEach((st) => {
       if (st.type === 'burn' || st.type === 'poison' || st.type === 'bleed') {
-        mob.hp = Math.max(0, mob.hp - st.power);
-        addLine(`${mob.name} menerima -${st.power} damage dari ${STATUS_LABELS[st.type].name}.`, 'player');
+        const cap = mob.tier === 'boss' ? Math.max(5, Math.round(mob.maxHp * 0.08)) : Math.max(6, Math.round(mob.maxHp * 0.14));
+        const tickDmg = Math.min(st.power, cap);
+        mob.hp = Math.max(0, mob.hp - tickDmg);
+        dotTotal += tickDmg;
+        dotNames.push(STATUS_LABELS[st.type].name);
+        addLine(`${mob.name} suffers -${tickDmg} HP from ${STATUS_LABELS[st.type].name}.`, 'player');
       }
       st.turns -= 1;
     });
+    if (dotTotal > 0) {
+      pushEvent({
+        actorSide: 'enemy',
+        actorId: mob.id,
+        actorName: mob.name,
+        label: dotNames.join('/'),
+        motion: 'dot',
+        vfx: 'poison',
+        color: '#fb923c',
+        hits: [{ targetId: mob.id, amount: dotTotal, statusText: dotNames[0], color: '#fb923c' }],
+      });
+    }
+
     const isStunned = hasStatus(mob.statuses, 'freeze') || hasStatus(mob.statuses, 'stun');
     const isSlowed = hasStatus(mob.statuses, 'slow');
     mob.statuses = mob.statuses.filter((s) => s.turns > 0);
@@ -2364,76 +3764,270 @@ export function executeBattleAction(
       continue;
     }
     if (isStunned) {
-      addLine(`${mob.name} tidak bisa bergerak (Beku/Pingsan)!`, 'system');
+      addLine(`${mob.name} is immobilized (Frozen/Stunned)!`, 'system');
+      pushEvent({
+        actorSide: 'enemy',
+        actorId: mob.id,
+        actorName: mob.name,
+        label: 'Stunned!',
+        motion: 'skip',
+        vfx: 'ice',
+        color: '#38bdf8',
+        hits: [{ targetId: mob.id, statusText: 'Frozen/Stunned', color: '#38bdf8' }],
+      });
       continue;
     }
-    if (isSlowed && battle.round % 2 === 0) {
-      addLine(`${mob.name} melambat dan melewatkan serangan giliran ini.`, 'system');
+    if (isSlowed && Math.random() < 0.28) {
+      addLine(`${mob.name} staggers from Slow and misses its turn!`, 'system');
+      pushEvent({
+        actorSide: 'enemy',
+        actorId: mob.id,
+        actorName: mob.name,
+        label: 'Slowed',
+        motion: 'skip',
+        vfx: 'impact',
+        color: '#94a3b8',
+        hits: [{ targetId: mob.id, statusText: 'Slowed', color: '#94a3b8' }],
+      });
       continue;
     }
 
     const tpl = MONSTER_TEMPLATES[mob.templateId];
-    const rawOff = mob.ai === 'caster' ? mob.mag : mob.atk;
-    const cursedMult = hasStatus(mob.statuses, 'curse') ? 0.78 : 1.0;
+    const mobSkill = pickMonsterTacticalSkill(mob, battle.round);
 
-    // Pick target: player (unless stealthed or ally tanks ~28% of hits)
+    // Self-buff tactical skill (e.g. Pack Howl +20% ATK, Granite Fortress +28% DEF)
+    if (mobSkill && mobSkill.selfBuff && mobSkill.damageMult === 0) {
+      applyStatus(mob.statuses, mobSkill.selfBuff.type, mobSkill.selfBuff.turns, mobSkill.selfBuff.power);
+      const valText = formatStatusValue(mobSkill.selfBuff.type, mobSkill.selfBuff.power);
+      addLine(`${mob.name} uses ${mobSkill.name}! (${valText}, ${mobSkill.selfBuff.turns}t)`, 'enemy');
+      pushEvent({
+        actorSide: 'enemy',
+        actorId: mob.id,
+        actorName: mob.name,
+        label: mobSkill.name,
+        motion: 'cast',
+        vfx: 'buff',
+        color: mobSkill.color,
+        hits: [{ targetId: mob.id, statusText: valText, color: mobSkill.color }],
+      });
+      continue;
+    }
+
+    const mobAtkBuffPct = getStatusPower(mob.statuses, 'buff_str');
+    const mobCursePct = getStatusPower(mob.statuses, 'curse');
+    const baseMobOff = mob.ai === 'caster' ? mob.mag : mob.atk;
+    const rawOff =
+      baseMobOff *
+      (1 + mobAtkBuffPct / 100) *
+      Math.max(0.55, 1 - mobCursePct / 100) *
+      (isSlowed ? 0.85 : 1.0) *
+      (mobSkill ? mobSkill.damageMult : 1.0);
+
+    const isSignature = !!mobSkill && (mob.tier === 'boss' || mob.tier === 'elite');
+    const actionLabel = mobSkill
+      ? mobSkill.name
+      : mob.ai === 'caster'
+        ? 'Enemy Spell'
+        : mob.tier === 'boss'
+          ? 'Boss Strike'
+          : 'Enemy Strike';
+    const mobMotion: BattleAnimEvent['motion'] = mobSkill
+      ? mobSkill.motion
+      : mob.ai === 'caster'
+        ? 'cast'
+        : mob.ai === 'ranged'
+          ? 'ranged'
+          : 'lunge';
+    const mobVfx: BattleVfxType = mobSkill
+      ? mobSkill.vfx
+      : mob.ai === 'caster'
+        ? 'dark'
+        : mob.ai === 'ranged'
+          ? 'arrow'
+          : mob.tier === 'boss'
+            ? 'impact'
+            : 'slash';
+    const mobColor = mobSkill
+      ? mobSkill.color
+      : mob.ai === 'caster'
+        ? '#c084fc'
+        : mob.tier === 'boss'
+          ? '#ef4444'
+          : '#fb7185';
+
     const aliveAllies = player.allies.filter((a) => a.hp > 0);
     const hitAlly =
+      !isSignature &&
+      !mobSkill?.isAoe &&
       !hasStatus(mob.statuses, 'taunt') &&
       aliveAllies.length > 0 &&
-      (playerStealthed || Math.random() < (allyDefensiveCover ? 0.45 : 0.25));
+      (playerStealthed || Math.random() < (allyDefensiveCover ? 0.42 : 0.25));
 
     if (hitAlly) {
       const al = aliveAllies[Math.floor(Math.random() * aliveAllies.length)];
-      const alMult = al.tactic === 'defensive' ? 0.7 : 1.0;
-      const dmg = Math.max(2, Math.round((rawOff * cursedMult - al.def * 0.5) * alMult));
+      const alMult = al.tactic === 'defensive' ? 0.8 : 1.0;
+      const dmg = Math.max(2, Math.round((rawOff - al.def * 0.5) * alMult));
       al.hp = Math.max(0, al.hp - dmg);
-      addLine(`${mob.name} menyerang ${al.name} sebesar ${dmg} damage!`, 'enemy');
+      addLine(`${mob.name} uses ${actionLabel} on ${al.name} for ${dmg} damage!`, 'enemy');
+      pushEvent({
+        actorSide: 'enemy',
+        actorId: mob.id,
+        actorName: mob.name,
+        label: actionLabel,
+        motion: mobMotion,
+        vfx: mobVfx,
+        color: mobColor,
+        hits: [{ targetId: al.id, amount: dmg }],
+      });
       if (al.hp <= 0) {
-        addLine(`${al.name} tumbang dalam pertempuran!`, 'enemy');
+        addLine(`${al.name} fell in battle!`, 'enemy');
       }
     } else if (!playerStealthed) {
-      if (Math.random() * 100 < d.dodgeChance) {
-        addLine(`Anda berhasil MENGHINDAR dari serangan ${mob.name}!`, 'player');
+      if (!isSignature && Math.random() * 100 < liveD.dodgeChance) {
+        addLine(`You DODGED ${mob.name}'s ${actionLabel}!`, 'player');
+        pushEvent({
+          actorSide: 'enemy',
+          actorId: mob.id,
+          actorName: mob.name,
+          label: 'Missed!',
+          motion: mobMotion,
+          vfx: mobVfx,
+          color: mobColor,
+          hits: [{ targetId: 'player', isMiss: true, statusText: 'DODGE!', color: '#4ade80' }],
+        });
         continue;
       }
 
-      let dmg = Math.max(2, Math.round(rawOff * cursedMult - d.def * 0.54 + (Math.random() * 4 - 2)));
-      if (isGuarding) dmg = Math.max(1, Math.round(dmg * 0.55));
-      if (allyDefensiveCover) dmg = Math.max(1, Math.round(dmg * 0.8));
-      if (hasPassive(player, 'knight') && mob.ai !== 'caster') {
-        dmg = Math.max(1, Math.round(dmg * 0.85));
+      // Armor-Piercing / Defense Ignore roll (mobs sometimes bypass % + flat player DEF!)
+      const basePierceChance =
+        mob.tier === 'boss' ? 0.48 : mob.tier === 'elite' ? 0.38 : 0.26;
+      const archetypePierceBonus =
+        (mobSkill ? 0.12 : 0) +
+        (mob.ai === 'ranged' || mob.ai === 'caster' || tpl?.isUndead ? 0.06 : 0);
+      const isArmorPierce = liveD.def > 0 && Math.random() < Math.min(0.75, basePierceChance + archetypePierceBonus);
+
+      let piercePct = 0;
+      let pierceFlat = 0;
+      let totalDefIgnored = 0;
+      let effectiveDef = liveD.def;
+      if (isArmorPierce) {
+        piercePct = mob.tier === 'boss' ? 45 : mob.tier === 'elite' ? 35 : 25;
+        pierceFlat = mob.tier === 'boss' ? 7 : mob.tier === 'elite' ? 5 : 3;
+        totalDefIgnored = Math.min(liveD.def, Math.round(liveD.def * (piercePct / 100)) + pierceFlat);
+        effectiveDef = Math.max(0, liveD.def - totalDefIgnored);
       }
 
-      // Shield absorb
+      let dmg = Math.max(3, Math.round(rawOff - effectiveDef * 0.46 + (Math.random() * 4 - 2)));
+      if (isGuarding) dmg = Math.max(2, Math.round(dmg * 0.75));
+      if (allyDefensiveCover) dmg = Math.max(2, Math.round(dmg * 0.88));
+      if (hasPassive(player, 'knight') && mob.ai !== 'caster') {
+        dmg = Math.max(2, Math.round(dmg * 0.9));
+      }
+
+      let blockedAll = false;
       const shieldSt = player.statuses.find((s) => s.type === 'shield');
       if (shieldSt && shieldSt.power > 0) {
         const absorbed = Math.min(shieldSt.power, dmg);
         shieldSt.power -= absorbed;
         dmg -= absorbed;
+        if (dmg <= 0) blockedAll = true;
         if (shieldSt.power <= 0) {
           player.statuses = player.statuses.filter((s) => s.type !== 'shield');
         }
       }
 
+      const evtHits: BattleAnimHit[] = [];
+      const extraTags: string[] = [];
+
+      if (isArmorPierce && totalDefIgnored > 0) {
+        extraTags.push(`PIERCE -${totalDefIgnored} DEF`);
+      }
+
       if (dmg > 0) {
         player.hp = Math.max(0, player.hp - dmg);
         audio.hit();
-        addLine(`${mob.name} menyerang Anda sebesar ${dmg} damage!`, 'enemy');
+        if (isArmorPierce && totalDefIgnored > 0) {
+          addLine(
+            `${mob.name} lands a PIERCING ${actionLabel} (ignores ${piercePct}% + ${pierceFlat} DEF = -${totalDefIgnored} DEF) for ${dmg} damage!`,
+            'enemy'
+          );
+        } else {
+          addLine(`${mob.name} uses ${actionLabel} for ${dmg} damage!`, 'enemy');
+        }
+        if (mobSkill?.lifestealPct) {
+          const mHeal = Math.max(3, Math.round((dmg * mobSkill.lifestealPct) / 100));
+          mob.hp = Math.min(mob.maxHp, mob.hp + mHeal);
+          addLine(`${mob.name} leeched +${mHeal} HP!`, 'enemy');
+          evtHits.push({ targetId: mob.id, amount: mHeal, isHeal: true, color: '#c084fc' });
+        }
       } else {
-        addLine(`Perisai Anda menahan seluruh serangan ${mob.name}!`, 'player');
+        addLine(`Your Shield absorbed ${mob.name}'s ${actionLabel}!`, 'player');
       }
 
-      if (tpl?.statusOnHit && Math.random() < tpl.statusOnHit.chance) {
-        applyStatus(player.statuses, tpl.statusOnHit.type, tpl.statusOnHit.turns, tpl.statusOnHit.power);
-        addLine(`Anda terkena status ${STATUS_LABELS[tpl.statusOnHit.type].name}!`, 'enemy');
+      // Disruptive MP Drain from caster/boss skills
+      if (mobSkill?.drainMp && player.mp > 0) {
+        const drained = Math.min(player.mp, mobSkill.drainMp);
+        player.mp = Math.max(0, player.mp - drained);
+        extraTags.push(`-${drained} MP`);
+        addLine(`${mob.name}'s ${mobSkill.name} drained -${drained} MP!`, 'enemy');
       }
+
+      // Disruptive Status Effect from tactical skill OR monster's basic statusOnHit
+      const statusSpec = mobSkill?.statusApply || tpl?.statusOnHit;
+      if (statusSpec) {
+        const isHardCC = statusSpec.type === 'stun' || statusSpec.type === 'freeze';
+        // Fair anti-stunlock: never apply Stun/Freeze if player was stunned last turn or is guarding
+        const canApplyCC = !isHardCC || (!playerWasHardCC && !isGuarding && !hasStatus(player.statuses, 'stun') && !hasStatus(player.statuses, 'freeze'));
+        const chance = mobSkill?.statusApply ? statusSpec.chance : statusSpec.chance * 0.72;
+        if (canApplyCC && Math.random() < chance) {
+          const pTurns = isHardCC ? 1 : Math.min(3, statusSpec.turns);
+          applyStatus(player.statuses, statusSpec.type, pTurns, statusSpec.power);
+          const valText = formatStatusValue(statusSpec.type, statusSpec.power);
+          extraTags.push(valText);
+          addLine(`Afflicted with ${valText} (${pTurns}t)!`, 'enemy');
+        }
+      }
+
+      evtHits.unshift({
+        targetId: 'player',
+        amount: dmg > 0 ? dmg : undefined,
+        isBlock: blockedAll || isGuarding,
+        statusText: blockedAll
+          ? 'BLOCKED!'
+          : extraTags.length > 0
+            ? extraTags.join(' · ')
+            : isGuarding
+              ? 'Guard -25%'
+              : undefined,
+        color: blockedAll ? '#60a5fa' : '#f87171',
+      });
+
+      pushEvent({
+        actorSide: 'enemy',
+        actorId: mob.id,
+        actorName: mob.name,
+        label: actionLabel,
+        motion: mobMotion,
+        vfx: mobVfx,
+        color: mobColor,
+        isAoe: !!mobSkill?.isAoe,
+        hits: evtHits,
+      });
     } else {
-      addLine(`${mob.name} kebingungan mencari keberadaan Anda (Siluman)!`, 'system');
+      addLine(`${mob.name} lost track of you in Stealth!`, 'system');
+      pushEvent({
+        actorSide: 'enemy',
+        actorId: mob.id,
+        actorName: mob.name,
+        label: 'Lost Target',
+        motion: 'skip',
+        vfx: 'flee',
+        color: '#818cf8',
+        hits: [{ targetId: 'player', isMiss: true, statusText: 'Stealth', color: '#818cf8' }],
+      });
     }
   }
 
-  // Remove dead allies (if party NPC fell in battle, return them injured to Desa Valdris)
   const fallenNpcs = player.allies.filter((a) => a.hp <= 0 && a.kind === 'party_npc');
   fallenNpcs.forEach((fn) => {
     const freshTownNpcs = createInitialRegions().desa_awal.npcs;
@@ -2444,20 +4038,22 @@ export function executeBattleAction(
   });
   player.allies = player.allies.filter((a) => a.hp > 0);
 
-  // === 4. END-OF-ROUND TICKS ===
-  // Cooldowns & natural MP/Stamina regen
+  // === 4. END-OF-ROUND TICKS & PASSIVE REGEN ===
   Object.keys(player.cooldowns).forEach((k) => {
     if (player.cooldowns[k] > 0) player.cooldowns[k] -= 1;
   });
   player.stamina = Math.min(player.maxStamina, player.stamina + 6);
-  const mpRegen = (hasPassive(player, 'mage') ? 3 : 1) + Math.floor(d.wis / 10);
+  const mpRegen = (hasPassive(player, 'mage') ? 2 : 1) + Math.floor(liveD.wis / 14) + liveD.flatMpRegen;
   player.mp = Math.min(player.maxMp, player.mp + mpRegen);
+  if (liveD.flatHpRegen > 0 && player.hp > 0 && player.hp < player.maxHp) {
+    player.hp = Math.min(player.maxHp, player.hp + liveD.flatHpRegen);
+  }
 
-  // Player status ticks
   player.statuses.forEach((st) => {
     if (st.type === 'burn' || st.type === 'poison' || st.type === 'bleed') {
-      player.hp = Math.max(0, player.hp - st.power);
-      addLine(`Anda menerima -${st.power} HP dari ${STATUS_LABELS[st.type].name}.`, 'enemy');
+      const tickDmg = Math.min(st.power, Math.max(4, Math.round(player.maxHp * 0.1)));
+      player.hp = Math.max(0, player.hp - tickDmg);
+      addLine(`You take -${tickDmg} HP from ${STATUS_LABELS[st.type].name}.`, 'enemy');
     }
     st.turns -= 1;
   });
@@ -2467,7 +4063,6 @@ export function executeBattleAction(
     a.statuses = a.statuses.filter((s) => s.turns > 0);
   });
 
-  // World clock advances gently per battle round
   world.turn += 1;
   world.minute += 6;
   if (world.minute >= 60) {
@@ -2475,14 +4070,15 @@ export function executeBattleAction(
     world.hour = (world.hour + 1) % 24;
   }
 
-  // Final status check
   if (player.hp <= 0) {
     return {
       ...battle,
       round: battle.round + 1,
       isGuarding: false,
       status: 'defeat',
-      log: [...newLog, makeBattleLog('Anda tumbang dalam pertempuran...', 'enemy')].slice(-40),
+      lastTurnEvents: turnEvents,
+      turnSeq: (battle.turnSeq || 0) + 1,
+      log: [...newLog, makeBattleLog('You fell in battle...', 'enemy')].slice(-40),
     };
   }
 
@@ -2494,7 +4090,9 @@ export function executeBattleAction(
       isGuarding: false,
       status: 'victory',
       victorySummary: totalVictory,
-      log: [...newLog, makeBattleLog('KEMENANGAN! Seluruh musuh telah dikalahkan!', 'loot')].slice(-40),
+      lastTurnEvents: turnEvents,
+      turnSeq: (battle.turnSeq || 0) + 1,
+      log: [...newLog, makeBattleLog('VICTORY! All enemies have been defeated!', 'loot')].slice(-40),
     };
   }
 
@@ -2508,6 +4106,8 @@ export function executeBattleAction(
     round: battle.round + 1,
     isGuarding,
     victorySummary: totalVictory,
+    lastTurnEvents: turnEvents,
+    turnSeq: (battle.turnSeq || 0) + 1,
     log: newLog.slice(-40),
   };
 }
@@ -2516,8 +4116,8 @@ export function respawnPlayerInTown(player: PlayerState, world: WorldState) {
   const lostGold = Math.round(player.gold * 0.12);
   player.gold = Math.max(0, player.gold - lostGold);
   player.regionId = 'desa_awal';
-  player.x = 13;
-  player.y = 11;
+  player.x = TOWN_SPAWN_X;
+  player.y = TOWN_SPAWN_Y;
   const d = getDerivedStats(player);
   player.hp = Math.round(d.maxHp * 0.8);
   player.mp = Math.round(d.maxMp * 0.8);
@@ -2526,25 +4126,25 @@ export function respawnPlayerInTown(player: PlayerState, world: WorldState) {
   player.thirst = Math.max(60, player.thirst);
   player.statuses = [];
   repositionAlliesNearPlayer(player, world.regions.desa_awal);
-  pushLog(world, `Anda diselamatkan kembali ke Desa Valdris (kehilangan ${lostGold} Gold biaya perawatan).`, 'system');
+  pushLog(world, `Rescued back to Valdris Village (paid ${lostGold} Gold in recovery fees).`, 'system');
 }
 
 export const STATUS_LABELS: Record<StatusEffectType, { name: string; color: string; isDebuff: boolean }> = {
-  burn: { name: 'Terbakar', color: '#f97316', isDebuff: true },
-  poison: { name: 'Racun', color: '#4ade80', isDebuff: true },
-  freeze: { name: 'Beku', color: '#38bdf8', isDebuff: true },
-  bleed: { name: 'Berdarah', color: '#ef4444', isDebuff: true },
-  stun: { name: 'Pingsan', color: '#facc15', isDebuff: true },
-  slow: { name: 'Lambat', color: '#94a3b8', isDebuff: true },
-  curse: { name: 'Kutukan', color: '#a855f7', isDebuff: true },
-  armor_break: { name: 'Zirah Retak', color: '#fb923c', isDebuff: true },
-  taunt: { name: 'Terpancing', color: '#eab308', isDebuff: true },
-  shield: { name: 'Perisai', color: '#60a5fa', isDebuff: false },
-  stealth: { name: 'Siluman', color: '#818cf8', isDebuff: false },
-  rage: { name: 'Amukan', color: '#ef4444', isDebuff: false },
-  buff_str: { name: 'STR+', color: '#f87171', isDebuff: false },
-  buff_def: { name: 'DEF+', color: '#60a5fa', isDebuff: false },
-  buff_agi: { name: 'AGI+', color: '#4ade80', isDebuff: false },
-  buff_int: { name: 'INT+', color: '#c084fc', isDebuff: false },
-  night_vision: { name: 'Mata Malam', color: '#fde047', isDebuff: false },
+  burn: { name: 'Burn', color: '#f97316', isDebuff: true },
+  poison: { name: 'Poison', color: '#4ade80', isDebuff: true },
+  freeze: { name: 'Frozen', color: '#38bdf8', isDebuff: true },
+  bleed: { name: 'Bleed', color: '#ef4444', isDebuff: true },
+  stun: { name: 'Stunned', color: '#facc15', isDebuff: true },
+  slow: { name: 'Slow', color: '#94a3b8', isDebuff: true },
+  curse: { name: 'Curse (-ATK/MAG%)', color: '#a855f7', isDebuff: true },
+  armor_break: { name: 'Sunder (-DEF%)', color: '#fb923c', isDebuff: true },
+  taunt: { name: 'Taunted', color: '#eab308', isDebuff: true },
+  shield: { name: 'Shield (HP)', color: '#60a5fa', isDebuff: false },
+  stealth: { name: 'Stealth', color: '#818cf8', isDebuff: false },
+  rage: { name: 'Fury (+ATK%)', color: '#ef4444', isDebuff: false },
+  buff_str: { name: 'ATK +%', color: '#f87171', isDebuff: false },
+  buff_def: { name: 'DEF +%', color: '#60a5fa', isDebuff: false },
+  buff_agi: { name: 'AGI/Dodge +%', color: '#4ade80', isDebuff: false },
+  buff_int: { name: 'MAG +%', color: '#c084fc', isDebuff: false },
+  night_vision: { name: 'Night Vision', color: '#fde047', isDebuff: false },
 };

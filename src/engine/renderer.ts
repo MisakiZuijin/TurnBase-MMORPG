@@ -9,6 +9,7 @@ import {
 } from '../types/game';
 import { getSpriteCanvas } from './sprites';
 import { hasPassive, hasStatus } from './gameLogic';
+import { computeIdleTransform, drawIdleQuirkVfx } from './idleAnim';
 
 export const TILE_W = 54;
 export const TILE_H = 38;
@@ -28,6 +29,9 @@ export interface AmbientParticle {
 export interface RenderContextState {
   cameraX: number;
   cameraY: number;
+  playerVisualX: number | null;
+  playerVisualY: number | null;
+  playerVisualRegionId: string | null;
   shake: number;
   particles: AmbientParticle[];
   floatingTexts: FloatingText[];
@@ -42,6 +46,9 @@ export function createRenderState(): RenderContextState {
   return {
     cameraX: 0,
     cameraY: 0,
+    playerVisualX: null,
+    playerVisualY: null,
+    playerVisualRegionId: null,
     shake: 0,
     particles: [],
     floatingTexts: [],
@@ -74,14 +81,20 @@ function getBiomeFloorColors(biome: RegionState['biome']) {
       return { grassA: '#3f5f32', grassB: '#38562c', dirt: '#8c6f4b', stone: '#68635c' };
     case 'meadow':
       return { grassA: '#436d33', grassB: '#3a612c', dirt: '#8c704a', stone: '#6b6760' };
+    case 'coast':
+      return { grassA: '#c2a76f', grassB: '#b59961', dirt: '#9e8250', stone: '#7d7a72' };
     case 'forest':
       return { grassA: '#26422c', grassB: '#1f3724', dirt: '#5c4b37', stone: '#4c4b4e' };
     case 'mist':
       return { grassA: '#3a5450', grassB: '#314946', dirt: '#69665e', stone: '#5b6469' };
+    case 'canyon':
+      return { grassA: '#8b4d33', grassB: '#7a412a', dirt: '#a66542', stone: '#6b483d' };
     case 'ruins':
       return { grassA: '#35373d', grassB: '#2d2f35', dirt: '#494542', stone: '#494b54' };
     case 'swamp':
       return { grassA: '#2f452d', grassB: '#263925', dirt: '#524938', stone: '#464d47' };
+    case 'desert':
+      return { grassA: '#c9a259', grassB: '#bd964c', dirt: '#ad823e', stone: '#8a7657' };
     case 'snow':
       return { grassA: '#a5becd', grassB: '#97b2c2', dirt: '#768996', stone: '#687a87' };
     case 'volcano':
@@ -292,16 +305,39 @@ export function renderHD2DWorld(
   const region = world.regions[player.regionId];
   ctx.imageSmoothingEnabled = false;
 
+  // Smooth tile-to-tile player interpolation (no blinking/snapping between steps)
+  if (
+    rc.playerVisualX === null ||
+    rc.playerVisualY === null ||
+    rc.playerVisualRegionId !== player.regionId ||
+    Math.hypot(player.x - rc.playerVisualX, player.y - rc.playerVisualY) > 2.2
+  ) {
+    rc.playerVisualX = player.x;
+    rc.playerVisualY = player.y;
+    rc.playerVisualRegionId = player.regionId;
+  } else {
+    const moveT = 1 - Math.exp(-16 * dt);
+    rc.playerVisualX += (player.x - rc.playerVisualX) * moveT;
+    rc.playerVisualY += (player.y - rc.playerVisualY) * moveT;
+    if (Math.hypot(player.x - rc.playerVisualX, player.y - rc.playerVisualY) < 0.015) {
+      rc.playerVisualX = player.x;
+      rc.playerVisualY = player.y;
+    }
+  }
+  const pVisX = rc.playerVisualX;
+  const pVisY = rc.playerVisualY;
+  const stepDistRemaining = Math.hypot(player.x - pVisX, player.y - pVisY);
+
   // Smooth camera tracking
-  const targetCamX = (isTitleBackdrop ? 13.5 : player.x + 0.5) * TILE_W - width / 2 + (isTitleBackdrop ? Math.sin(time * 0.25) * 90 : 0);
-  const targetCamY = (isTitleBackdrop ? 10.5 : player.y + 0.5) * TILE_H - height / 2 + (isTitleBackdrop ? Math.cos(time * 0.2) * 35 : 0);
+  const targetCamX = (isTitleBackdrop ? 20.0 : pVisX + 0.5) * TILE_W - width / 2 + (isTitleBackdrop ? Math.sin(time * 0.25) * 110 : 0);
+  const targetCamY = (isTitleBackdrop ? 15.0 : pVisY + 0.5) * TILE_H - height / 2 + (isTitleBackdrop ? Math.cos(time * 0.2) * 45 : 0);
   const maxCamX = Math.max(0, region.width * TILE_W - width);
   const maxCamY = Math.max(0, region.height * TILE_H - height);
   const clampedX = region.width * TILE_W > width ? Math.max(-40, Math.min(maxCamX + 40, targetCamX)) : (region.width * TILE_W - width) / 2;
   const clampedY = region.height * TILE_H > height ? Math.max(-40, Math.min(maxCamY + 40, targetCamY)) : (region.height * TILE_H - height) / 2;
 
-  rc.cameraX += (clampedX - rc.cameraX) * Math.min(1, dt * 8);
-  rc.cameraY += (clampedY - rc.cameraY) * Math.min(1, dt * 8);
+  rc.cameraX += (clampedX - rc.cameraX) * Math.min(1, dt * 10);
+  rc.cameraY += (clampedY - rc.cameraY) * Math.min(1, dt * 10);
 
   if (rc.shake > 0.1) {
     rc.shake *= Math.pow(0.001, dt);
@@ -464,7 +500,7 @@ export function renderHD2DWorld(
     });
   });
 
-  // Resource Nodes
+  // Resource Nodes (with animated pulsing ground ring marker so players recognize road materials)
   region.resources.forEach((r) => {
     if (r.depletedTurns > 0) return;
     if (!isTitleBackdrop && !region.explored[r.y]?.[r.x]) return;
@@ -478,11 +514,60 @@ export function renderHD2DWorld(
             : r.kind === 'obsidian_ore'
               ? 'res_obsidian'
               : 'res_ore';
+    const ringColors =
+      r.kind === 'herb'
+        ? { stroke: '#4ade80', fill: 'rgba(74, 222, 128, 0.22)', glow: '#86efac' }
+        : r.kind === 'swamp_herb'
+          ? { stroke: '#a3e635', fill: 'rgba(163, 230, 53, 0.22)', glow: '#d9f99d' }
+          : r.kind === 'obsidian_ore'
+            ? { stroke: '#38bdf8', fill: 'rgba(56, 189, 248, 0.22)', glow: '#bae6fd' }
+            : r.kind === 'ore'
+              ? { stroke: '#fbbf24', fill: 'rgba(251, 191, 36, 0.22)', glow: '#fde68a' }
+              : { stroke: '#fb923c', fill: 'rgba(251, 146, 60, 0.22)', glow: '#fed7aa' };
     queue.push({
       sortY: r.y + 0.52,
       draw: () => {
+        const cx = r.x * TILE_W + TILE_W / 2;
+        const cy = r.y * TILE_H + TILE_H - 9;
+        const phase = time * 3.2 + r.x * 0.7 + r.y * 1.1;
+        const pulse = 0.5 + 0.5 * Math.sin(phase);
+        const ripple = (time * 0.85 + (r.x * 0.23 + r.y * 0.31)) % 1;
+
+        ctx.save();
+        // Expanding soft ripple ring
+        ctx.strokeStyle = ringColors.stroke;
+        ctx.globalAlpha = (1 - ripple) * 0.65;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, 12 + ripple * 11, 5 + ripple * 5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Steady glowing ground marker circle directly beneath material
+        ctx.globalAlpha = 0.72 + pulse * 0.28;
+        ctx.fillStyle = ringColors.fill;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, 14 + pulse * 1.6, 6.2 + pulse * 0.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = ringColors.stroke;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+
+        // Gentle bobbing material sprite above the ring
+        const bobY = Math.sin(phase) * 1.4;
         const sp = getSpriteCanvas(key);
-        ctx.drawImage(sp, r.x * TILE_W + 9, r.y * TILE_H + 2, 36, 32);
+        ctx.globalAlpha = 1;
+        ctx.drawImage(sp, r.x * TILE_W + 9, r.y * TILE_H + 1 + bobY, 36, 32);
+
+        // Two subtle rising sparkle motes
+        ctx.fillStyle = ringColors.glow;
+        for (let i = 0; i < 2; i++) {
+          const mp = (time * 0.9 + i * 0.5 + r.x * 0.19) % 1;
+          const mx = cx + Math.sin(phase + i * 3.1) * 9;
+          const my = cy - 4 - mp * 20;
+          ctx.globalAlpha = Math.sin(mp * Math.PI) * 0.85;
+          ctx.fillRect(mx - 1, my - 1, 2.2, 2.2);
+        }
+        ctx.restore();
       },
     });
   });
@@ -506,55 +591,82 @@ export function renderHD2DWorld(
           ctx.fillStyle = '#fbbf24';
           ctx.font = 'bold 10px "JetBrains Mono", monospace';
           ctx.textAlign = 'center';
-          ctx.fillText(c.tier === 'ancient' ? 'KUNO' : 'KUNCI', px + TILE_W / 2, py - 4);
+          ctx.fillText(c.tier === 'ancient' ? 'ANCIENT' : 'LOCKED', px + TILE_W / 2, py - 4);
         }
       },
     });
   });
 
   // NPCs
-  region.npcs.forEach((npc) => {
+  region.npcs.forEach((npc, npcIdx) => {
     if (!isTitleBackdrop && !region.explored[npc.y]?.[npc.x]) return;
     queue.push({
       sortY: npc.y + 0.65,
       draw: () => {
         const px = npc.x * TILE_W;
         const py = npc.y * TILE_H;
-        const bob = Math.sin(time * 3 + npc.x) * 1.5;
+        const cx = px + TILE_W / 2;
+        const footY = py + TILE_H - 5;
+        const idle = computeIdleTransform('npc', npc.spriteKey, time, npcIdx * 7 + npc.x * 3 + npc.y);
+
         ctx.fillStyle = 'rgba(0,0,0,0.36)';
         ctx.beginPath();
-        ctx.ellipse(px + TILE_W / 2, py + TILE_H - 6, 14, 6, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, footY, 14 * idle.shadowScaleX, 6, 0, 0, Math.PI * 2);
         ctx.fill();
+
         const sp = getSpriteCanvas(npc.spriteKey);
-        ctx.drawImage(sp, px + 7, py + TILE_H - 48 + bob, 40, 44);
+        const w = 40;
+        const h = 44;
+        ctx.save();
+        ctx.translate(cx + idle.offsetX * w, footY + idle.offsetY * h);
+        ctx.rotate(idle.tiltRad);
+        ctx.scale(idle.scaleX, idle.scaleY);
+        ctx.drawImage(sp, -w / 2, -h, w, h);
+        ctx.restore();
+
         // Clean label above NPC
         ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
         const tag = npc.role === 'adventurer' ? `${npc.name} [Party]` : npc.title.split(' ')[0];
         ctx.fillStyle = 'rgba(13, 11, 9, 0.78)';
         const tw = ctx.measureText(tag).width + 10;
-        ctx.fillRect(px + TILE_W / 2 - tw / 2, py - 24, tw, 15);
+        ctx.fillRect(cx - tw / 2, py - 24, tw, 15);
         ctx.fillStyle = npc.role === 'adventurer' ? '#38bdf8' : '#fbbf24';
-        ctx.fillText(tag, px + TILE_W / 2, py - 13);
+        ctx.fillText(tag, cx, py - 13);
       },
     });
   });
 
   // Party Allies & Summoned Skeletons
   if (!isTitleBackdrop) {
-    player.allies.forEach((al) => {
+    player.allies.forEach((al, alIdx) => {
       queue.push({
         sortY: al.y + 0.68,
         draw: () => {
           const px = al.x * TILE_W;
           const py = al.y * TILE_H;
-          const bob = Math.sin(time * 4 + al.x) * 1.5;
+          const cx = px + TILE_W / 2;
+          const footY = py + TILE_H - 5;
+          const idle = computeIdleTransform('ally', al.spriteKey, time, alIdx * 13 + 19);
+
           ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
           ctx.beginPath();
-          ctx.ellipse(px + TILE_W / 2, py + TILE_H - 6, 16, 7, 0, 0, Math.PI * 2);
+          ctx.ellipse(cx, footY, 16 * idle.shadowScaleX, 7, 0, 0, Math.PI * 2);
           ctx.fill();
+
           const sp = getSpriteCanvas(al.spriteKey);
-          ctx.drawImage(sp, px + 7, py + TILE_H - 48 + bob, 40, 44);
+          const w = 40;
+          const h = 44;
+          const drawCx = cx + idle.offsetX * w;
+          const drawFootY = footY + idle.offsetY * h;
+          ctx.save();
+          ctx.translate(drawCx, drawFootY);
+          ctx.rotate(idle.tiltRad);
+          ctx.scale(idle.scaleX, idle.scaleY);
+          ctx.drawImage(sp, -w / 2, -h, w, h);
+          ctx.restore();
+          drawIdleQuirkVfx(ctx, idle, drawCx, drawFootY, w, h, 1);
+
           // Mini HP bar
           const pct = Math.max(0, al.hp / al.maxHp);
           ctx.fillStyle = '#09090b';
@@ -567,7 +679,7 @@ export function renderHD2DWorld(
   }
 
   // Monsters
-  region.monsters.forEach((mob) => {
+  region.monsters.forEach((mob, mobIdx) => {
     if (!isTitleBackdrop && !region.explored[mob.y]?.[mob.x]) return;
     if (mob.hitFlash > 0) mob.hitFlash = Math.max(0, mob.hitFlash - dt * 5);
     queue.push({
@@ -575,37 +687,54 @@ export function renderHD2DWorld(
       draw: () => {
         const px = mob.x * TILE_W;
         const py = mob.y * TILE_H;
-        const bob = Math.sin(time * 4.2 + mob.x * 2) * 2;
+        const cx = px + TILE_W / 2;
+        const footY = py + TILE_H - 5;
         const scale = mob.tier === 'boss' ? 1.32 : mob.tier === 'elite' ? 1.12 : 1.0;
+        const isFrozen = hasStatus(mob.statuses, 'freeze');
+        const idle = computeIdleTransform(
+          'monster',
+          mob.spriteKey,
+          time,
+          mobIdx * 11 + mob.level * 5 + 3,
+          { frozen: isFrozen, isBoss: mob.tier === 'boss' }
+        );
 
         // Elite/Boss glowing aura ring on ground
         if (mob.tier === 'boss' || mob.tier === 'elite') {
           ctx.strokeStyle = mob.tier === 'boss' ? '#ef4444' : '#c084fc';
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.ellipse(px + TILE_W / 2, py + TILE_H - 6, 19 * scale, 8 * scale, 0, 0, Math.PI * 2);
+          ctx.ellipse(cx, footY, 19 * scale, 8 * scale, 0, 0, Math.PI * 2);
           ctx.stroke();
         }
 
         ctx.fillStyle = 'rgba(0,0,0,0.38)';
         ctx.beginPath();
-        ctx.ellipse(px + TILE_W / 2, py + TILE_H - 6, 15 * scale, 6 * scale, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, footY, 15 * scale * idle.shadowScaleX, 6 * scale, 0, 0, Math.PI * 2);
         ctx.fill();
 
         const sp = getSpriteCanvas(mob.spriteKey);
         const w = 42 * scale;
         const h = 44 * scale;
+        const drawCx = cx + idle.offsetX * w;
+        const drawFootY = footY + idle.offsetY * h;
+
         ctx.save();
         if (mob.hitFlash > 0.1) {
           ctx.filter = 'brightness(2.5)';
         }
-        ctx.drawImage(sp, px + (TILE_W - w) / 2, py + TILE_H - h - 4 + bob, w, h);
+        ctx.translate(drawCx, drawFootY);
+        ctx.rotate(idle.tiltRad);
+        ctx.scale(idle.scaleX, idle.scaleY);
+        ctx.drawImage(sp, -w / 2, -h, w, h);
         ctx.restore();
+
+        drawIdleQuirkVfx(ctx, idle, drawCx, drawFootY, w, h, 1);
 
         // HP bar + level
         const pct = Math.max(0, mob.hp / mob.maxHp);
         const barW = mob.tier === 'boss' ? 50 : 38;
-        const bx = px + (TILE_W - barW) / 2;
+        const bx = cx - barW / 2;
         const by = py - (mob.tier === 'boss' ? 24 : 14);
         ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
         ctx.fillRect(bx - 1, by - 1, barW + 2, 7);
@@ -616,54 +745,74 @@ export function renderHD2DWorld(
           ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'center';
           ctx.fillStyle = mob.tier === 'boss' ? '#fbbf24' : '#e879f9';
-          ctx.fillText(mob.tier === 'boss' ? `BOSS Lv.${mob.level}` : `ELITE Lv.${mob.level}`, px + TILE_W / 2, by - 4);
+          ctx.fillText(mob.tier === 'boss' ? `BOSS Lv.${mob.level}` : `ELITE Lv.${mob.level}`, cx, by - 4);
         }
       },
     });
   });
 
-  // Player Billboard
+  // Player Billboard (Grounded Breathing + Smooth Step Glide + Unique Per-Job Idle!)
   if (!isTitleBackdrop) {
     if (player.hitFlash > 0) player.hitFlash = Math.max(0, player.hitFlash - dt * 5);
     queue.push({
-      sortY: player.y + 0.72,
+      sortY: pVisY + 0.72,
       draw: () => {
-        const px = player.x * TILE_W;
-        const py = player.y * TILE_H;
-        const bob = Math.sin(time * 4.5) * 1.6;
+        const px = pVisX * TILE_W;
+        const py = pVisY * TILE_H;
+        const cx = px + TILE_W / 2;
+        const footY = py + TILE_H - 5;
         const isStealth = hasStatus(player.statuses, 'stealth');
         const hasShield = hasStatus(player.statuses, 'shield');
+        const isFrozen = hasStatus(player.statuses, 'freeze');
+        const facingSign: 1 | -1 = player.facing === 'left' ? -1 : 1;
+        const idle = computeIdleTransform('job', `job_${player.activeJob}`, time, 7, { frozen: isFrozen });
+        const walkHop = stepDistRemaining > 0.02 ? Math.sin(Math.min(1, stepDistRemaining) * Math.PI) * -4.5 : 0;
 
         // Player tactical ring
         ctx.strokeStyle = 'rgba(251, 191, 36, 0.7)';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.ellipse(px + TILE_W / 2, py + TILE_H - 6, 16, 7, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, footY, 16, 7, 0, 0, Math.PI * 2);
         ctx.stroke();
 
         ctx.fillStyle = 'rgba(0,0,0,0.4)';
         ctx.beginPath();
-        ctx.ellipse(px + TILE_W / 2 + lightInfo.shadowSkew * 6, py + TILE_H - 6, 14, 6, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx + lightInfo.shadowSkew * 6, footY, 14 * idle.shadowScaleX, 6, 0, 0, Math.PI * 2);
         ctx.fill();
 
         const sp = getSpriteCanvas(`job_${player.activeJob}`);
+        const w = 42;
+        const h = 46;
+        const drawCx = cx + idle.offsetX * w * facingSign;
+        const drawFootY = footY + idle.offsetY * h + walkHop;
+
         ctx.save();
         if (isStealth) ctx.globalAlpha = 0.45;
         if (player.hitFlash > 0.1) ctx.filter = 'brightness(2.2)';
-        if (player.facing === 'left') {
-          ctx.translate(px + TILE_W / 2, 0);
-          ctx.scale(-1, 1);
-          ctx.drawImage(sp, -21, py + TILE_H - 50 + bob, 42, 46);
-        } else {
-          ctx.drawImage(sp, px + 6, py + TILE_H - 50 + bob, 42, 46);
+
+        // Rogue shadow-flicker afterimage during unique dagger-spin quirk
+        if (idle.quirkActive && player.activeJob === 'rogue') {
+          ctx.save();
+          ctx.globalAlpha = 0.25 * Math.sin(idle.quirkProgress * Math.PI);
+          ctx.translate(drawCx - facingSign * 7, drawFootY);
+          ctx.scale(facingSign * idle.scaleX, idle.scaleY);
+          ctx.drawImage(sp, -w / 2, -h, w, h);
+          ctx.restore();
         }
+
+        ctx.translate(drawCx, drawFootY);
+        ctx.rotate(idle.tiltRad * facingSign);
+        ctx.scale(facingSign * idle.scaleX, idle.scaleY);
+        ctx.drawImage(sp, -w / 2, -h, w, h);
         ctx.restore();
+
+        drawIdleQuirkVfx(ctx, idle, drawCx, drawFootY, w, h, facingSign);
 
         if (hasShield) {
           ctx.strokeStyle = 'rgba(96, 165, 250, 0.85)';
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.arc(px + TILE_W / 2, py + TILE_H - 24, 21, 0, Math.PI * 2);
+          ctx.arc(cx, py + TILE_H - 24, 21, 0, Math.PI * 2);
           ctx.stroke();
         }
       },
@@ -739,13 +888,19 @@ export function renderHD2DWorld(
           ? '#a3e635'
           : region.biome === 'snow'
             ? '#e0f2fe'
-            : region.biome === 'mist'
-              ? '#cbd5e1'
-              : region.biome === 'forest'
-                ? '#86efac'
-                : region.biome === 'ruins'
-                  ? '#94a3b8'
-                  : '#fde68a';
+            : region.biome === 'coast'
+              ? '#bae6fd'
+              : region.biome === 'canyon'
+                ? '#fdba74'
+                : region.biome === 'desert'
+                  ? '#fcd34d'
+                  : region.biome === 'mist'
+                    ? '#cbd5e1'
+                    : region.biome === 'forest'
+                      ? '#86efac'
+                      : region.biome === 'ruins'
+                        ? '#94a3b8'
+                        : '#fde68a';
     rc.particles.push({
       x: rc.cameraX + Math.random() * width,
       y: rc.cameraY + Math.random() * height,

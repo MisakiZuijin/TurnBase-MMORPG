@@ -58,6 +58,9 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const walkQueueRef = useRef<{ x: number; y: number }[]>([]);
   const walkTimerRef = useRef<number | null>(null);
+  const heldDirsRef = useRef<('up' | 'down' | 'left' | 'right')[]>([]);
+  const holdTimerRef = useRef<number | null>(null);
+  const lastStepTimeRef = useRef<number>(0);
   const screenRef = useRef<ScreenMode>(screen);
   screenRef.current = screen;
   const battleRef = useRef<BattleEncounter | null>(battle);
@@ -65,6 +68,14 @@ export default function App() {
 
   const syncHud = useCallback(() => {
     setHudVersion((v) => v + 1);
+  }, []);
+
+  const clearHeldMovement = useCallback(() => {
+    heldDirsRef.current = [];
+    if (holdTimerRef.current !== null) {
+      window.clearInterval(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
   }, []);
 
   const stopAutoWalk = useCallback(() => {
@@ -126,6 +137,7 @@ export default function App() {
   const startBattle = useCallback(
     (leadMob: MonsterEntity) => {
       stopAutoWalk();
+      clearHeldMovement();
       clearTargeting();
       setActiveModal(null);
       setActiveChest(null);
@@ -135,16 +147,12 @@ export default function App() {
       setBattle(enc);
       syncHud();
     },
-    [clearTargeting, stopAutoWalk, syncHud]
+    [clearHeldMovement, clearTargeting, stopAutoWalk, syncHud]
   );
 
   const commitTurnEnd = useCallback(() => {
     const { player, world } = gameRef.current;
     const { triggeredBattleMob } = advanceWorldTurn(player, world, fxSink());
-    if (world.turn % 12 === 0) {
-      saveGame(gameRef.current);
-      setSaveExists(true);
-    }
     checkPlayerAlive();
     if (triggeredBattleMob && player.hp > 0) {
       startBattle(triggeredBattleMob);
@@ -152,6 +160,18 @@ export default function App() {
     }
     syncHud();
   }, [checkPlayerAlive, fxSink, startBattle, syncHud]);
+
+  // Silent Auto-Save every 10 seconds while playing
+  useEffect(() => {
+    if (screen !== 'PLAYING') return;
+    const id = window.setInterval(() => {
+      if (screenRef.current === 'PLAYING' && gameRef.current.player.hp > 0) {
+        saveGame(gameRef.current);
+        setSaveExists(true);
+      }
+    }, 10000);
+    return () => window.clearInterval(id);
+  }, [screen]);
 
   // Sync targeting state into renderStateRef
   useEffect(() => {
@@ -262,7 +282,7 @@ export default function App() {
       audio.error();
       pushLog(
         gameRef.current.world,
-        'Skill tempur hanya aktif saat Event Pertempuran! Tabrak monster di peta untuk memulai pertempuran.',
+        'Combat skills are active during Battle encounters! Collide with a monster on the map to begin battle.',
         'combat'
       );
       syncHud();
@@ -279,7 +299,7 @@ export default function App() {
         audio.error();
         pushLog(
           gameRef.current.world,
-          `${tpl.name} hanya dapat digunakan saat Event Pertempuran!`,
+          `${tpl.name} can only be thrown during a Battle encounter!`,
           'combat'
         );
         syncHud();
@@ -303,8 +323,14 @@ export default function App() {
         const { player, world } = gameRef.current;
         const next = executeBattleAction(player, world, prev, action);
         if (next.status === 'fled') {
+          saveGame(gameRef.current);
+          setSaveExists(true);
           syncHud();
           return null;
+        }
+        if (next.status === 'victory') {
+          saveGame(gameRef.current);
+          setSaveExists(true);
         }
         if (next.status === 'defeat') {
           setScreen('GAME_OVER');
@@ -334,7 +360,7 @@ export default function App() {
       region.torches.some((t) => t.kind === 'campfire' && Math.hypot(t.x - player.x, t.y - player.y) <= 3);
     if (!nearFire) {
       audio.error();
-      pushLog(world, 'Mendekatlah ke Api Unggun atau kembali ke Desa Valdris untuk beristirahat.', 'survival');
+      pushLog(world, 'Move near a Campfire or return to Valdris Village to rest.', 'survival');
       syncHud();
       return;
     }
@@ -342,15 +368,71 @@ export default function App() {
     setActiveModal('campfire');
   }, [stopAutoWalk, syncHud]);
 
-  // Keyboard Controls
+  // Clear held movement whenever a modal opens or battle begins
   useEffect(() => {
+    if (activeModal || battle || screen !== 'PLAYING') {
+      clearHeldMovement();
+    }
+  }, [activeModal, battle, clearHeldMovement, screen]);
+
+  // Keyboard Controls (Steady 1-tile-at-a-time held WASD cadence — no OS key-repeat blinking)
+  useEffect(() => {
+    const STEP_INTERVAL_MS = 175;
+    const keyToDir = (k: string): 'up' | 'down' | 'left' | 'right' | null => {
+      if (k === 'w' || k === 'arrowup') return 'up';
+      if (k === 's' || k === 'arrowdown') return 'down';
+      if (k === 'a' || k === 'arrowleft') return 'left';
+      if (k === 'd' || k === 'arrowright') return 'right';
+      return null;
+    };
+
+    const stepDir = (dir: 'up' | 'down' | 'left' | 'right') => {
+      const now = performance.now();
+      if (now - lastStepTimeRef.current < 155) return;
+      lastStepTimeRef.current = now;
+      stopAutoWalk();
+      clearTargeting();
+      if (dir === 'up') handleStep(0, -1);
+      else if (dir === 'down') handleStep(0, 1);
+      else if (dir === 'left') handleStep(-1, 0);
+      else handleStep(1, 0);
+    };
+
+    const ensureHoldPump = () => {
+      if (holdTimerRef.current !== null) return;
+      holdTimerRef.current = window.setInterval(() => {
+        if (screenRef.current !== 'PLAYING' || battleRef.current || activeModal || heldDirsRef.current.length === 0) {
+          clearHeldMovement();
+          return;
+        }
+        const activeDir = heldDirsRef.current[heldDirsRef.current.length - 1];
+        stepDir(activeDir);
+      }, STEP_INTERVAL_MS);
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (screenRef.current !== 'PLAYING' || battleRef.current) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
       const key = e.key.toLowerCase();
+      const dir = keyToDir(key);
+
+      if (dir) {
+        if (activeModal) return;
+        e.preventDefault();
+        if (e.repeat) return; // Ignore fast OS key-repeat so movement never blinks/skips
+        if (!heldDirsRef.current.includes(dir)) {
+          heldDirsRef.current = [...heldDirsRef.current, dir];
+        }
+        stepDir(dir);
+        ensureHoldPump();
+        return;
+      }
+
+      if (e.repeat) return;
 
       if (key === 'escape') {
+        clearHeldMovement();
         if (targetingSkill || targetingThrowableId) {
           clearTargeting();
         } else if (activeModal) {
@@ -401,39 +483,10 @@ export default function App() {
 
       if (activeModal) return;
 
-      // Movement
-      if (key === 'w' || key === 'arrowup') {
-        e.preventDefault();
-        stopAutoWalk();
-        clearTargeting();
-        handleStep(0, -1);
-      } else if (key === 's' || key === 'arrowdown') {
-        e.preventDefault();
-        stopAutoWalk();
-        clearTargeting();
-        handleStep(0, 1);
-      } else if (key === 'a' || key === 'arrowleft') {
-        e.preventDefault();
-        stopAutoWalk();
-        clearTargeting();
-        handleStep(-1, 0);
-      } else if (key === 'd' || key === 'arrowright') {
-        e.preventDefault();
-        stopAutoWalk();
-        clearTargeting();
-        handleStep(1, 0);
-      } else if (key === ' ') {
+      if (key === ' ') {
         e.preventDefault();
         stopAutoWalk();
         commitTurnEnd();
-      } else if (['1', '2', '3', '4'].includes(key)) {
-        audio.error();
-        pushLog(
-          gameRef.current.world,
-          'Skill tempur (1–4) hanya aktif saat Event Pertempuran! Tabrak monster untuk bertarung.',
-          'combat'
-        );
-        syncHud();
       } else if (['5', '6', '7', '8'].includes(key)) {
         const idx = Number(key) - 5;
         const tplId = gameRef.current.player.quickSlots[idx];
@@ -441,20 +494,35 @@ export default function App() {
       }
     };
 
-    const onBlur = () => stopAutoWalk();
+    const onKeyUp = (e: KeyboardEvent) => {
+      const dir = keyToDir(e.key.toLowerCase());
+      if (!dir) return;
+      heldDirsRef.current = heldDirsRef.current.filter((d) => d !== dir);
+      if (heldDirsRef.current.length === 0) {
+        clearHeldMovement();
+      }
+    };
+
+    const onBlur = () => {
+      stopAutoWalk();
+      clearHeldMovement();
+    };
 
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      clearHeldMovement();
     };
   }, [
     activeModal,
+    clearHeldMovement,
     clearTargeting,
     commitTurnEnd,
     handleRestCampfire,
-    handleSelectSkill,
     handleStep,
     handleUseItemTemplate,
     stopAutoWalk,
@@ -483,7 +551,7 @@ export default function App() {
       return;
     }
     if (walkQueueRef.current.length > 0) {
-      walkTimerRef.current = window.setTimeout(pumpWalkQueue, 115);
+      walkTimerRef.current = window.setTimeout(pumpWalkQueue, 165);
     }
   }, [handleStep, stopAutoWalk]);
 
@@ -570,7 +638,7 @@ export default function App() {
     audio.coin();
     pushLog(
       gameRef.current.world,
-      ok ? 'Permainan berhasil disimpan ke penyimpanan lokal.' : 'Gagal menyimpan permainan.',
+      ok ? 'Game saved successfully to local storage.' : 'Failed to save game.',
       'system'
     );
     syncHud();
@@ -711,9 +779,9 @@ export default function App() {
       {screen === 'GAME_OVER' && (
         <div className="fixed inset-0 z-40 flex items-center justify-center p-6 bg-black/82">
           <div className="w-full max-w-md bg-[#16110d] border border-red-900/70 rounded-md p-6 text-center space-y-5 shadow-2xl">
-            <h2 className="font-display text-3xl font-extrabold text-red-400">Anda Gugur</h2>
+            <h2 className="font-display text-3xl font-extrabold text-red-400">You Have Fallen</h2>
             <p className="text-sm text-[#cfc0a8]">
-              {player.name} tumbang di wilayah {world.regions[player.regionId].name} pada Hari ke-{world.day}.
+              {player.name} fell in {world.regions[player.regionId].name} on Day {world.day}.
             </p>
             <div className="grid grid-cols-3 gap-2 py-3 border-y border-[#34281c] text-center">
               <div>
@@ -721,11 +789,11 @@ export default function App() {
                 <div className="text-base font-bold font-mono-num text-[#f7ebd4]">Lv.{player.baseLevel}</div>
               </div>
               <div>
-                <div className="text-[10px] text-[#9b896f]">Monster</div>
+                <div className="text-[10px] text-[#9b896f]">Monsters Slain</div>
                 <div className="text-base font-bold font-mono-num text-[#f7ebd4]">{player.killsTotal}</div>
               </div>
               <div>
-                <div className="text-[10px] text-[#9b896f]">Peti Dibuka</div>
+                <div className="text-[10px] text-[#9b896f]">Chests Opened</div>
                 <div className="text-base font-bold font-mono-num text-[#f7ebd4]">{player.chestsOpened}</div>
               </div>
             </div>
@@ -739,13 +807,13 @@ export default function App() {
                 }}
                 className="flex-1 py-2.5 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-sm rounded cursor-pointer"
               >
-                Bangkit di Desa Valdris
+                Revive in Valdris Village
               </button>
               <button
                 onClick={() => setScreen('TITLE')}
                 className="px-4 py-2.5 bg-[#241c15] hover:bg-[#33271d] text-[#d8c8ae] text-sm rounded cursor-pointer"
               >
-                Menu Utama
+                Main Menu
               </button>
             </div>
           </div>

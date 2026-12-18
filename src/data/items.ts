@@ -1,479 +1,1112 @@
 import { CraftingRecipe, ItemAffix, ItemInstance, ItemTemplate, Rarity } from '../types/game';
 
 export const RARITY_CONFIG: Record<Rarity, { label: string; color: string; bg: string; mult: number }> = {
-  common: { label: 'Umum', color: '#cbd5e1', bg: '#334155', mult: 1.0 },
-  uncommon: { label: 'Tidak Umum', color: '#4ade80', bg: '#14532d', mult: 1.14 },
-  rare: { label: 'Langka', color: '#60a5fa', bg: '#1e3a8a', mult: 1.3 },
-  epic: { label: 'Epik', color: '#c084fc', bg: '#581c87', mult: 1.5 },
-  legendary: { label: 'Legendaris', color: '#fbbf24', bg: '#78350f', mult: 1.75 },
+  common: { label: 'Common', color: '#cbd5e1', bg: '#334155', mult: 1.0 },
+  uncommon: { label: 'Uncommon', color: '#4ade80', bg: '#14532d', mult: 1.14 },
+  rare: { label: 'Rare', color: '#60a5fa', bg: '#1e3a8a', mult: 1.3 },
+  epic: { label: 'Epic', color: '#c084fc', bg: '#581c87', mult: 1.5 },
+  legendary: { label: 'Legendary', color: '#fbbf24', bg: '#78350f', mult: 1.75 },
 };
 
 export const ITEM_TEMPLATES: Record<string, ItemTemplate> = {
-  // === WEAPONS (rebalanced / slightly nerfed for tighter progression) ===
+  // === WEAPONS (ALL 9 TYPES · LOW TO HIGH TIERS, UNLOCKED BY WEAPON MASTERY LV) ===
+  // -- SWORDS (Paladin / Knight) --
   wpn_sword_iron: {
-    id: 'wpn_sword_iron', name: 'Pedang Besi Valdris', category: 'weapon', spriteKey: 'icon_sword',
-    description: 'Pedang baja seimbang untuk Ksatria dan prajurit garis depan.', baseValue: 55, stackable: false,
-    rarity: 'common', minLevel: 1, weaponType: 'sword', range: 1, atk: 8, def: 1, crit: 4,
+    id: 'wpn_sword_iron', name: 'Valdris Iron Sword', category: 'weapon', spriteKey: 'icon_sword',
+    description: 'Balanced steel blade forged for Paladins and frontline warriors.', baseValue: 55, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, weaponType: 'sword', range: 1, atk: 5, def: 1, crit: 0, critDmg: 0,
+  },
+  wpn_sword_steel: {
+    id: 'wpn_sword_steel', name: 'Vanguard Steel Broadsword', category: 'weapon', spriteKey: 'icon_sword',
+    description: 'Tempered knight broadsword built for skirmishes beyond the meadows.', baseValue: 130, stackable: false,
+    rarity: 'uncommon', minLevel: 4, requiredSkillLevel: 2, weaponType: 'sword', range: 1, atk: 12, def: 2, crit: 3, critDmg: 3,
   },
   wpn_sword_silver: {
-    id: 'wpn_sword_silver', name: 'Pedang Perak Fajar', category: 'weapon', spriteKey: 'icon_sword',
-    description: 'Bilah berlapis perak murni, sangat efektif melawan kegelapan.', baseValue: 210, stackable: false,
-    rarity: 'rare', minLevel: 7, weaponType: 'sword', range: 1, atk: 18, def: 3, crit: 7,
+    id: 'wpn_sword_silver', name: 'Dawnlight Silverblade', category: 'weapon', spriteKey: 'icon_sword',
+    description: 'Silver-inlaid blade especially deadly against creatures of darkness.', baseValue: 230, stackable: false,
+    rarity: 'rare', minLevel: 8, requiredSkillLevel: 4, weaponType: 'sword', range: 1, atk: 19, def: 3, crit: 6, critDmg: 6,
+  },
+  wpn_sword_rune: {
+    id: 'wpn_sword_rune', name: 'Runeblade Claymore', category: 'weapon', spriteKey: 'icon_sword',
+    description: 'Heavy greatsword etched with Valdris runes for high-tier dungeons.', baseValue: 410, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, weaponType: 'sword', range: 1, atk: 27, mag: 6, def: 4, crit: 8, critDmg: 8,
   },
   wpn_sword_dragon: {
-    id: 'wpn_sword_dragon', name: 'Pedang Api Ignis', category: 'weapon', spriteKey: 'icon_sword',
-    description: 'Pedang legendaris yang ditempa dari sisik naga vulkanik.', baseValue: 680, stackable: false,
-    rarity: 'legendary', minLevel: 15, weaponType: 'sword', range: 1, atk: 34, mag: 10, def: 5, crit: 11,
-  },
-  wpn_axe_iron: {
-    id: 'wpn_axe_iron', name: 'Kapak Perang Besi', category: 'weapon', spriteKey: 'icon_axe',
-    description: 'Kapak dua tangan berat dengan daya tebas menghancurkan.', baseValue: 60, stackable: false,
-    rarity: 'common', minLevel: 1, weaponType: 'axe', range: 1, atk: 9, crit: 5,
-  },
-  wpn_axe_obsidian: {
-    id: 'wpn_axe_obsidian', name: 'Kapak Obsidian Merah', category: 'weapon', spriteKey: 'icon_axe',
-    description: 'Bilah obsidian tajam yang menyala hangat oleh bara bumi.', baseValue: 320, stackable: false,
-    rarity: 'epic', minLevel: 11, weaponType: 'axe', range: 1, atk: 27, crit: 9,
-  },
-  wpn_bow_hunter: {
-    id: 'wpn_bow_hunter', name: 'Busur Pemburu Kayu Ek', category: 'weapon', spriteKey: 'icon_bow',
-    description: 'Busur lentur untuk serangan presisi jarak jauh.', baseValue: 55, stackable: false,
-    rarity: 'common', minLevel: 1, weaponType: 'bow', range: 4, atk: 8, crit: 8,
-  },
-  wpn_bow_elven: {
-    id: 'wpn_bow_elven', name: 'Busur Angin Rimba', category: 'weapon', spriteKey: 'icon_bow',
-    description: 'Busur panjang ringan berakurasi mematikan untuk pemanah berpengalaman.', baseValue: 230, stackable: false,
-    rarity: 'rare', minLevel: 6, weaponType: 'bow', range: 5, atk: 18, crit: 12,
-  },
-  wpn_dagger_shadow: {
-    id: 'wpn_dagger_shadow', name: 'Belati Bayangan', category: 'weapon', spriteKey: 'icon_dagger',
-    description: 'Belati tipis berujung tajam, unggul dalam serangan kritis.', baseValue: 50, stackable: false,
-    rarity: 'common', minLevel: 1, weaponType: 'dagger', range: 1, atk: 7, crit: 11,
-  },
-  wpn_dagger_alch: {
-    id: 'wpn_dagger_alch', name: 'Belati Peracik', category: 'weapon', spriteKey: 'icon_dagger',
-    description: 'Belati beralur khusus untuk meneteskan ramuan racun.', baseValue: 55, stackable: false,
-    rarity: 'common', minLevel: 1, weaponType: 'dagger', range: 1, atk: 6, mag: 6, crit: 8,
-  },
-  wpn_dagger_viper: {
-    id: 'wpn_dagger_viper', name: 'Belati Taring Rawa', category: 'weapon', spriteKey: 'icon_dagger',
-    description: 'Belati epik berlapis kristal racun dari Rawa Terkutuk.', baseValue: 310, stackable: false,
-    rarity: 'epic', minLevel: 10, weaponType: 'dagger', range: 1, atk: 21, mag: 8, crit: 16,
-  },
-  wpn_staff_apprentice: {
-    id: 'wpn_staff_apprentice', name: 'Tongkat Kristal Aether', category: 'weapon', spriteKey: 'icon_staff',
-    description: 'Menyalurkan energi sihir murni bagi penyihir pemula.', baseValue: 60, stackable: false,
-    rarity: 'common', minLevel: 1, weaponType: 'staff', range: 3, atk: 3, mag: 10, crit: 5,
-  },
-  wpn_staff_arcane: {
-    id: 'wpn_staff_arcane', name: 'Tongkat Bintang Kuno', category: 'weapon', spriteKey: 'icon_staff',
-    description: 'Relik penyihir kuno yang melipatgandakan daya ledak elemen.', baseValue: 330, stackable: false,
-    rarity: 'epic', minLevel: 11, weaponType: 'staff', range: 4, atk: 6, mag: 27, maxMp: 18, crit: 9,
-  },
-  wpn_mace_oak: {
-    id: 'wpn_mace_oak', name: 'Gada Suci Kayu Besi', category: 'weapon', spriteKey: 'icon_mace',
-    description: 'Senjata para Pendeta yang diberkati untuk memukul mundur undead.', baseValue: 55, stackable: false,
-    rarity: 'common', minLevel: 1, weaponType: 'mace', range: 1, atk: 7, mag: 8, crit: 4,
-  },
-  wpn_mace_sun: {
-    id: 'wpn_mace_sun', name: 'Gada Mentari Valdris', category: 'weapon', spriteKey: 'icon_mace',
-    description: 'Memancarkan cahaya hangat yang memperkuat sihir penyembuhan.', baseValue: 235, stackable: false,
-    rarity: 'rare', minLevel: 7, weaponType: 'mace', range: 1, atk: 15, mag: 18, maxMp: 12, crit: 6,
-  },
-  wpn_hammer_forge: {
-    id: 'wpn_hammer_forge', name: 'Palu Tungku Berat', category: 'weapon', spriteKey: 'icon_hammer',
-    description: 'Palu baja padat milik Pandai Besi untuk meremukkan zirah.', baseValue: 60, stackable: false,
-    rarity: 'common', minLevel: 1, weaponType: 'hammer', range: 1, atk: 9, def: 1, crit: 5,
-  },
-  wpn_hammer_titan: {
-    id: 'wpn_hammer_titan', name: 'Palu Golem Magma', category: 'weapon', spriteKey: 'icon_hammer',
-    description: 'Palu raksasa dengan inti bara yang menghancurkan batu sekalipun.', baseValue: 360, stackable: false,
-    rarity: 'epic', minLevel: 12, weaponType: 'hammer', range: 1, atk: 29, def: 4, crit: 8,
-  },
-  wpn_grimoire_bone: {
-    id: 'wpn_grimoire_bone', name: 'Grimoire Tulang', category: 'weapon', spriteKey: 'icon_grimoire',
-    description: 'Kitab kelam untuk memanggil sekutu tengkorak dan menyerap nyawa.', baseValue: 65, stackable: false,
-    rarity: 'common', minLevel: 1, weaponType: 'grimoire', range: 3, atk: 3, mag: 10, maxMp: 8, crit: 5,
-  },
-  wpn_grimoire_abyss: {
-    id: 'wpn_grimoire_abyss', name: 'Kitab Roh Terkutuk', category: 'weapon', spriteKey: 'icon_grimoire',
-    description: 'Grimoire kuno berisi mantra terlarang dari ruang bawah tanah.', baseValue: 340, stackable: false,
-    rarity: 'epic', minLevel: 11, weaponType: 'grimoire', range: 4, atk: 5, mag: 27, maxMp: 22, crit: 9,
-  },
-  wpn_lute_traveler: {
-    id: 'wpn_lute_traveler', name: 'Kecapi Pengelana', category: 'weapon', spriteKey: 'icon_lute',
-    description: 'Kecapi kayu kenari yang memancarkan gelombang nada tajam.', baseValue: 55, stackable: false,
-    rarity: 'common', minLevel: 1, weaponType: 'lute', range: 3, atk: 6, mag: 7, crit: 8,
-  },
-  wpn_lute_royal: {
-    id: 'wpn_lute_royal', name: 'Kecapi Emas Bangsawan', category: 'weapon', spriteKey: 'icon_lute',
-    description: 'Alat musik langka yang menggetarkan semangat dan mengacaukan lawan.', baseValue: 230, stackable: false,
-    rarity: 'rare', minLevel: 7, weaponType: 'lute', range: 4, atk: 12, mag: 18, crit: 10,
+    id: 'wpn_sword_dragon', name: 'Ignis Flamebrand', category: 'weapon', spriteKey: 'icon_sword',
+    description: 'Legendary blade tempered from volcanic dragon scales.', baseValue: 680, stackable: false,
+    rarity: 'legendary', minLevel: 16, requiredSkillLevel: 8, weaponType: 'sword', range: 1, atk: 35, mag: 10, def: 5, crit: 10, critDmg: 10,
   },
 
-  // === ARMOR, HELM, BOOTS, ACCESSORIES (rebalanced / slightly nerfed) ===
+  // -- AXES (Berserker) --
+  wpn_axe_iron: {
+    id: 'wpn_axe_iron', name: 'Iron Battleaxe', category: 'weapon', spriteKey: 'icon_axe',
+    description: 'Heavy two-handed war axe built for devastating cleaves.', baseValue: 60, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, weaponType: 'axe', range: 1, atk: 6, crit: 1, critDmg: 1,
+  },
+  wpn_axe_raider: {
+    id: 'wpn_axe_raider', name: 'Redscale Raider Cleaver', category: 'weapon', spriteKey: 'icon_axe',
+    description: 'Weighted steel cleaver favored by canyon marauders.', baseValue: 140, stackable: false,
+    rarity: 'uncommon', minLevel: 4, requiredSkillLevel: 2, weaponType: 'axe', range: 1, atk: 14, crit: 3, critDmg: 3,
+  },
+  wpn_axe_war: {
+    id: 'wpn_axe_war', name: 'Twin-Edge Waraxe', category: 'weapon', spriteKey: 'icon_axe',
+    description: 'Double-bitted executioner axe capable of splitting heavy plate.', baseValue: 245, stackable: false,
+    rarity: 'rare', minLevel: 8, requiredSkillLevel: 4, weaponType: 'axe', range: 1, atk: 21, crit: 6, critDmg: 6,
+  },
+  wpn_axe_obsidian: {
+    id: 'wpn_axe_obsidian', name: 'Crimson Obsidian Axe', category: 'weapon', spriteKey: 'icon_axe',
+    description: 'Razor-edged obsidian cleaver glowing with subterranean heat.', baseValue: 400, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, weaponType: 'axe', range: 1, atk: 29, crit: 8, critDmg: 8,
+  },
+  wpn_axe_titan: {
+    id: 'wpn_axe_titan', name: 'Bloodreaver Great-Axe', category: 'weapon', spriteKey: 'icon_axe',
+    description: 'Mythic berserker waraxe forged to fell sovereign beasts.', baseValue: 690, stackable: false,
+    rarity: 'legendary', minLevel: 16, requiredSkillLevel: 8, weaponType: 'axe', range: 1, atk: 38, crit: 11, critDmg: 11,
+  },
+
+  // -- BOWS (Ranger) --
+  wpn_bow_hunter: {
+    id: 'wpn_bow_hunter', name: 'Oak Hunter Bow', category: 'weapon', spriteKey: 'icon_bow',
+    description: 'Supple recurve bow crafted for accurate long-range volleys.', baseValue: 55, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, weaponType: 'bow', range: 4, atk: 5, crit: 2, critDmg: 2,
+  },
+  wpn_bow_recurve: {
+    id: 'wpn_bow_recurve', name: 'Ashwood Recurve Bow', category: 'weapon', spriteKey: 'icon_bow',
+    description: 'Laminated horn-and-ash bow with snappy draw power.', baseValue: 135, stackable: false,
+    rarity: 'uncommon', minLevel: 4, requiredSkillLevel: 2, weaponType: 'bow', range: 4, atk: 12, crit: 5, critDmg: 5,
+  },
+  wpn_bow_elven: {
+    id: 'wpn_bow_elven', name: 'Windwhisper Longbow', category: 'weapon', spriteKey: 'icon_bow',
+    description: 'Featherweight longbow prized by seasoned marksmen.', baseValue: 235, stackable: false,
+    rarity: 'rare', minLevel: 8, requiredSkillLevel: 4, weaponType: 'bow', range: 5, atk: 19, crit: 9, critDmg: 9,
+  },
+  wpn_bow_frost: {
+    id: 'wpn_bow_frost', name: 'Frostwind Warbow', category: 'weapon', spriteKey: 'icon_bow',
+    description: 'Tundra yew warbow that looses razor-sharp glacial shafts.', baseValue: 395, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, weaponType: 'bow', range: 5, atk: 27, crit: 12, critDmg: 12,
+  },
+  wpn_bow_sun: {
+    id: 'wpn_bow_sun', name: 'Sunstrike Sovereign Bow', category: 'weapon', spriteKey: 'icon_bow',
+    description: 'Gilded greatbow blessed with desert sunfire for lethal precision.', baseValue: 675, stackable: false,
+    rarity: 'legendary', minLevel: 16, requiredSkillLevel: 8, weaponType: 'bow', range: 5, atk: 35, crit: 15, critDmg: 15,
+  },
+
+  // -- DAGGERS (Assassin & Alchemist) --
+  wpn_dagger_shadow: {
+    id: 'wpn_dagger_shadow', name: 'Shadowfang Dagger', category: 'weapon', spriteKey: 'icon_dagger',
+    description: 'Slim stiletto balanced for swift, high-critical strikes.', baseValue: 50, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, weaponType: 'dagger', range: 1, atk: 5, crit: 4, critDmg: 4,
+  },
+  wpn_dagger_alch: {
+    id: 'wpn_dagger_alch', name: 'Alchemist Lancet', category: 'weapon', spriteKey: 'icon_dagger',
+    description: 'Grooved blade designed to channel corrosive venoms and elixirs.', baseValue: 55, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, weaponType: 'dagger', range: 1, atk: 4, mag: 4, crit: 1, critDmg: 1,
+  },
+  wpn_dagger_corsair: {
+    id: 'wpn_dagger_corsair', name: 'Corsair Dirk', category: 'weapon', spriteKey: 'icon_dagger',
+    description: 'Curved coastal blade built for rapid counter-thrusts.', baseValue: 130, stackable: false,
+    rarity: 'uncommon', minLevel: 4, requiredSkillLevel: 2, weaponType: 'dagger', range: 1, atk: 12, mag: 4, crit: 7, critDmg: 7,
+  },
+  wpn_dagger_viper: {
+    id: 'wpn_dagger_viper', name: 'Mirefang Venomblade', category: 'weapon', spriteKey: 'icon_dagger',
+    description: 'Rare dagger lined with venom crystals harvested in the Cursed Mire.', baseValue: 255, stackable: false,
+    rarity: 'rare', minLevel: 8, requiredSkillLevel: 4, weaponType: 'dagger', range: 1, atk: 19, mag: 8, crit: 11, critDmg: 11,
+  },
+  wpn_dagger_phantom: {
+    id: 'wpn_dagger_phantom', name: 'Phantom Dusk Kris', category: 'weapon', spriteKey: 'icon_dagger',
+    description: 'Wavy shadow-forged kris that slices silently through armor.', baseValue: 410, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, weaponType: 'dagger', range: 1, atk: 27, mag: 11, crit: 14, critDmg: 14,
+  },
+  wpn_dagger_abyss: {
+    id: 'wpn_dagger_abyss', name: 'Abyssal Nightblade', category: 'weapon', spriteKey: 'icon_dagger',
+    description: 'Legendary assassin blade pulsing with lethal void energy.', baseValue: 685, stackable: false,
+    rarity: 'legendary', minLevel: 16, requiredSkillLevel: 8, weaponType: 'dagger', range: 1, atk: 35, mag: 14, crit: 18, critDmg: 18,
+  },
+
+  // -- STAVES (Arcanist / Mage) --
+  wpn_staff_apprentice: {
+    id: 'wpn_staff_apprentice', name: 'Aether Crystal Staff', category: 'weapon', spriteKey: 'icon_staff',
+    description: 'Focuses raw arcane currents for apprentice Arcanists.', baseValue: 60, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, weaponType: 'staff', range: 3, atk: 2, mag: 6, crit: 0, critDmg: 0,
+  },
+  wpn_staff_ember: {
+    id: 'wpn_staff_ember', name: 'Emberwood Conduit Staff', category: 'weapon', spriteKey: 'icon_staff',
+    description: 'Charred ironwood stave tipped with a warm mana ruby.', baseValue: 138, stackable: false,
+    rarity: 'uncommon', minLevel: 4, requiredSkillLevel: 2, weaponType: 'staff', range: 3, atk: 4, mag: 13, maxMp: 10, crit: 2, critDmg: 2,
+  },
+  wpn_staff_frost: {
+    id: 'wpn_staff_frost', name: 'Frostspire Channeler', category: 'weapon', spriteKey: 'icon_staff',
+    description: 'Crystalline highland rod amplifying elemental spell precision.', baseValue: 250, stackable: false,
+    rarity: 'rare', minLevel: 8, requiredSkillLevel: 4, weaponType: 'staff', range: 4, atk: 5, mag: 21, maxMp: 15, crit: 5, critDmg: 5,
+  },
+  wpn_staff_arcane: {
+    id: 'wpn_staff_arcane', name: 'Starweaver Rod', category: 'weapon', spriteKey: 'icon_staff',
+    description: 'Ancient spellcaster relic that amplifies elemental devastation.', baseValue: 415, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, weaponType: 'staff', range: 4, atk: 6, mag: 29, maxMp: 22, crit: 7, critDmg: 7,
+  },
+  wpn_staff_astral: {
+    id: 'wpn_staff_astral', name: 'Astral Sovereign Staff', category: 'weapon', spriteKey: 'icon_staff',
+    description: 'Celestial archmage staff radiating boundless arcane brilliance.', baseValue: 690, stackable: false,
+    rarity: 'legendary', minLevel: 16, requiredSkillLevel: 8, weaponType: 'staff', range: 4, atk: 8, mag: 38, maxMp: 32, crit: 10, critDmg: 10,
+  },
+
+  // -- MACES (Cleric) --
+  wpn_mace_oak: {
+    id: 'wpn_mace_oak', name: 'Ironwood Holy Mace', category: 'weapon', spriteKey: 'icon_mace',
+    description: 'Blessed clerical mace forged to shatter the undead.', baseValue: 55, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, weaponType: 'mace', range: 1, atk: 4, mag: 5, crit: 0, critDmg: 0,
+  },
+  wpn_mace_templar: {
+    id: 'wpn_mace_templar', name: 'Templar Flanged Mace', category: 'weapon', spriteKey: 'icon_mace',
+    description: 'Silver-chased sanctuary mace balancing melee force and holy magic.', baseValue: 135, stackable: false,
+    rarity: 'uncommon', minLevel: 4, requiredSkillLevel: 2, weaponType: 'mace', range: 1, atk: 10, mag: 11, maxMp: 8, crit: 2, critDmg: 2,
+  },
+  wpn_mace_sun: {
+    id: 'wpn_mace_sun', name: 'Sunfire Scepter', category: 'weapon', spriteKey: 'icon_mace',
+    description: 'Radiates solar warmth that empowers restorative rites.', baseValue: 245, stackable: false,
+    rarity: 'rare', minLevel: 8, requiredSkillLevel: 4, weaponType: 'mace', range: 1, atk: 16, mag: 19, maxMp: 14, crit: 5, critDmg: 5,
+  },
+  wpn_mace_sanctum: {
+    id: 'wpn_mace_sanctum', name: 'Sanctum Dawnmace', category: 'weapon', spriteKey: 'icon_mace',
+    description: 'Consecrated war scepter wielded by high cathedral inquisitors.', baseValue: 405, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, weaponType: 'mace', range: 1, atk: 23, mag: 27, maxMp: 22, crit: 7, critDmg: 7,
+  },
+  wpn_mace_seraph: {
+    id: 'wpn_mace_seraph', name: 'Seraphic Radiant Scepter', category: 'weapon', spriteKey: 'icon_mace',
+    description: 'Mythic scepter blazing with dawnlight to mend allies and smite evil.', baseValue: 685, stackable: false,
+    rarity: 'legendary', minLevel: 16, requiredSkillLevel: 8, weaponType: 'mace', range: 1, atk: 30, mag: 36, maxMp: 30, crit: 9, critDmg: 9,
+  },
+
+  // -- HAMMERS (Runesmith / Blacksmith) --
+  wpn_hammer_forge: {
+    id: 'wpn_hammer_forge', name: 'Heavy Forge Hammer', category: 'weapon', spriteKey: 'icon_hammer',
+    description: 'Dense steel warhammer favored by Runesmiths to crush heavy armor.', baseValue: 60, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, weaponType: 'hammer', range: 1, atk: 6, def: 1, crit: 0, critDmg: 0,
+  },
+  wpn_hammer_anvil: {
+    id: 'wpn_hammer_anvil', name: 'Anvil Crusher Hammer', category: 'weapon', spriteKey: 'icon_hammer',
+    description: 'Balanced iron warhammer tempered over Valdris hearthfires.', baseValue: 140, stackable: false,
+    rarity: 'uncommon', minLevel: 4, requiredSkillLevel: 2, weaponType: 'hammer', range: 1, atk: 13, def: 2, crit: 2, critDmg: 2,
+  },
+  wpn_hammer_rune: {
+    id: 'wpn_hammer_rune', name: 'Runeforged Maul', category: 'weapon', spriteKey: 'icon_hammer',
+    description: 'Inscribed with gravity runes that send shockwaves on impact.', baseValue: 255, stackable: false,
+    rarity: 'rare', minLevel: 8, requiredSkillLevel: 4, weaponType: 'hammer', range: 1, atk: 21, def: 3, crit: 4, critDmg: 4,
+  },
+  wpn_hammer_titan: {
+    id: 'wpn_hammer_titan', name: 'Magma Titan Maul', category: 'weapon', spriteKey: 'icon_hammer',
+    description: 'Colossal ember-cored maul capable of shattering stone golems.', baseValue: 420, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, weaponType: 'hammer', range: 1, atk: 30, def: 4, crit: 6, critDmg: 6,
+  },
+  wpn_hammer_world: {
+    id: 'wpn_hammer_world', name: 'Worldbreaker Runemaul', category: 'weapon', spriteKey: 'icon_hammer',
+    description: 'Legendary masterwork hammer forged from obsidian core steel.', baseValue: 695, stackable: false,
+    rarity: 'legendary', minLevel: 16, requiredSkillLevel: 8, weaponType: 'hammer', range: 1, atk: 38, def: 6, crit: 9, critDmg: 9,
+  },
+
+  // -- GRIMOIRES (Necromancer) --
+  wpn_grimoire_bone: {
+    id: 'wpn_grimoire_bone', name: 'Bonebound Grimoire', category: 'weapon', spriteKey: 'icon_grimoire',
+    description: 'Dark codex used to raise skeletal servants and siphon vitality.', baseValue: 65, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, weaponType: 'grimoire', range: 3, atk: 2, mag: 6, maxMp: 5, crit: 0, critDmg: 0,
+  },
+  wpn_grimoire_dusk: {
+    id: 'wpn_grimoire_dusk', name: 'Duskshade Lexicon', category: 'weapon', spriteKey: 'icon_grimoire',
+    description: 'Shadow-inked tome amplifying dark hexes and soul drains.', baseValue: 140, stackable: false,
+    rarity: 'uncommon', minLevel: 4, requiredSkillLevel: 2, weaponType: 'grimoire', range: 3, atk: 4, mag: 13, maxMp: 12, crit: 2, critDmg: 2,
+  },
+  wpn_grimoire_soul: {
+    id: 'wpn_grimoire_soul', name: 'Soulbinder Codex', category: 'weapon', spriteKey: 'icon_grimoire',
+    description: 'Bound in silver clasps to tether restless crypt spirits.', baseValue: 255, stackable: false,
+    rarity: 'rare', minLevel: 8, requiredSkillLevel: 4, weaponType: 'grimoire', range: 4, atk: 5, mag: 21, maxMp: 18, crit: 5, critDmg: 5,
+  },
+  wpn_grimoire_abyss: {
+    id: 'wpn_grimoire_abyss', name: 'Codex of the Abyss', category: 'weapon', spriteKey: 'icon_grimoire',
+    description: 'Forbidden tome recovered from the lowest crypts of the Ancient Ruins.', baseValue: 415, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, weaponType: 'grimoire', range: 4, atk: 6, mag: 29, maxMp: 25, crit: 7, critDmg: 7,
+  },
+  wpn_grimoire_necro: {
+    id: 'wpn_grimoire_necro', name: 'Necronomicon of Malakor', category: 'weapon', spriteKey: 'icon_grimoire',
+    description: 'Sovereign grimoire channeling the abyssal dominion of the Sunken Citadel.', baseValue: 690, stackable: false,
+    rarity: 'legendary', minLevel: 16, requiredSkillLevel: 8, weaponType: 'grimoire', range: 4, atk: 8, mag: 38, maxMp: 35, crit: 10, critDmg: 10,
+  },
+
+  // -- LUTES (Minstrel / Bard) --
+  wpn_lute_traveler: {
+    id: 'wpn_lute_traveler', name: 'Wayfarer Lute', category: 'weapon', spriteKey: 'icon_lute',
+    description: 'Walnut lute strung to weave inspiring hymns and sonic chords.', baseValue: 55, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, weaponType: 'lute', range: 3, atk: 4, mag: 5, crit: 2, critDmg: 2,
+  },
+  wpn_lute_silver: {
+    id: 'wpn_lute_silver', name: 'Silverstring Harp-Lute', category: 'weapon', spriteKey: 'icon_lute',
+    description: 'Resonant silver-wired lute that sharpens battle melodies.', baseValue: 135, stackable: false,
+    rarity: 'uncommon', minLevel: 4, requiredSkillLevel: 2, weaponType: 'lute', range: 3, atk: 8, mag: 12, maxMp: 8, crit: 5, critDmg: 5,
+  },
+  wpn_lute_royal: {
+    id: 'wpn_lute_royal', name: 'Gilded Royal Lute', category: 'weapon', spriteKey: 'icon_lute',
+    description: 'Rare gilded instrument that rallies allies and disorients foes.', baseValue: 245, stackable: false,
+    rarity: 'rare', minLevel: 8, requiredSkillLevel: 4, weaponType: 'lute', range: 4, atk: 13, mag: 19, maxMp: 14, crit: 8, critDmg: 8,
+  },
+  wpn_lute_virtuoso: {
+    id: 'wpn_lute_virtuoso', name: 'Virtuoso Resonance Lute', category: 'weapon', spriteKey: 'icon_lute',
+    description: 'Mastercrafted bardic relic humming with crisp harmonic power.', baseValue: 405, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, weaponType: 'lute', range: 4, atk: 18, mag: 27, maxMp: 20, crit: 11, critDmg: 11,
+  },
+  wpn_lute_celestial: {
+    id: 'wpn_lute_celestial', name: 'Celestial Sovereign Lyre', category: 'weapon', spriteKey: 'icon_lute',
+    description: 'Legendary golden lyre whose chords shatter armor and inspire legends.', baseValue: 680, stackable: false,
+    rarity: 'legendary', minLevel: 16, requiredSkillLevel: 8, weaponType: 'lute', range: 4, atk: 24, mag: 35, maxMp: 28, crit: 14, critDmg: 14,
+  },
+
+  // === BODY ARMOR (LIGHT, MEDIUM, HEAVY · LOW TO HIGH TIERS, UNLOCKED BY JOB LV) ===
+  // -- Light Armor (Arcanist, Cleric, Necromancer, Alchemist, Minstrel) --
   arm_cloth_novice: {
-    id: 'arm_cloth_novice', name: 'Jubah Kain Pengelana', category: 'armor', spriteKey: 'icon_armor',
-    description: 'Jubah ringan nyaman bagi Penyihir, Nekromanser, dan Pendeta.', baseValue: 45, stackable: false,
-    rarity: 'common', minLevel: 1, armorClass: 'light', def: 3, mag: 3, maxMp: 10,
+    id: 'arm_cloth_novice', name: 'Wayfarer Cloth Robe', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Light woven vestment suited for spellcasters and support classes.', baseValue: 45, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, armorClass: 'light', def: 2, mag: 1, maxMp: 6,
   },
-  arm_leather: {
-    id: 'arm_leather', name: 'Zirah Kulit Pengelana', category: 'armor', spriteKey: 'icon_armor',
-    description: 'Zirah sedang serbaguna untuk hutan dan padang rumput.', baseValue: 55, stackable: false,
-    rarity: 'common', minLevel: 1, armorClass: 'medium', def: 4, maxHp: 12,
-  },
-  arm_iron_guard: {
-    id: 'arm_iron_guard', name: 'Zirah Besi Penjaga', category: 'armor', spriteKey: 'icon_armor',
-    description: 'Zirah berat awal khusus Ksatria, Amukan, dan Pandai Besi.', baseValue: 110, stackable: false,
-    rarity: 'uncommon', minLevel: 4, armorClass: 'heavy', def: 9, maxHp: 24,
-  },
-  arm_chainmail: {
-    id: 'arm_chainmail', name: 'Zirah Rantai Baja', category: 'armor', spriteKey: 'icon_armor',
-    description: 'Zirah sedang solid untuk penjelajah tingkat menengah.', baseValue: 165, stackable: false,
-    rarity: 'uncommon', minLevel: 5, armorClass: 'medium', def: 10, maxHp: 28,
+  arm_cloth_aether: {
+    id: 'arm_cloth_aether', name: 'Apprentice Aether Tunic', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Silk-lined robe threaded with subtle mana filaments.', baseValue: 125, stackable: false,
+    rarity: 'uncommon', minLevel: 4, requiredSkillLevel: 2, armorClass: 'light', def: 5, mag: 5, maxMp: 16,
   },
   arm_robe_mystic: {
-    id: 'arm_robe_mystic', name: 'Jubah Aether Malam', category: 'armor', spriteKey: 'icon_armor',
-    description: 'Jubah penyihir langka yang memperkuat sihir dan cadangan Mana.', baseValue: 220, stackable: false,
-    rarity: 'rare', minLevel: 7, armorClass: 'light', def: 7, mag: 9, maxMp: 28,
+    id: 'arm_robe_mystic', name: 'Midnight Aether Robe', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Rare enchanted robe that amplifies magic output and Mana reserves.', baseValue: 235, stackable: false,
+    rarity: 'rare', minLevel: 8, requiredSkillLevel: 4, armorClass: 'light', def: 8, mag: 10, maxMp: 28, crit: 2, critDmg: 2,
+  },
+  arm_robe_archmage: {
+    id: 'arm_robe_archmage', name: 'Archmage Astral Vestments', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Epic woven robes humming with protective arcane wards.', baseValue: 395, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, armorClass: 'light', def: 12, mag: 15, maxHp: 24, maxMp: 40, crit: 4, critDmg: 4,
+  },
+  arm_robe_celestial: {
+    id: 'arm_robe_celestial', name: 'Celestial Sovereign Shroud', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Legendary star-woven mantle granting supreme magical mastery.', baseValue: 660, stackable: false,
+    rarity: 'legendary', minLevel: 16, requiredSkillLevel: 8, armorClass: 'light', def: 16, mag: 21, maxHp: 40, maxMp: 56, crit: 6, critDmg: 6,
+  },
+
+  // -- Medium Armor (Ranger, Assassin, Alchemist, Minstrel) --
+  arm_leather: {
+    id: 'arm_leather', name: 'Scout Leather Jerkin', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Versatile medium armor stitched for meadows and shadowed woods.', baseValue: 55, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, armorClass: 'medium', def: 3, maxHp: 8,
+  },
+  arm_chainmail: {
+    id: 'arm_chainmail', name: 'Steel Chainmail', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Interlinked steel rings offering dependable protection without slowing agility.', baseValue: 145, stackable: false,
+    rarity: 'uncommon', minLevel: 4, requiredSkillLevel: 2, armorClass: 'medium', def: 8, maxHp: 22, crit: 2, critDmg: 2,
+  },
+  arm_scale_canyon: {
+    id: 'arm_scale_canyon', name: 'Canyon Wyvern Scale Coat', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Flexible red-scaled coat tailored for nimble fighters in harsh terrain.', baseValue: 255, stackable: false,
+    rarity: 'rare', minLevel: 8, requiredSkillLevel: 4, armorClass: 'medium', def: 13, atk: 4, maxHp: 34, crit: 4, critDmg: 4,
+  },
+  arm_brigandine_shadow: {
+    id: 'arm_brigandine_shadow', name: 'Shadowstalker Brigandine', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Silent reinforced plates hidden beneath dark midnight leather.', baseValue: 410, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, armorClass: 'medium', def: 17, atk: 7, maxHp: 48, crit: 6, critDmg: 6,
+  },
+  arm_garb_sovereign: {
+    id: 'arm_garb_sovereign', name: 'Sovereign Windstrider Garb', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Legendary medium armor crafted for peak agility and lethal strikes.', baseValue: 675, stackable: false,
+    rarity: 'legendary', minLevel: 16, requiredSkillLevel: 8, armorClass: 'medium', def: 22, atk: 10, maxHp: 65, crit: 9, critDmg: 9,
+  },
+
+  // -- Heavy Armor (Paladin, Berserker, Runesmith) --
+  arm_heavy_squire: {
+    id: 'arm_heavy_squire', name: 'Squire Iron Hauberk', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Starter heavy armor forged for young Paladins, Berserkers, and Runesmiths.', baseValue: 60, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, armorClass: 'heavy', def: 4, maxHp: 12,
+  },
+  arm_iron_guard: {
+    id: 'arm_iron_guard', name: 'Iron Guard Breastplate', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Sturdy forged steel breastplate built for frontline defense.', baseValue: 150, stackable: false,
+    rarity: 'uncommon', minLevel: 4, requiredSkillLevel: 2, armorClass: 'heavy', def: 10, maxHp: 28,
+  },
+  arm_plate_paladin: {
+    id: 'arm_plate_paladin', name: 'Paladin Templar Plate', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Fluted battle plate capable of deflecting dungeon guardians.', baseValue: 270, stackable: false,
+    rarity: 'rare', minLevel: 8, requiredSkillLevel: 4, armorClass: 'heavy', def: 15, maxHp: 46,
   },
   arm_plate_royal: {
-    id: 'arm_plate_royal', name: 'Zirah Lempeng Valdris', category: 'armor', spriteKey: 'icon_armor',
-    description: 'Zirah berat tertinggi untuk garis depan di dungeon & gunung api.', baseValue: 380, stackable: false,
-    rarity: 'epic', minLevel: 11, armorClass: 'heavy', def: 19, maxHp: 58,
+    id: 'arm_plate_royal', name: 'Valdris Royal Plate', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Masterwork heavy plate forged for deep dungeons and volcanic caverns.', baseValue: 430, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, armorClass: 'heavy', def: 21, maxHp: 64,
   },
+  arm_plate_obsidian: {
+    id: 'arm_plate_obsidian', name: 'Obsidian Aegis Armor', category: 'armor', spriteKey: 'icon_armor',
+    description: 'Legendary volcanic plate impervious to sovereign blows.', baseValue: 700, stackable: false,
+    rarity: 'legendary', minLevel: 16, requiredSkillLevel: 8, armorClass: 'heavy', def: 28, atk: 5, maxHp: 90,
+  },
+
+  // === HELMS (LIGHT, MEDIUM, HEAVY · LOW TO HIGH) ===
   helm_cloth_hood: {
-    id: 'helm_cloth_hood', name: 'Tudung Kain Aether', category: 'helm', spriteKey: 'icon_helm',
-    description: 'Tudung ringan yang menjaga fokus merapal mantra.', baseValue: 45, stackable: false,
-    rarity: 'common', minLevel: 1, armorClass: 'light', def: 2, mag: 2, maxMp: 8,
+    id: 'helm_cloth_hood', name: 'Aether Linen Hood', category: 'helm', spriteKey: 'icon_helm',
+    description: 'Light cowl that sharpens arcane concentration.', baseValue: 45, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, armorClass: 'light', def: 2, mag: 2, maxMp: 8,
   },
-  helm_iron: {
-    id: 'helm_iron', name: 'Ketopong Besi', category: 'helm', spriteKey: 'icon_helm',
-    description: 'Pelindung kepala baja untuk kelas zirah sedang & berat.', baseValue: 75, stackable: false,
-    rarity: 'common', minLevel: 3, armorClass: 'medium', def: 4, maxHp: 10,
-  },
-  helm_steel_heavy: {
-    id: 'helm_steel_heavy', name: 'Ketopong Baja Ksatria', category: 'helm', spriteKey: 'icon_helm',
-    description: 'Ketopong berat kokoh penahan serangan Boss.', baseValue: 185, stackable: false,
-    rarity: 'rare', minLevel: 8, armorClass: 'heavy', def: 9, maxHp: 24,
+  helm_silk_cowl: {
+    id: 'helm_silk_cowl', name: 'Mystic Silk Cowl', category: 'helm', spriteKey: 'icon_helm',
+    description: 'Enchanted hood boosting mana flow for mid-early spellcasters.', baseValue: 120, stackable: false,
+    rarity: 'uncommon', minLevel: 5, requiredSkillLevel: 2, armorClass: 'light', def: 4, mag: 6, maxMp: 16,
   },
   helm_crown_sage: {
-    id: 'helm_crown_sage', name: 'Mahkota Bijak Kuno', category: 'helm', spriteKey: 'icon_helm',
-    description: 'Lingkar kepala berhias safir untuk pengguna sihir tingkat tinggi.', baseValue: 250, stackable: false,
-    rarity: 'rare', minLevel: 10, armorClass: 'light', def: 6, mag: 10, maxMp: 22,
+    id: 'helm_crown_sage', name: 'Ancient Sage Circlet', category: 'helm', spriteKey: 'icon_helm',
+    description: 'Sapphire-set diadem channeling high-tier arcane wisdom.', baseValue: 250, stackable: false,
+    rarity: 'rare', minLevel: 9, requiredSkillLevel: 4, armorClass: 'light', def: 6, mag: 10, maxMp: 24, crit: 3, critDmg: 3,
+  },
+  helm_astral_crown: {
+    id: 'helm_astral_crown', name: 'Astral Sovereign Crown', category: 'helm', spriteKey: 'icon_helm',
+    description: 'Radiant spellcaster diadem forged for endgame trials.', baseValue: 470, stackable: false,
+    rarity: 'epic', minLevel: 14, requiredSkillLevel: 6, armorClass: 'light', def: 9, mag: 16, maxMp: 36, crit: 5, critDmg: 5,
+  },
+  helm_leather_cap: {
+    id: 'helm_leather_cap', name: 'Scout Leather Cap', category: 'helm', spriteKey: 'icon_helm',
+    description: 'Lightweight stitched cap for rangers and scouts.', baseValue: 45, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, armorClass: 'medium', def: 2, maxHp: 6, crit: 1, critDmg: 1,
+  },
+  helm_iron: {
+    id: 'helm_iron', name: 'Iron Greathelm', category: 'helm', spriteKey: 'icon_helm',
+    description: 'Sturdy iron headgear for medium and frontline classes.', baseValue: 115, stackable: false,
+    rarity: 'uncommon', minLevel: 5, requiredSkillLevel: 2, armorClass: 'medium', def: 5, maxHp: 14, crit: 2, critDmg: 2,
+  },
+  helm_wind_mask: {
+    id: 'helm_wind_mask', name: 'Windrunner Hooded Mask', category: 'helm', spriteKey: 'icon_helm',
+    description: 'Streamlined scout helm sharpening critical aim.', baseValue: 240, stackable: false,
+    rarity: 'rare', minLevel: 9, requiredSkillLevel: 4, armorClass: 'medium', def: 8, atk: 3, maxHp: 22, crit: 5, critDmg: 5,
+  },
+  helm_wyvern_crest: {
+    id: 'helm_wyvern_crest', name: 'Crimson Wyvern Crest', category: 'helm', spriteKey: 'icon_helm',
+    description: 'Scale-plated helm granting predator focus and resilience.', baseValue: 465, stackable: false,
+    rarity: 'epic', minLevel: 14, requiredSkillLevel: 6, armorClass: 'medium', def: 12, atk: 6, maxHp: 34, crit: 8, critDmg: 8,
+  },
+  helm_heavy_coif: {
+    id: 'helm_heavy_coif', name: 'Squire Iron Coif', category: 'helm', spriteKey: 'icon_helm',
+    description: 'Basic heavy iron helmet for frontline recruits.', baseValue: 50, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, armorClass: 'heavy', def: 3, maxHp: 10,
+  },
+  helm_steel_barbute: {
+    id: 'helm_steel_barbute', name: 'Steel Vanguard Barbute', category: 'helm', spriteKey: 'icon_helm',
+    description: 'Thick steel helm guarding against crushing blows.', baseValue: 125, stackable: false,
+    rarity: 'uncommon', minLevel: 5, requiredSkillLevel: 2, armorClass: 'heavy', def: 6, maxHp: 18,
+  },
+  helm_steel_heavy: {
+    id: 'helm_steel_heavy', name: 'Paladin Steel Visor', category: 'helm', spriteKey: 'icon_helm',
+    description: 'Reinforced heavy visor built to withstand Boss blows.', baseValue: 255, stackable: false,
+    rarity: 'rare', minLevel: 9, requiredSkillLevel: 4, armorClass: 'heavy', def: 10, maxHp: 30,
+  },
+  helm_obsidian_crown: {
+    id: 'helm_obsidian_crown', name: 'Obsidian Greathelm', category: 'helm', spriteKey: 'icon_helm',
+    description: 'Volcanic steel warhelm forged for dragonslayers.', baseValue: 485, stackable: false,
+    rarity: 'epic', minLevel: 14, requiredSkillLevel: 6, armorClass: 'heavy', def: 15, maxHp: 48,
+  },
+
+  // === BOOTS (LIGHT, MEDIUM, HEAVY · LOW TO HIGH) ===
+  boots_cloth_slippers: {
+    id: 'boots_cloth_slippers', name: 'Aether Cloth Slippers', category: 'boots', spriteKey: 'icon_boots',
+    description: 'Soft mana-woven slippers for novice casters.', baseValue: 42, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, armorClass: 'light', def: 1, mag: 2, maxMp: 6,
+  },
+  boots_aether_sandals: {
+    id: 'boots_aether_sandals', name: 'Aetherweave Sandals', category: 'boots', spriteKey: 'icon_boots',
+    description: 'Enchanted caster boots enhancing magical clarity.', baseValue: 130, stackable: false,
+    rarity: 'uncommon', minLevel: 5, requiredSkillLevel: 2, armorClass: 'light', def: 3, mag: 5, maxMp: 14,
+  },
+  boots_astral_striders: {
+    id: 'boots_astral_striders', name: 'Astral Strider Boots', category: 'boots', spriteKey: 'icon_boots',
+    description: 'Star-thread boots granting graceful arcane precision.', baseValue: 280, stackable: false,
+    rarity: 'rare', minLevel: 10, requiredSkillLevel: 4, armorClass: 'light', def: 6, mag: 9, maxMp: 24, crit: 3, critDmg: 3,
   },
   boots_traveler: {
-    id: 'boots_traveler', name: 'Sepatu Kulit Cepat', category: 'boots', spriteKey: 'icon_boots',
-    description: 'Nyaman dipakai semua petualang pemula.', baseValue: 45, stackable: false,
-    rarity: 'common', minLevel: 1, armorClass: 'all', def: 2, crit: 2,
+    id: 'boots_traveler', name: 'Swift Leather Boots', category: 'boots', spriteKey: 'icon_boots',
+    description: 'Comfortable travelling boots suited for agile scouts and all novices.', baseValue: 45, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, armorClass: 'all', def: 2, crit: 1, critDmg: 1,
   },
-  boots_steel: {
-    id: 'boots_steel', name: 'Sepatu Baja Tempa', category: 'boots', spriteKey: 'icon_boots',
-    description: 'Sepatu perang berlapis besi untuk kelas zirah berat.', baseValue: 160, stackable: false,
-    rarity: 'uncommon', minLevel: 6, armorClass: 'heavy', def: 7, maxHp: 18,
+  boots_leather: {
+    id: 'boots_leather', name: 'Ranger Trail Boots', category: 'boots', spriteKey: 'icon_boots',
+    description: 'Reinforced hide boots built for rugged trails and swift strikes.', baseValue: 130, stackable: false,
+    rarity: 'uncommon', minLevel: 5, requiredSkillLevel: 2, armorClass: 'medium', def: 4, maxHp: 12, crit: 3, critDmg: 3,
   },
   boots_wind: {
-    id: 'boots_wind', name: 'Sepatu Langkah Angin', category: 'boots', spriteKey: 'icon_boots',
-    description: 'Ditenun bulu elang untuk kelincahan tinggi.', baseValue: 215, stackable: false,
-    rarity: 'rare', minLevel: 8, armorClass: 'medium', def: 6, crit: 6, maxHp: 14,
+    id: 'boots_wind', name: 'Windstep Boots', category: 'boots', spriteKey: 'icon_boots',
+    description: 'Woven with falcon feathers for exceptional footwork and crit.', baseValue: 245, stackable: false,
+    rarity: 'rare', minLevel: 9, requiredSkillLevel: 4, armorClass: 'medium', def: 7, maxHp: 18, crit: 6, critDmg: 6,
   },
+  boots_dunestalker: {
+    id: 'boots_dunestalker', name: 'Dunestalker Warboots', category: 'boots', spriteKey: 'icon_boots',
+    description: 'High-tier medium boots forged for desert and citadel expeditions.', baseValue: 450, stackable: false,
+    rarity: 'epic', minLevel: 14, requiredSkillLevel: 6, armorClass: 'medium', def: 11, atk: 5, maxHp: 28, crit: 9, critDmg: 9,
+  },
+  boots_iron_sabatons: {
+    id: 'boots_iron_sabatons', name: 'Squire Iron Sabatons', category: 'boots', spriteKey: 'icon_boots',
+    description: 'Entry-level armored boots for heavy frontline fighters.', baseValue: 48, stackable: false,
+    rarity: 'common', minLevel: 1, requiredSkillLevel: 1, armorClass: 'heavy', def: 3, maxHp: 8,
+  },
+  boots_steel: {
+    id: 'boots_steel', name: 'Tempered Steel Greaves', category: 'boots', spriteKey: 'icon_boots',
+    description: 'Iron-plated war boots built for heavy-armor combatants.', baseValue: 160, stackable: false,
+    rarity: 'uncommon', minLevel: 5, requiredSkillLevel: 2, armorClass: 'heavy', def: 7, maxHp: 18,
+  },
+  boots_royal_greaves: {
+    id: 'boots_royal_greaves', name: 'Royal Plate Greaves', category: 'boots', spriteKey: 'icon_boots',
+    description: 'Heavy knightly greaves tempered for dungeon bosses.', baseValue: 320, stackable: false,
+    rarity: 'rare', minLevel: 10, requiredSkillLevel: 4, armorClass: 'heavy', def: 11, maxHp: 32,
+  },
+  boots_obsidian_greaves: {
+    id: 'boots_obsidian_greaves', name: 'Obsidian Titan Greaves', category: 'boots', spriteKey: 'icon_boots',
+    description: 'Endgame heavy greaves anchoring the wearer against seismic blows.', baseValue: 520, stackable: false,
+    rarity: 'epic', minLevel: 15, requiredSkillLevel: 6, armorClass: 'heavy', def: 16, maxHp: 48,
+  },
+
+  // === ACCESSORIES (ALL JOBS · LOW TO HIGH) ===
   acc_shield_buckler: {
-    id: 'acc_shield_buckler', name: 'Perisai Bundar Kayu Besi', category: 'accessory', spriteKey: 'icon_ring',
-    description: 'Perisai ringan penambah pertahanan (khusus zirah sedang/berat).', baseValue: 85, stackable: false,
-    rarity: 'uncommon', minLevel: 3, armorClass: 'medium', def: 5, maxHp: 16,
+    id: 'acc_shield_buckler', name: 'Ironwood Buckler', category: 'accessory', spriteKey: 'icon_ring',
+    description: 'Compact defensive buckler for medium and heavy armor classes.', baseValue: 85, stackable: false,
+    rarity: 'uncommon', minLevel: 3, requiredSkillLevel: 1, armorClass: 'medium', def: 5, maxHp: 16,
   },
   acc_ring_luck: {
-    id: 'acc_ring_luck', name: 'Cincin Keberuntungan', category: 'accessory', spriteKey: 'icon_ring',
-    description: 'Meningkatkan peluang kritis dan kekuatan untuk semua Job.', baseValue: 180, stackable: false,
-    rarity: 'rare', minLevel: 5, armorClass: 'all', crit: 7, atk: 4, mag: 4,
+    id: 'acc_ring_luck', name: 'Signet of Fortune', category: 'accessory', spriteKey: 'icon_ring',
+    description: 'Boosts critical precision, Crit DMG, and combat power for every Job.', baseValue: 180, stackable: false,
+    rarity: 'rare', minLevel: 5, requiredSkillLevel: 2, armorClass: 'all', crit: 5, critDmg: 5, atk: 4, mag: 4,
+  },
+  acc_ring_keen: {
+    id: 'acc_ring_keen', name: 'Crimson Edge Ring', category: 'accessory', spriteKey: 'icon_ring',
+    description: 'Razor-ruby band amplifying both Crit Rate and Crit DMG.', baseValue: 310, stackable: false,
+    rarity: 'rare', minLevel: 9, requiredSkillLevel: 4, armorClass: 'all', crit: 8, critDmg: 8, atk: 6, mag: 6,
+  },
+  acc_medallion_sun: {
+    id: 'acc_medallion_sun', name: 'Sunstone Sovereign Seal', category: 'accessory', spriteKey: 'icon_ring',
+    description: 'Desert relic empowering offensive and defensive prowess.', baseValue: 480, stackable: false,
+    rarity: 'epic', minLevel: 12, requiredSkillLevel: 6, armorClass: 'all', atk: 9, mag: 9, def: 6, maxHp: 32, maxMp: 18, crit: 7, critDmg: 7,
   },
   acc_amulet_dragon: {
-    id: 'acc_amulet_dragon', name: 'Jimat Jantung Naga', category: 'accessory', spriteKey: 'icon_ring',
-    description: 'Relik legendaris yang berdenyut dengan kekuatan api purba.', baseValue: 640, stackable: false,
-    rarity: 'legendary', minLevel: 14, armorClass: 'all', atk: 12, mag: 12, def: 9, maxHp: 50, maxMp: 24, crit: 9,
+    id: 'acc_amulet_dragon', name: 'Dragonheart Amulet', category: 'accessory', spriteKey: 'icon_ring',
+    description: 'Legendary talisman pulsing with ancient volcanic fire.', baseValue: 640, stackable: false,
+    rarity: 'legendary', minLevel: 15, requiredSkillLevel: 8, armorClass: 'all', atk: 12, mag: 12, def: 9, maxHp: 50, maxMp: 24, crit: 9, critDmg: 9,
   },
 
   // === POTIONS & BUFF ELIXIRS ===
   pot_hp_small: {
-    id: 'pot_hp_small', name: 'Ramuan HP Kecil', category: 'potion', spriteKey: 'icon_potion_red',
-    description: 'Memulihkan 45 HP secara instan.', baseValue: 20, stackable: true, rarity: 'common', healHp: 45,
+    id: 'pot_hp_small', name: 'Minor Healing Potion', category: 'potion', spriteKey: 'icon_potion_red',
+    description: 'Instantly restores 45 HP.', baseValue: 20, stackable: true, rarity: 'common', healHp: 45,
   },
   pot_hp_med: {
-    id: 'pot_hp_med', name: 'Ramuan HP Sedang', category: 'potion', spriteKey: 'icon_potion_red',
-    description: 'Memulihkan 100 HP secara instan.', baseValue: 55, stackable: true, rarity: 'uncommon', healHp: 100,
+    id: 'pot_hp_med', name: 'Greater Healing Potion', category: 'potion', spriteKey: 'icon_potion_red',
+    description: 'Instantly restores 100 HP.', baseValue: 55, stackable: true, rarity: 'uncommon', healHp: 100,
   },
   pot_hp_large: {
-    id: 'pot_hp_large', name: 'Ramuan HP Besar', category: 'potion', spriteKey: 'icon_potion_red',
-    description: 'Memulihkan 210 HP secara instan.', baseValue: 110, stackable: true, rarity: 'rare', healHp: 210,
+    id: 'pot_hp_large', name: 'Superior Healing Potion', category: 'potion', spriteKey: 'icon_potion_red',
+    description: 'Instantly restores 210 HP.', baseValue: 110, stackable: true, rarity: 'rare', healHp: 210,
   },
   pot_mp_small: {
-    id: 'pot_mp_small', name: 'Ramuan MP Biru', category: 'potion', spriteKey: 'icon_potion_blue',
-    description: 'Memulihkan 45 MP untuk merapal skill.', baseValue: 25, stackable: true, rarity: 'common', healMp: 45,
+    id: 'pot_mp_small', name: 'Azure Mana Potion', category: 'potion', spriteKey: 'icon_potion_blue',
+    description: 'Restores 45 MP for casting skills.', baseValue: 25, stackable: true, rarity: 'common', healMp: 45,
   },
   pot_stamina: {
-    id: 'pot_stamina', name: 'Tonik Stamina', category: 'potion', spriteKey: 'icon_potion_green',
-    description: 'Memulihkan 60 Stamina dan 15 Haus.', baseValue: 22, stackable: true, rarity: 'common', healStamina: 60, thirstRestore: 15,
+    id: 'pot_stamina', name: 'Stamina Tonic', category: 'potion', spriteKey: 'icon_potion_green',
+    description: 'Restores 60 Stamina and 15 Thirst.', baseValue: 22, stackable: true, rarity: 'common', healStamina: 60, thirstRestore: 15,
   },
   pot_full_elixir: {
-    id: 'pot_full_elixir', name: 'Eliksir Penuh', category: 'potion', spriteKey: 'icon_potion_gold',
-    description: 'Memulihkan penuh HP, MP, dan Stamina serta menghapus semua racun.', baseValue: 240, stackable: true, rarity: 'epic',
+    id: 'pot_full_elixir', name: 'Sovereign Elixir', category: 'potion', spriteKey: 'icon_potion_gold',
+    description: 'Fully restores HP, MP, and Stamina while cleansing major ailments.', baseValue: 240, stackable: true, rarity: 'epic',
     healHp: 999, healMp: 999, healStamina: 999, cureStatus: ['poison', 'burn', 'bleed', 'curse', 'slow'],
   },
   pot_antidote: {
-    id: 'pot_antidote', name: 'Penawar Racun', category: 'potion', spriteKey: 'icon_potion_green',
-    description: 'Menyembuhkan status Racun & Kutukan segera.', baseValue: 24, stackable: true, rarity: 'common',
+    id: 'pot_antidote', name: 'Venom Antidote', category: 'potion', spriteKey: 'icon_potion_green',
+    description: 'Immediately cures Poison & Curse and heals 15 HP.', baseValue: 24, stackable: true, rarity: 'common',
     cureStatus: ['poison', 'curse'], healHp: 15,
   },
   pot_bandage: {
-    id: 'pot_bandage', name: 'Perban Herbal', category: 'potion', spriteKey: 'icon_potion_red',
-    description: 'Menghentikan Pendarahan & Luka Bakar serta memulihkan 25 HP.', baseValue: 22, stackable: true, rarity: 'common',
+    id: 'pot_bandage', name: 'Herbal Bandage', category: 'potion', spriteKey: 'icon_potion_red',
+    description: 'Stops Bleeding & Burn while restoring 25 HP.', baseValue: 22, stackable: true, rarity: 'common',
     cureStatus: ['bleed', 'burn'], healHp: 25,
   },
   pot_buff_str: {
-    id: 'pot_buff_str', name: 'Ramuan Kekuatan', category: 'potion', spriteKey: 'icon_potion_gold',
-    description: 'Meningkatkan STR (+12) selama 8 giliran.', baseValue: 45, stackable: true, rarity: 'uncommon',
+    id: 'pot_buff_str', name: 'Draught of Might', category: 'potion', spriteKey: 'icon_potion_gold',
+    description: 'Grants +12 STR for 8 turns.', baseValue: 45, stackable: true, rarity: 'uncommon',
     applyBuff: { type: 'buff_str', turns: 8, power: 12 },
   },
   pot_buff_def: {
-    id: 'pot_buff_def', name: 'Ramuan Kulit Besi', category: 'potion', spriteKey: 'icon_potion_gold',
-    description: 'Meningkatkan DEF (+14) selama 8 giliran.', baseValue: 45, stackable: true, rarity: 'uncommon',
+    id: 'pot_buff_def', name: 'Ironbark Tonic', category: 'potion', spriteKey: 'icon_potion_gold',
+    description: 'Grants +14 DEF for 8 turns.', baseValue: 45, stackable: true, rarity: 'uncommon',
     applyBuff: { type: 'buff_def', turns: 8, power: 14 },
   },
   pot_buff_agi: {
-    id: 'pot_buff_agi', name: 'Ramuan Kilat', category: 'potion', spriteKey: 'icon_potion_blue',
-    description: 'Meningkatkan AGI & Dodge (+12) selama 8 giliran.', baseValue: 45, stackable: true, rarity: 'uncommon',
+    id: 'pot_buff_agi', name: 'Quicksilver Vial', category: 'potion', spriteKey: 'icon_potion_blue',
+    description: 'Grants +12 AGI & Dodge for 8 turns.', baseValue: 45, stackable: true, rarity: 'uncommon',
     applyBuff: { type: 'buff_agi', turns: 8, power: 12 },
   },
   pot_buff_int: {
-    id: 'pot_buff_int', name: 'Ramuan Fokus Aether', category: 'potion', spriteKey: 'icon_potion_purple',
-    description: 'Meningkatkan INT & Crit (+12) selama 8 giliran.', baseValue: 48, stackable: true, rarity: 'uncommon',
+    id: 'pot_buff_int', name: 'Aether Focus Brew', category: 'potion', spriteKey: 'icon_potion_purple',
+    description: 'Grants +12 INT & Crit for 8 turns.', baseValue: 48, stackable: true, rarity: 'uncommon',
     applyBuff: { type: 'buff_int', turns: 8, power: 12 },
   },
   pot_night_vision: {
-    id: 'pot_night_vision', name: 'Ramuan Mata Malam', category: 'potion', spriteKey: 'icon_potion_purple',
-    description: 'Menerangi kegelapan malam & dungeon selama 25 giliran.', baseValue: 35, stackable: true, rarity: 'uncommon',
+    id: 'pot_night_vision', name: 'Owl-Eye Elixir', category: 'potion', spriteKey: 'icon_potion_purple',
+    description: 'Illuminates night darkness and deep dungeons for 25 turns.', baseValue: 35, stackable: true, rarity: 'uncommon',
     applyBuff: { type: 'night_vision', turns: 25, power: 1 },
   },
 
   // === UTILITY & THROWABLE FLASKS ===
   util_smoke_bomb: {
-    id: 'util_smoke_bomb', name: 'Bom Asap', category: 'utility', spriteKey: 'icon_potion_purple',
-    description: 'Menghapus aggro musuh dan memberi status Siluman selama 3 giliran.', baseValue: 40, stackable: true, rarity: 'uncommon',
+    id: 'util_smoke_bomb', name: 'Smoke Bomb', category: 'utility', spriteKey: 'icon_potion_purple',
+    description: 'Clears monster aggro and grants Stealth for 3 turns.', baseValue: 40, stackable: true, rarity: 'uncommon',
     utilityAction: 'smoke_bomb',
   },
   util_return_scroll: {
-    id: 'util_return_scroll', name: 'Gulungan Pulang', category: 'utility', spriteKey: 'icon_scroll',
-    description: 'Teleportasi instan kembali ke Alun-Alun Desa Valdris.', baseValue: 50, stackable: true, rarity: 'uncommon',
+    id: 'util_return_scroll', name: 'Scroll of Recall', category: 'utility', spriteKey: 'icon_scroll',
+    description: 'Instantly teleports you back to Valdris Village Plaza.', baseValue: 50, stackable: true, rarity: 'uncommon',
     utilityAction: 'return_scroll',
   },
   util_fire_flask: {
-    id: 'util_fire_flask', name: 'Labu Api Lempar', category: 'utility', spriteKey: 'icon_potion_red',
-    description: 'Lempar ke kotak musuh (jarak 4): ledakan api AoE + status Terbakar.', baseValue: 42, stackable: true, rarity: 'uncommon',
+    id: 'util_fire_flask', name: 'Volatile Fire Flask', category: 'utility', spriteKey: 'icon_potion_red',
+    description: 'Throw at enemies: AoE flame blast that inflicts Burn.', baseValue: 42, stackable: true, rarity: 'uncommon',
     throwable: { range: 4, aoeRadius: 1, damage: 45, damageType: 'fire', status: 'burn' },
   },
   util_poison_flask: {
-    id: 'util_poison_flask', name: 'Labu Racun Lempar', category: 'utility', spriteKey: 'icon_potion_green',
-    description: 'Lempar ke kotak musuh (jarak 4): kabut racun AoE + status Racun.', baseValue: 42, stackable: true, rarity: 'uncommon',
+    id: 'util_poison_flask', name: 'Corrosive Venom Flask', category: 'utility', spriteKey: 'icon_potion_green',
+    description: 'Throw at enemies: AoE toxic cloud that inflicts Poison.', baseValue: 42, stackable: true, rarity: 'uncommon',
     throwable: { range: 4, aoeRadius: 1, damage: 34, damageType: 'poison', status: 'poison' },
   },
 
-  // === FOOD & DRINKS (SURVIVAL) ===
+  // === FOOD & DRINKS (SURVIVAL & CULINARY BUFFS) ===
   food_bread: {
-    id: 'food_bread', name: 'Roti Gandum Hangat', category: 'food', spriteKey: 'icon_food',
-    description: 'Memulihkan 32 Lapar dan 10 HP.', baseValue: 12, stackable: true, rarity: 'common',
-    hungerRestore: 32, healHp: 10,
+    id: 'food_bread', name: 'Warm Wheat Loaf', category: 'food', spriteKey: 'icon_food',
+    description: 'Restores 38 Hunger, 22 HP, and 15 Stamina.', baseValue: 14, stackable: true, rarity: 'common',
+    hungerRestore: 38, healHp: 22, healStamina: 15,
   },
   food_berry: {
-    id: 'food_berry', name: 'Buah Beri Hutan', category: 'food', spriteKey: 'icon_food',
-    description: 'Segar dan manis. Memulihkan 16 Lapar dan 10 Haus.', baseValue: 8, stackable: true, rarity: 'common',
-    hungerRestore: 16, thirstRestore: 10,
+    id: 'food_berry', name: 'Wild Forest Berries', category: 'food', spriteKey: 'icon_food',
+    description: 'Crisp and sweet. Restores 20 Hunger, 14 Thirst, 12 HP, and 10 Stamina.', baseValue: 10, stackable: true, rarity: 'common',
+    hungerRestore: 20, thirstRestore: 14, healHp: 12, healStamina: 10,
+  },
+  food_herb_flatbread: {
+    id: 'food_herb_flatbread', name: 'Garlic Herb Flatbread', category: 'food', spriteKey: 'icon_food',
+    description: 'Warm seasoned flatbread. Restores 45 Hunger, 45 HP, 25 Stamina, and cures Bleed.', baseValue: 26, stackable: true, rarity: 'common',
+    hungerRestore: 45, healHp: 45, healStamina: 25, cureStatus: ['bleed'],
+  },
+  food_berry_tart: {
+    id: 'food_berry_tart', name: 'Honeyed Berry Tart', category: 'food', spriteKey: 'icon_food',
+    description: 'Sweet baked pastry. Restores 48 Hunger, 20 Thirst, 35 HP, 40 MP, and grants +6 INT (8 turns).', baseValue: 36, stackable: true, rarity: 'uncommon',
+    hungerRestore: 48, thirstRestore: 20, healHp: 35, healMp: 40, applyBuff: { type: 'buff_int', turns: 8, power: 6 },
   },
   food_roast_meat: {
-    id: 'food_roast_meat', name: 'Daging Panggang Bumbu', category: 'food', spriteKey: 'icon_meat',
-    description: 'Memulihkan 55 Lapar, 30 HP, dan memberi buff STR (+6) selama 6 giliran.', baseValue: 32, stackable: true, rarity: 'uncommon',
-    hungerRestore: 55, healHp: 30, applyBuff: { type: 'buff_str', turns: 6, power: 6 },
+    id: 'food_roast_meat', name: 'Spiced Roast Meat', category: 'food', spriteKey: 'icon_meat',
+    description: 'Restores 62 Hunger, 55 HP, 20 Stamina, and grants +8 STR for 8 turns.', baseValue: 36, stackable: true, rarity: 'uncommon',
+    hungerRestore: 62, healHp: 55, healStamina: 20, applyBuff: { type: 'buff_str', turns: 8, power: 8 },
   },
   food_warm_soup: {
-    id: 'food_warm_soup', name: 'Sup Herbal Hangat', category: 'food', spriteKey: 'icon_food',
-    description: 'Memulihkan 45 Lapar, 25 Haus, 35 HP, dan 20 MP.', baseValue: 38, stackable: true, rarity: 'uncommon',
-    hungerRestore: 45, thirstRestore: 25, healHp: 35, healMp: 20,
+    id: 'food_warm_soup', name: 'Hearty Herb Stew', category: 'food', spriteKey: 'icon_food',
+    description: 'Restores 52 Hunger, 32 Thirst, 65 HP, 35 MP, and grants +6 DEF for 8 turns.', baseValue: 44, stackable: true, rarity: 'uncommon',
+    hungerRestore: 52, thirstRestore: 32, healHp: 65, healMp: 35, applyBuff: { type: 'buff_def', turns: 8, power: 6 },
   },
   food_ration: {
-    id: 'food_ration', name: 'Ransum Petualang', category: 'food', spriteKey: 'icon_food',
-    description: 'Bekal padat tahan lama. Memulihkan 65 Lapar dan 35 Stamina.', baseValue: 30, stackable: true, rarity: 'common',
-    hungerRestore: 65, healStamina: 35,
+    id: 'food_ration', name: 'Adventurer Rations', category: 'food', spriteKey: 'icon_food',
+    description: 'Compact travel fare. Restores 72 Hunger, 40 HP, 55 Stamina, and grants +6 AGI (8 turns).', baseValue: 36, stackable: true, rarity: 'common',
+    hungerRestore: 72, healHp: 40, healStamina: 55, applyBuff: { type: 'buff_agi', turns: 8, power: 6 },
+  },
+  food_grilled_skewers: {
+    id: 'food_grilled_skewers', name: "Hunter's Spiced Skewers", category: 'food', spriteKey: 'icon_meat',
+    description: 'Flame-seared game skewers. Restores 68 Hunger, 85 HP, 35 Stamina, and grants +11 STR (10 turns).', baseValue: 64, stackable: true, rarity: 'uncommon',
+    hungerRestore: 68, healHp: 85, healStamina: 35, applyBuff: { type: 'buff_str', turns: 10, power: 11 },
+  },
+  food_mushroom_risotto: {
+    id: 'food_mushroom_risotto', name: 'Mire Cap Mushroom Stew', category: 'food', spriteKey: 'icon_food',
+    description: 'Restores 65 Hunger, 30 Thirst, 95 HP, 65 MP, cures Poison, and grants +10 INT (10 turns).', baseValue: 82, stackable: true, rarity: 'rare',
+    hungerRestore: 65, thirstRestore: 30, healHp: 95, healMp: 65, cureStatus: ['poison'], applyBuff: { type: 'buff_int', turns: 10, power: 10 },
+  },
+  food_frost_pie: {
+    id: 'food_frost_pie', name: 'Frostberry Meat Pie', category: 'food', spriteKey: 'icon_food',
+    description: 'Hearty northern pie. Restores 78 Hunger, 140 HP, 45 Stamina, and grants +14 DEF (10 turns).', baseValue: 110, stackable: true, rarity: 'rare',
+    hungerRestore: 78, healHp: 140, healStamina: 45, applyBuff: { type: 'buff_def', turns: 10, power: 14 },
+  },
+  food_spiced_feast: {
+    id: 'food_spiced_feast', name: 'Caravan Spiced Feast', category: 'food', spriteKey: 'icon_meat',
+    description: 'Rich desert platter. Restores 88 Hunger, 35 Thirst, 175 HP, 75 MP, and grants +14 STR (12 turns).', baseValue: 145, stackable: true, rarity: 'rare',
+    hungerRestore: 88, thirstRestore: 35, healHp: 175, healMp: 75, applyBuff: { type: 'buff_str', turns: 12, power: 14 },
+  },
+  food_crystal_fillet: {
+    id: 'food_crystal_fillet', name: 'Aether-Glazed Steak', category: 'food', spriteKey: 'icon_meat',
+    description: 'Arcane-infused cut. Restores 90 Hunger, 220 HP, 110 MP, cures Curse/Slow, and grants +16 INT (12 turns).', baseValue: 195, stackable: true, rarity: 'epic',
+    hungerRestore: 90, healHp: 220, healMp: 110, cureStatus: ['curse', 'slow'], applyBuff: { type: 'buff_int', turns: 12, power: 16 },
+  },
+  food_dragon_roast: {
+    id: 'food_dragon_roast', name: 'Dragonfire Royal Banquet', category: 'food', spriteKey: 'icon_meat',
+    description: 'Master chef feast. Restores 100 Hunger, 45 Thirst, 340 HP, 150 MP, 80 Stamina, cures Burn/Poison/Bleed, and grants +20 STR (15 turns).', baseValue: 320, stackable: true, rarity: 'legendary',
+    hungerRestore: 100, thirstRestore: 45, healHp: 340, healMp: 150, healStamina: 80, cureStatus: ['burn', 'poison', 'bleed'], applyBuff: { type: 'buff_str', turns: 15, power: 20 },
   },
   drink_water: {
-    id: 'drink_water', name: 'Kantung Air Mata Air', category: 'drink', spriteKey: 'icon_drink',
-    description: 'Jernih dan menyegarkan. Memulihkan 45 Haus dan 15 Stamina.', baseValue: 10, stackable: true, rarity: 'common',
-    thirstRestore: 45, healStamina: 15,
+    id: 'drink_water', name: 'Spring Water Flask', category: 'drink', spriteKey: 'icon_drink',
+    description: 'Pure and refreshing. Restores 52 Thirst, 25 Stamina, and 15 HP.', baseValue: 12, stackable: true, rarity: 'common',
+    thirstRestore: 52, healStamina: 25, healHp: 15,
+  },
+  drink_herbal_tea: {
+    id: 'drink_herbal_tea', name: 'Soothing Verdant Tea', category: 'drink', spriteKey: 'icon_drink',
+    description: 'Steeped frontier leaves. Restores 56 Thirst, 35 HP, 42 MP, and cures Poison & Slow.', baseValue: 30, stackable: true, rarity: 'common',
+    thirstRestore: 56, healHp: 35, healMp: 42, cureStatus: ['poison', 'slow'],
   },
   drink_berry_juice: {
-    id: 'drink_berry_juice', name: 'Jus Beri Segar', category: 'drink', spriteKey: 'icon_drink',
-    description: 'Memulihkan 50 Haus, 12 Lapar, dan 25 Stamina.', baseValue: 24, stackable: true, rarity: 'uncommon',
-    thirstRestore: 50, hungerRestore: 12, healStamina: 25,
+    id: 'drink_berry_juice', name: 'Fresh Berry Cider', category: 'drink', spriteKey: 'icon_drink',
+    description: 'Restores 58 Thirst, 18 Hunger, 40 Stamina, 20 MP, and grants +6 AGI (7 turns).', baseValue: 28, stackable: true, rarity: 'uncommon',
+    thirstRestore: 58, hungerRestore: 18, healStamina: 40, healMp: 20, applyBuff: { type: 'buff_agi', turns: 7, power: 6 },
   },
   drink_mead: {
-    id: 'drink_mead', name: 'Ale Madu Kedai', category: 'drink', spriteKey: 'icon_drink',
-    description: 'Minuman khas penginapan. Memulihkan 40 Haus, 20 MP, dan buff DEF (+6).', baseValue: 28, stackable: true, rarity: 'uncommon',
-    thirstRestore: 40, healMp: 20, applyBuff: { type: 'buff_def', turns: 6, power: 6 },
+    id: 'drink_mead', name: 'Tavern Honey Mead', category: 'drink', spriteKey: 'icon_drink',
+    description: 'Innhouse specialty. Restores 48 Thirst, 30 HP, 35 MP, and grants +9 DEF (8 turns).', baseValue: 34, stackable: true, rarity: 'uncommon',
+    thirstRestore: 48, healHp: 30, healMp: 35, applyBuff: { type: 'buff_def', turns: 8, power: 9 },
+  },
+  drink_spiced_ale: {
+    id: 'drink_spiced_ale', name: 'Ironforge Spiced Ale', category: 'drink', spriteKey: 'icon_drink',
+    description: 'Bold dwarven-style brew. Restores 62 Thirst, 60 HP, 45 Stamina, and grants +10 STR (10 turns).', baseValue: 58, stackable: true, rarity: 'uncommon',
+    thirstRestore: 62, healHp: 60, healStamina: 45, applyBuff: { type: 'buff_str', turns: 10, power: 10 },
+  },
+  drink_mint_cooler: {
+    id: 'drink_mint_cooler', name: 'Oasis Lotus Infusion', category: 'drink', spriteKey: 'icon_drink',
+    description: 'Crisp cooling tonic. Restores 74 Thirst, 60 Stamina, 55 MP, and grants +10 AGI (10 turns).', baseValue: 74, stackable: true, rarity: 'rare',
+    thirstRestore: 74, healStamina: 60, healMp: 55, applyBuff: { type: 'buff_agi', turns: 10, power: 10 },
+  },
+  drink_frost_nectar: {
+    id: 'drink_frost_nectar', name: 'Glacial Berry Nectar', category: 'drink', spriteKey: 'icon_drink',
+    description: 'Chilled northern nectar. Restores 78 Thirst, 115 HP, 95 MP, and grants +13 INT (10 turns).', baseValue: 112, stackable: true, rarity: 'rare',
+    thirstRestore: 78, healHp: 115, healMp: 95, applyBuff: { type: 'buff_int', turns: 10, power: 13 },
+  },
+  drink_mire_tonic: {
+    id: 'drink_mire_tonic', name: 'Luminous Shroom Brew', category: 'drink', spriteKey: 'icon_drink',
+    description: 'Fortifying herbal draught. Restores 72 Thirst, 135 HP, 105 MP, cures Poison/Curse, and grants +14 DEF (10 turns).', baseValue: 138, stackable: true, rarity: 'rare',
+    thirstRestore: 72, healHp: 135, healMp: 105, cureStatus: ['poison', 'curse'], applyBuff: { type: 'buff_def', turns: 10, power: 14 },
+  },
+  drink_sun_wine: {
+    id: 'drink_sun_wine', name: 'Sunfire Reserve Wine', category: 'drink', spriteKey: 'icon_drink',
+    description: 'Vintage spiced wine. Restores 84 Thirst, 180 HP, 125 MP, and grants +16 STR (12 turns).', baseValue: 185, stackable: true, rarity: 'epic',
+    thirstRestore: 84, healHp: 180, healMp: 125, applyBuff: { type: 'buff_str', turns: 12, power: 16 },
+  },
+  drink_astral_elixir: {
+    id: 'drink_astral_elixir', name: 'Starfall Ambrosia', category: 'drink', spriteKey: 'icon_drink',
+    description: 'Celestial nectar. Restores 100 Thirst, 40 Hunger, 280 HP, 220 MP, 100 Stamina, cures ailments, and grants +20 INT (15 turns).', baseValue: 310, stackable: true, rarity: 'legendary',
+    thirstRestore: 100, hungerRestore: 40, healHp: 280, healMp: 220, healStamina: 100, cureStatus: ['poison', 'burn', 'bleed', 'curse', 'slow'], applyBuff: { type: 'buff_int', turns: 15, power: 20 },
   },
 
   // === KEYS & LOCKPICKS ===
   key_bronze: {
-    id: 'key_bronze', name: 'Kunci Perunggu', category: 'key', spriteKey: 'icon_key_bronze',
-    description: 'Membuka Peti Perunggu tanpa risiko.', baseValue: 35, stackable: true, rarity: 'uncommon', keyTier: 'bronze',
+    id: 'key_bronze', name: 'Bronze Key', category: 'key', spriteKey: 'icon_key_bronze',
+    description: 'Safely unlocks Bronze Chests without tripping traps.', baseValue: 35, stackable: true, rarity: 'uncommon', keyTier: 'bronze',
   },
   key_silver: {
-    id: 'key_silver', name: 'Kunci Perak', category: 'key', spriteKey: 'icon_key_silver',
-    description: 'Membuka Peti Perak berisi senjata & item langka.', baseValue: 85, stackable: true, rarity: 'rare', keyTier: 'silver',
+    id: 'key_silver', name: 'Silver Key', category: 'key', spriteKey: 'icon_key_silver',
+    description: 'Unlocks Silver Chests containing rare weapons and gear.', baseValue: 85, stackable: true, rarity: 'rare', keyTier: 'silver',
   },
   key_gold: {
-    id: 'key_gold', name: 'Kunci Emas', category: 'key', spriteKey: 'icon_key_gold',
-    description: 'Membuka Peti Emas bernilai tinggi.', baseValue: 180, stackable: true, rarity: 'epic', keyTier: 'gold',
+    id: 'key_gold', name: 'Golden Key', category: 'key', spriteKey: 'icon_key_gold',
+    description: 'Unlocks high-value Golden Chests.', baseValue: 180, stackable: true, rarity: 'epic', keyTier: 'gold',
   },
   key_ancient: {
-    id: 'key_ancient', name: 'Kunci Dungeon Kuno', category: 'key', spriteKey: 'icon_key_ancient',
-    description: 'Kunci pusaka dari Mini-Boss / Boss untuk membuka Peti Kuno.', baseValue: 350, stackable: true, rarity: 'legendary', keyTier: 'ancient',
+    id: 'key_ancient', name: 'Ancient Dungeon Key', category: 'key', spriteKey: 'icon_key_ancient',
+    description: 'Relic key dropped by Bosses to open Ancient Vault Chests.', baseValue: 350, stackable: true, rarity: 'legendary', keyTier: 'ancient',
   },
   util_lockpick: {
-    id: 'util_lockpick', name: 'Kawat Lockpick', category: 'key', spriteKey: 'icon_lockpick',
-    description: 'Alat membongkar peti terkunci tanpa kunci (dipengaruhi DEX & skill Lockpicking).', baseValue: 18, stackable: true, rarity: 'common', utilityAction: 'lockpick',
+    id: 'util_lockpick', name: 'Iron Lockpick', category: 'key', spriteKey: 'icon_lockpick',
+    description: 'Pick locked chests without a key (scales with DEX & Lockpicking skill).', baseValue: 18, stackable: true, rarity: 'common', utilityAction: 'lockpick',
   },
 
   // === CRAFTING MATERIALS ===
   mat_raw_meat: {
-    id: 'mat_raw_meat', name: 'Daging Mentah', category: 'material', spriteKey: 'icon_meat',
-    description: 'Masak di Api Unggun untuk membuat Daging Panggang bergizi.', baseValue: 10, stackable: true, rarity: 'common',
+    id: 'mat_raw_meat', name: 'Raw Game Meat', category: 'material', spriteKey: 'icon_meat',
+    description: 'Cook over a campfire to prepare nutritious Spiced Roast Meat.', baseValue: 10, stackable: true, rarity: 'common',
   },
   mat_herb: {
-    id: 'mat_herb', name: 'Daun Herbal Hijau', category: 'material', spriteKey: 'icon_material',
-    description: 'Bahan dasar pembuatan Ramuan HP, Sup, dan Perban.', baseValue: 12, stackable: true, rarity: 'common',
+    id: 'mat_herb', name: 'Verdant Herb', category: 'material', spriteKey: 'icon_material',
+    description: 'Core ingredient for healing potions, stews, and bandages.', baseValue: 12, stackable: true, rarity: 'common',
   },
   mat_swamp_shroom: {
-    id: 'mat_swamp_shroom', name: 'Jamur Bercahaya Rawa', category: 'material', spriteKey: 'icon_material',
-    description: 'Bahan alkemia langka dari Rawa Terkutuk untuk ramuan kuat & racun.', baseValue: 32, stackable: true, rarity: 'rare',
+    id: 'mat_swamp_shroom', name: 'Luminous Mire Cap', category: 'material', spriteKey: 'icon_material',
+    description: 'Rare alchemical fungus from the Cursed Mire for potent brews.', baseValue: 32, stackable: true, rarity: 'rare',
   },
   mat_iron_ore: {
-    id: 'mat_iron_ore', name: 'Bijih Besi', category: 'material', spriteKey: 'icon_material',
-    description: 'Logam mentah untuk menempa senjata, zirah, dan lockpick.', baseValue: 18, stackable: true, rarity: 'common',
+    id: 'mat_iron_ore', name: 'Iron Ore', category: 'material', spriteKey: 'icon_material',
+    description: 'Raw ore smelted into weapons, armor, and lockpicks.', baseValue: 18, stackable: true, rarity: 'common',
   },
   mat_obsidian: {
-    id: 'mat_obsidian', name: 'Bongkahan Obsidian', category: 'material', spriteKey: 'icon_material',
-    description: 'Batu vulkanik super keras untuk menempa perlengkapan Epik.', baseValue: 65, stackable: true, rarity: 'epic',
+    id: 'mat_obsidian', name: 'Obsidian Shard', category: 'material', spriteKey: 'icon_material',
+    description: 'Ultra-hard volcanic glass required for forging Epic gear.', baseValue: 65, stackable: true, rarity: 'epic',
   },
   mat_slime_gel: {
-    id: 'mat_slime_gel', name: 'Gel Slime', category: 'material', spriteKey: 'icon_material',
-    description: 'Cairan kenyal untuk bahan ramuan dan labu alkemis.', baseValue: 10, stackable: true, rarity: 'common',
+    id: 'mat_slime_gel', name: 'Slime Gel', category: 'material', spriteKey: 'icon_material',
+    description: 'Viscous catalyst used in potions and volatile alchemical flasks.', baseValue: 10, stackable: true, rarity: 'common',
   },
   mat_bone_shard: {
-    id: 'mat_bone_shard', name: 'Serpihan Tulang Kuno', category: 'material', spriteKey: 'icon_material',
-    description: 'Sisa tengkorak dungeon yang menyimpan energi gelap.', baseValue: 26, stackable: true, rarity: 'uncommon',
+    id: 'mat_bone_shard', name: 'Ancient Bone Shard', category: 'material', spriteKey: 'icon_material',
+    description: 'Crypt remnants infused with lingering dark resonance.', baseValue: 26, stackable: true, rarity: 'uncommon',
+  },
+  mat_hide: {
+    id: 'mat_hide', name: 'Tough Beast Hide', category: 'material', spriteKey: 'icon_material',
+    description: 'Thick pelt skinned from wild beasts. Tan into Cured Leather.', baseValue: 14, stackable: true, rarity: 'common',
+  },
+  mat_wood_plank: {
+    id: 'mat_wood_plank', name: 'Seasoned Oak Timber', category: 'material', spriteKey: 'icon_material',
+    description: 'Hardwood planks used for weapon hafts, bows, and shields.', baseValue: 12, stackable: true, rarity: 'common',
+  },
+  mat_mana_crystal: {
+    id: 'mat_mana_crystal', name: 'Aether Shard', category: 'material', spriteKey: 'icon_material',
+    description: 'Crystallized mana harvested from spectral and arcane foes.', baseValue: 28, stackable: true, rarity: 'uncommon',
+  },
+  // === REFINED INTERMEDIATE MATERIALS (CRAFTED FIRST) ===
+  mat_iron_ingot: {
+    id: 'mat_iron_ingot', name: 'Forged Iron Ingot', category: 'material', spriteKey: 'icon_material',
+    description: 'Smelted iron bar required for forging iron and steel gear.', baseValue: 44, stackable: true, rarity: 'uncommon',
+  },
+  mat_steel_ingot: {
+    id: 'mat_steel_ingot', name: 'Tempered Steel Ingot', category: 'material', spriteKey: 'icon_material',
+    description: 'High-carbon alloy refined for mid- and high-tier armaments.', baseValue: 105, stackable: true, rarity: 'rare',
+  },
+  mat_cured_leather: {
+    id: 'mat_cured_leather', name: 'Cured Leather Strip', category: 'material', spriteKey: 'icon_material',
+    description: 'Treated leather straps essential for armor linings and boots.', baseValue: 38, stackable: true, rarity: 'uncommon',
+  },
+  mat_arcane_essence: {
+    id: 'mat_arcane_essence', name: 'Refined Arcane Essence', category: 'material', spriteKey: 'icon_material',
+    description: 'Concentrated mana core used in magical gear and superior elixirs.', baseValue: 92, stackable: true, rarity: 'rare',
+  },
+  mat_obsidian_alloy: {
+    id: 'mat_obsidian_alloy', name: 'Molten Obsidian Alloy', category: 'material', spriteKey: 'icon_material',
+    description: 'Volcanic composite ingot required to forge masterwork weapons and plate.', baseValue: 195, stackable: true, rarity: 'epic',
+  },
+  mat_alch_catalyst: {
+    id: 'mat_alch_catalyst', name: 'Alchemical Catalyst', category: 'material', spriteKey: 'icon_material',
+    description: 'Distilled herbal reagent that stabilizes potions and volatile flasks.', baseValue: 36, stackable: true, rarity: 'uncommon',
+  },
+  mat_honey: {
+    id: 'mat_honey', name: 'Wild Golden Honeycomb', category: 'material', spriteKey: 'icon_food',
+    description: 'Sweet golden nectar prized for tarts, meads, and restorative elixirs.', baseValue: 18, stackable: true, rarity: 'common',
+  },
+  mat_spice: {
+    id: 'mat_spice', name: 'Frontier Aromatic Spice', category: 'material', spriteKey: 'icon_material',
+    description: 'Rare fragrant spices that amplify culinary dishes and vintage brews.', baseValue: 26, stackable: true, rarity: 'uncommon',
   },
 };
 
 export const CRAFTING_RECIPES: CraftingRecipe[] = [
-  // Cooking
+  // === REFINING (INTERMEDIATE MATERIALS) ===
   {
-    id: 'rec_roast_meat', name: 'Daging Panggang Bumbu', station: 'cooking', requiredLifeSkill: 'cooking',
-    minSkillLevel: 1, requiresCampfireOrTown: true, outputItemId: 'food_roast_meat', outputQty: 1,
-    ingredients: [{ itemId: 'mat_raw_meat', qty: 1 }],
-    description: 'Panggang daging mentah di api unggun untuk pemulihan Lapar & buff STR.',
+    id: 'rec_iron_ingot', name: 'Forged Iron Ingot', station: 'refining', requiredLifeSkill: 'smithing',
+    minSkillLevel: 1, outputItemId: 'mat_iron_ingot', outputQty: 1,
+    ingredients: [{ itemId: 'mat_iron_ore', qty: 2 }],
+    description: 'Smelt raw Iron Ore into a forge-ready Iron Ingot.',
   },
   {
-    id: 'rec_warm_soup', name: 'Sup Herbal Hangat', station: 'cooking', requiredLifeSkill: 'cooking',
-    minSkillLevel: 1, requiresCampfireOrTown: true, outputItemId: 'food_warm_soup', outputQty: 1,
-    ingredients: [{ itemId: 'mat_raw_meat', qty: 1 }, { itemId: 'mat_herb', qty: 1 }],
-    description: 'Memulihkan Lapar, Haus, HP, dan MP sekaligus.',
+    id: 'rec_cured_leather', name: 'Cured Leather Strip', station: 'refining', requiredLifeSkill: 'smithing',
+    minSkillLevel: 1, outputItemId: 'mat_cured_leather', outputQty: 1,
+    ingredients: [{ itemId: 'mat_hide', qty: 2 }, { itemId: 'mat_slime_gel', qty: 1 }],
+    description: 'Tan beast hides into flexible armor-grade leather.',
   },
   {
-    id: 'rec_berry_juice', name: 'Jus Beri Segar', station: 'cooking', requiredLifeSkill: 'cooking',
-    minSkillLevel: 1, outputItemId: 'drink_berry_juice', outputQty: 1,
-    ingredients: [{ itemId: 'food_berry', qty: 2 }],
-    description: 'Peras buah beri hutan menjadi minuman penyegar Haus & Stamina.',
-  },
-  // Alchemy
-  {
-    id: 'rec_hp_pot', name: 'Ramuan HP Sedang', station: 'alchemy', requiredLifeSkill: 'alchemy',
-    minSkillLevel: 1, outputItemId: 'pot_hp_med', outputQty: 1,
+    id: 'rec_alch_catalyst', name: 'Alchemical Catalyst (x2)', station: 'refining', requiredLifeSkill: 'alchemy',
+    minSkillLevel: 1, outputItemId: 'mat_alch_catalyst', outputQty: 2,
     ingredients: [{ itemId: 'mat_herb', qty: 2 }, { itemId: 'mat_slime_gel', qty: 1 }],
-    description: 'Racik ramuan pemulih 100 HP.',
+    description: 'Distill herbs and slime gel into 2 stable alchemy reagents.',
   },
   {
-    id: 'rec_mp_pot', name: 'Ramuan MP Biru', station: 'alchemy', requiredLifeSkill: 'alchemy',
-    minSkillLevel: 1, outputItemId: 'pot_mp_small', outputQty: 2,
-    ingredients: [{ itemId: 'mat_herb', qty: 1 }, { itemId: 'food_berry', qty: 1 }],
-    description: 'Racik 2 botol Ramuan MP.',
+    id: 'rec_steel_ingot', name: 'Tempered Steel Ingot', station: 'refining', requiredLifeSkill: 'smithing',
+    minSkillLevel: 2, outputItemId: 'mat_steel_ingot', outputQty: 1,
+    ingredients: [{ itemId: 'mat_iron_ingot', qty: 2 }, { itemId: 'mat_bone_shard', qty: 1 }],
+    description: 'Refine Iron Ingots with bone ash into hardened Tempered Steel.',
   },
   {
-    id: 'rec_antidote', name: 'Penawar Racun', station: 'alchemy', requiredLifeSkill: 'alchemy',
-    minSkillLevel: 1, outputItemId: 'pot_antidote', outputQty: 2,
-    ingredients: [{ itemId: 'mat_herb', qty: 2 }],
-    description: 'Sangat penting sebelum memasuki Rawa Terkutuk.',
+    id: 'rec_arcane_essence', name: 'Refined Arcane Essence', station: 'refining', requiredLifeSkill: 'alchemy',
+    minSkillLevel: 2, outputItemId: 'mat_arcane_essence', outputQty: 1,
+    ingredients: [{ itemId: 'mat_mana_crystal', qty: 2 }, { itemId: 'mat_herb', qty: 1 }],
+    description: 'Purify Aether Shards into a potent magical crafting core.',
   },
   {
-    id: 'rec_fire_flask', name: 'Labu Api Lempar', station: 'alchemy', requiredLifeSkill: 'alchemy',
-    minSkillLevel: 2, outputItemId: 'util_fire_flask', outputQty: 2,
-    ingredients: [{ itemId: 'mat_slime_gel', qty: 2 }, { itemId: 'mat_iron_ore', qty: 1 }],
-    description: 'Bom api lempar AoE untuk semua Job.',
+    id: 'rec_obsidian_alloy', name: 'Molten Obsidian Alloy', station: 'refining', requiredLifeSkill: 'smithing',
+    minSkillLevel: 3, outputItemId: 'mat_obsidian_alloy', outputQty: 1,
+    ingredients: [{ itemId: 'mat_obsidian', qty: 2 }, { itemId: 'mat_steel_ingot', qty: 1 }],
+    description: 'Fuse volcanic obsidian with Tempered Steel for masterwork forging.',
   },
+
+  // === SMITHING (WEAPONS, ARMOR & ACCESSORIES — RANDOM RARITY ROLL) ===
   {
-    id: 'rec_poison_flask', name: 'Labu Racun Lempar', station: 'alchemy', requiredLifeSkill: 'alchemy',
-    minSkillLevel: 2, outputItemId: 'util_poison_flask', outputQty: 2,
-    ingredients: [{ itemId: 'mat_swamp_shroom', qty: 1 }, { itemId: 'mat_slime_gel', qty: 1 }],
-    description: 'Bom racun pekat AoE.',
-  },
-  {
-    id: 'rec_full_elixir', name: 'Eliksir Penuh', station: 'alchemy', requiredLifeSkill: 'alchemy',
-    minSkillLevel: 3, outputItemId: 'pot_full_elixir', outputQty: 1,
-    ingredients: [{ itemId: 'mat_swamp_shroom', qty: 2 }, { itemId: 'mat_herb', qty: 3 }],
-    description: 'Ramuan puncak yang memulihkan seluruh HP, MP, dan Stamina.',
-  },
-  // Smithing
-  {
-    id: 'rec_lockpicks', name: 'Kawat Lockpick (x3)', station: 'smithing', requiredLifeSkill: 'smithing',
+    id: 'rec_lockpicks', name: 'Iron Lockpicks (x3)', station: 'smithing', requiredLifeSkill: 'smithing',
     minSkillLevel: 1, outputItemId: 'util_lockpick', outputQty: 3,
     ingredients: [{ itemId: 'mat_iron_ore', qty: 1 }],
-    description: 'Tempa bijih besi menjadi 3 kawat pembongkar peti.',
+    description: 'Forge iron ore into 3 durable chest lockpicks.',
   },
   {
-    id: 'rec_chainmail', name: 'Zirah Rantai Baja', station: 'smithing', requiredLifeSkill: 'smithing',
-    minSkillLevel: 1, outputItemId: 'arm_chainmail', outputQty: 1,
-    ingredients: [{ itemId: 'mat_iron_ore', qty: 3 }],
-    description: 'Zirah menengah tangguh untuk eksplorasi hutan & dungeon.',
+    id: 'rec_iron_sword', name: 'Valdris Iron Sword', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 1, craftTier: 1, outputItemId: 'wpn_sword_iron', outputQty: 1,
+    ingredients: [{ itemId: 'mat_iron_ingot', qty: 1 }, { itemId: 'mat_wood_plank', qty: 1 }],
+    description: 'Balanced sword forged from Iron Ingots. Rolls random rarity.',
   },
   {
-    id: 'rec_silver_sword', name: 'Pedang Perak Fajar', station: 'smithing', requiredLifeSkill: 'smithing',
-    minSkillLevel: 2, outputItemId: 'wpn_sword_silver', outputQty: 1,
-    ingredients: [{ itemId: 'mat_iron_ore', qty: 3 }, { itemId: 'mat_bone_shard', qty: 2 }],
-    description: 'Pedang langka berkualitas tinggi.',
+    id: 'rec_leather_jerkin', name: 'Scout Leather Jerkin', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 1, craftTier: 1, outputItemId: 'arm_leather', outputQty: 1,
+    ingredients: [{ itemId: 'mat_cured_leather', qty: 2 }],
+    description: 'Flexible medium armor stitched from Cured Leather. Rolls random rarity.',
   },
   {
-    id: 'rec_obsidian_axe', name: 'Kapak Obsidian Merah', station: 'smithing', requiredLifeSkill: 'smithing',
-    minSkillLevel: 3, outputItemId: 'wpn_axe_obsidian', outputQty: 1,
-    ingredients: [{ itemId: 'mat_obsidian', qty: 2 }, { itemId: 'mat_iron_ore', qty: 2 }],
-    description: 'Senjata Epik dari bongkahan obsidian vulkanik.',
+    id: 'rec_iron_helm', name: 'Iron Greathelm', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 1, craftTier: 1, outputItemId: 'helm_iron', outputQty: 1,
+    ingredients: [{ itemId: 'mat_iron_ingot', qty: 1 }, { itemId: 'mat_cured_leather', qty: 1 }],
+    description: 'Sturdy helm lined with cured leather. Rolls random rarity.',
   },
   {
-    id: 'rec_plate_royal', name: 'Zirah Lempeng Valdris', station: 'smithing', requiredLifeSkill: 'smithing',
-    minSkillLevel: 3, outputItemId: 'arm_plate_royal', outputQty: 1,
-    ingredients: [{ itemId: 'mat_obsidian', qty: 2 }, { itemId: 'mat_iron_ore', qty: 4 }],
-    description: 'Zirah pertahanan tertinggi yang dapat ditempa.',
+    id: 'rec_iron_buckler', name: 'Ironwood Buckler', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 1, craftTier: 1, outputItemId: 'acc_shield_buckler', outputQty: 1,
+    ingredients: [{ itemId: 'mat_iron_ingot', qty: 1 }, { itemId: 'mat_wood_plank', qty: 1 }],
+    description: 'Reinforced defensive buckler accessory. Rolls random rarity.',
+  },
+  {
+    id: 'rec_chainmail', name: 'Steel Chainmail', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 2, craftTier: 2, outputItemId: 'arm_chainmail', outputQty: 1,
+    ingredients: [{ itemId: 'mat_iron_ingot', qty: 2 }, { itemId: 'mat_cured_leather', qty: 1 }],
+    description: 'Interlinked medium armor for woodland and dungeon delves.',
+  },
+  {
+    id: 'rec_elven_bow', name: 'Windwhisper Longbow', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 2, craftTier: 2, outputItemId: 'wpn_bow_elven', outputQty: 1,
+    ingredients: [{ itemId: 'mat_wood_plank', qty: 2 }, { itemId: 'mat_cured_leather', qty: 1 }, { itemId: 'mat_mana_crystal', qty: 1 }],
+    description: 'Long-range precision bow strung with cured sinew.',
+  },
+  {
+    id: 'rec_silver_sword', name: 'Dawnlight Silverblade', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 2, craftTier: 2, outputItemId: 'wpn_sword_silver', outputQty: 1,
+    ingredients: [{ itemId: 'mat_steel_ingot', qty: 1 }, { itemId: 'mat_arcane_essence', qty: 1 }],
+    description: 'Tempered steel blade infused with arcane luster.',
+  },
+  {
+    id: 'rec_mystic_robe', name: 'Midnight Aether Robe', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 2, craftTier: 2, outputItemId: 'arm_robe_mystic', outputQty: 1,
+    ingredients: [{ itemId: 'mat_arcane_essence', qty: 2 }, { itemId: 'mat_cured_leather', qty: 1 }],
+    description: 'Enchanted caster robe boosting MAG and Max MP.',
+  },
+  {
+    id: 'rec_steel_boots', name: 'Tempered Steel Greaves', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 2, craftTier: 2, outputItemId: 'boots_steel', outputQty: 1,
+    ingredients: [{ itemId: 'mat_steel_ingot', qty: 1 }, { itemId: 'mat_cured_leather', qty: 1 }],
+    description: 'Reinforced war greaves built for frontline protection.',
+  },
+  {
+    id: 'rec_luck_ring', name: 'Signet of Fortune', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 2, craftTier: 2, outputItemId: 'acc_ring_luck', outputQty: 1,
+    ingredients: [{ itemId: 'mat_steel_ingot', qty: 1 }, { itemId: 'mat_arcane_essence', qty: 1 }],
+    description: 'Etched steel ring that boosts Crit, ATK, and MAG.',
+  },
+  {
+    id: 'rec_viper_dagger', name: 'Mirefang Venomblade', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 3, craftTier: 3, outputItemId: 'wpn_dagger_viper', outputQty: 1,
+    ingredients: [{ itemId: 'mat_steel_ingot', qty: 1 }, { itemId: 'mat_swamp_shroom', qty: 2 }, { itemId: 'mat_cured_leather', qty: 1 }],
+    description: 'High-crit venomous stiletto forged for swift assassins.',
+  },
+  {
+    id: 'rec_arcane_staff', name: 'Starweaver Rod', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 3, craftTier: 3, outputItemId: 'wpn_staff_arcane', outputQty: 1,
+    ingredients: [{ itemId: 'mat_arcane_essence', qty: 2 }, { itemId: 'mat_obsidian_alloy', qty: 1 }],
+    description: 'Masterwork arcane rod with high MAG and MP reserves.',
+  },
+  {
+    id: 'rec_obsidian_axe', name: 'Crimson Obsidian Axe', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 3, craftTier: 3, outputItemId: 'wpn_axe_obsidian', outputQty: 1,
+    ingredients: [{ itemId: 'mat_obsidian_alloy', qty: 2 }, { itemId: 'mat_wood_plank', qty: 1 }],
+    description: 'Heavy volcanic cleaver forged from Molten Obsidian Alloy.',
+  },
+  {
+    id: 'rec_plate_royal', name: 'Valdris Royal Plate', station: 'smithing', requiredLifeSkill: 'smithing',
+    minSkillLevel: 3, craftTier: 3, outputItemId: 'arm_plate_royal', outputQty: 1,
+    ingredients: [{ itemId: 'mat_obsidian_alloy', qty: 2 }, { itemId: 'mat_cured_leather', qty: 2 }],
+    description: 'Pinnacle heavy armor forged for deep dungeons and dragons.',
+  },
+
+  // === ALCHEMY ===
+  {
+    id: 'rec_hp_pot', name: 'Greater Healing Potion', station: 'alchemy', requiredLifeSkill: 'alchemy',
+    minSkillLevel: 1, outputItemId: 'pot_hp_med', outputQty: 1,
+    ingredients: [{ itemId: 'mat_alch_catalyst', qty: 1 }, { itemId: 'mat_herb', qty: 1 }],
+    description: 'Brew a restorative flask recovering 100 HP.',
+  },
+  {
+    id: 'rec_mp_pot', name: 'Azure Mana Potion (x2)', station: 'alchemy', requiredLifeSkill: 'alchemy',
+    minSkillLevel: 1, outputItemId: 'pot_mp_small', outputQty: 2,
+    ingredients: [{ itemId: 'mat_alch_catalyst', qty: 1 }, { itemId: 'food_berry', qty: 1 }],
+    description: 'Distill 2 vials of Azure Mana Potion.',
+  },
+  {
+    id: 'rec_antidote', name: 'Venom Antidote (x2)', station: 'alchemy', requiredLifeSkill: 'alchemy',
+    minSkillLevel: 1, outputItemId: 'pot_antidote', outputQty: 2,
+    ingredients: [{ itemId: 'mat_herb', qty: 2 }],
+    description: 'Cures Poison and Curse instantly.',
+  },
+  {
+    id: 'rec_buff_str', name: 'Draught of Might', station: 'alchemy', requiredLifeSkill: 'alchemy',
+    minSkillLevel: 2, outputItemId: 'pot_buff_str', outputQty: 1,
+    ingredients: [{ itemId: 'mat_alch_catalyst', qty: 1 }, { itemId: 'mat_raw_meat', qty: 1 }],
+    description: 'Elixir granting +12 STR for 8 turns.',
+  },
+  {
+    id: 'rec_fire_flask', name: 'Volatile Fire Flask (x2)', station: 'alchemy', requiredLifeSkill: 'alchemy',
+    minSkillLevel: 2, outputItemId: 'util_fire_flask', outputQty: 2,
+    ingredients: [{ itemId: 'mat_alch_catalyst', qty: 1 }, { itemId: 'mat_iron_ore', qty: 1 }],
+    description: 'Throwable AoE incendiary bomb.',
+  },
+  {
+    id: 'rec_poison_flask', name: 'Corrosive Venom Flask (x2)', station: 'alchemy', requiredLifeSkill: 'alchemy',
+    minSkillLevel: 2, outputItemId: 'util_poison_flask', outputQty: 2,
+    ingredients: [{ itemId: 'mat_swamp_shroom', qty: 1 }, { itemId: 'mat_alch_catalyst', qty: 1 }],
+    description: 'Throwable AoE toxic cloud flask.',
+  },
+  {
+    id: 'rec_hp_large', name: 'Superior Healing Potion', station: 'alchemy', requiredLifeSkill: 'alchemy',
+    minSkillLevel: 3, outputItemId: 'pot_hp_large', outputQty: 1,
+    ingredients: [{ itemId: 'mat_alch_catalyst', qty: 2 }, { itemId: 'mat_arcane_essence', qty: 1 }],
+    description: 'High-grade brew restoring 210 HP.',
+  },
+  {
+    id: 'rec_full_elixir', name: 'Sovereign Elixir', station: 'alchemy', requiredLifeSkill: 'alchemy',
+    minSkillLevel: 3, outputItemId: 'pot_full_elixir', outputQty: 1,
+    ingredients: [{ itemId: 'mat_swamp_shroom', qty: 2 }, { itemId: 'mat_arcane_essence', qty: 1 }, { itemId: 'mat_alch_catalyst', qty: 1 }],
+    description: 'Restores full HP, MP, Stamina, and cures ailments.',
+  },
+
+  // === COOKING & BREWING (18 RECIPES: LOW TO ENDGAME) ===
+  {
+    id: 'rec_herb_flatbread', name: 'Garlic Herb Flatbread (x2)', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 1, requiresCampfireOrTown: true, outputItemId: 'food_herb_flatbread', outputQty: 2,
+    ingredients: [{ itemId: 'food_bread', qty: 1 }, { itemId: 'mat_herb', qty: 1 }],
+    description: 'Bakes 2 herb flatbreads restoring 45 Hunger, 45 HP, 25 Stamina & curing Bleed.',
+  },
+  {
+    id: 'rec_roast_meat', name: 'Spiced Roast Meat', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 1, requiresCampfireOrTown: true, outputItemId: 'food_roast_meat', outputQty: 1,
+    ingredients: [{ itemId: 'mat_raw_meat', qty: 1 }],
+    description: 'Restores 62 Hunger, 55 HP, 20 Stamina, and +8 STR (8 turns).',
+  },
+  {
+    id: 'rec_warm_soup', name: 'Hearty Herb Stew', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 1, requiresCampfireOrTown: true, outputItemId: 'food_warm_soup', outputQty: 1,
+    ingredients: [{ itemId: 'mat_raw_meat', qty: 1 }, { itemId: 'mat_herb', qty: 1 }],
+    description: 'Restores 52 Hunger, 32 Thirst, 65 HP, 35 MP, and +6 DEF (8 turns).',
+  },
+  {
+    id: 'rec_berry_tart', name: 'Honeyed Berry Tart', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 1, requiresCampfireOrTown: true, outputItemId: 'food_berry_tart', outputQty: 1,
+    ingredients: [{ itemId: 'food_berry', qty: 2 }, { itemId: 'mat_honey', qty: 1 }],
+    description: 'Restores 48 Hunger, 20 Thirst, 35 HP, 40 MP, and +6 INT (8 turns).',
+  },
+  {
+    id: 'rec_herbal_tea', name: 'Soothing Verdant Tea (x2)', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 1, outputItemId: 'drink_herbal_tea', outputQty: 2,
+    ingredients: [{ itemId: 'drink_water', qty: 1 }, { itemId: 'mat_herb', qty: 2 }],
+    description: 'Brews 2 flasks restoring 56 Thirst, 35 HP, 42 MP & curing Poison/Slow.',
+  },
+  {
+    id: 'rec_berry_juice', name: 'Fresh Berry Cider', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 1, outputItemId: 'drink_berry_juice', outputQty: 1,
+    ingredients: [{ itemId: 'food_berry', qty: 2 }],
+    description: 'Restores 58 Thirst, 18 Hunger, 40 Stamina, 20 MP, and +6 AGI (7 turns).',
+  },
+  {
+    id: 'rec_honey_mead', name: 'Tavern Honey Mead (x2)', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 1, outputItemId: 'drink_mead', outputQty: 2,
+    ingredients: [{ itemId: 'drink_water', qty: 1 }, { itemId: 'mat_honey', qty: 2 }],
+    description: 'Ferments 2 flagons restoring 48 Thirst, 30 HP, 35 MP, and +9 DEF (8 turns).',
+  },
+  {
+    id: 'rec_ration', name: 'Adventurer Rations (x2)', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 2, requiresCampfireOrTown: true, outputItemId: 'food_ration', outputQty: 2,
+    ingredients: [{ itemId: 'mat_raw_meat', qty: 1 }, { itemId: 'food_berry', qty: 2 }],
+    description: 'Packs 2 trail rations restoring 72 Hunger, 40 HP, 55 Stamina, and +6 AGI.',
+  },
+  {
+    id: 'rec_grilled_skewers', name: "Hunter's Spiced Skewers", station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 2, requiresCampfireOrTown: true, outputItemId: 'food_grilled_skewers', outputQty: 1,
+    ingredients: [{ itemId: 'mat_raw_meat', qty: 2 }, { itemId: 'mat_spice', qty: 1 }],
+    description: 'Restores 68 Hunger, 85 HP, 35 Stamina, and +11 STR (10 turns).',
+  },
+  {
+    id: 'rec_mushroom_risotto', name: 'Mire Cap Mushroom Stew', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 2, requiresCampfireOrTown: true, outputItemId: 'food_mushroom_risotto', outputQty: 1,
+    ingredients: [{ itemId: 'mat_swamp_shroom', qty: 1 }, { itemId: 'mat_herb', qty: 1 }, { itemId: 'drink_water', qty: 1 }],
+    description: 'Restores 65 Hunger, 30 Thirst, 95 HP, 65 MP, cures Poison & +10 INT.',
+  },
+  {
+    id: 'rec_spiced_ale', name: 'Ironforge Spiced Ale', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 2, outputItemId: 'drink_spiced_ale', outputQty: 1,
+    ingredients: [{ itemId: 'drink_mead', qty: 1 }, { itemId: 'mat_spice', qty: 1 }],
+    description: 'Restores 62 Thirst, 60 HP, 45 Stamina, and +10 STR (10 turns).',
+  },
+  {
+    id: 'rec_mint_cooler', name: 'Oasis Lotus Infusion', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 2, outputItemId: 'drink_mint_cooler', outputQty: 1,
+    ingredients: [{ itemId: 'drink_water', qty: 1 }, { itemId: 'mat_herb', qty: 2 }, { itemId: 'mat_honey', qty: 1 }],
+    description: 'Restores 74 Thirst, 60 Stamina, 55 MP, and +10 AGI (10 turns).',
+  },
+  {
+    id: 'rec_frost_pie', name: 'Frostberry Meat Pie', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 3, requiresCampfireOrTown: true, outputItemId: 'food_frost_pie', outputQty: 1,
+    ingredients: [{ itemId: 'mat_raw_meat', qty: 2 }, { itemId: 'food_berry', qty: 2 }, { itemId: 'mat_honey', qty: 1 }],
+    description: 'Restores 78 Hunger, 140 HP, 45 Stamina, and +14 DEF (10 turns).',
+  },
+  {
+    id: 'rec_spiced_feast', name: 'Caravan Spiced Feast', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 3, requiresCampfireOrTown: true, outputItemId: 'food_spiced_feast', outputQty: 1,
+    ingredients: [{ itemId: 'mat_raw_meat', qty: 2 }, { itemId: 'mat_spice', qty: 2 }, { itemId: 'mat_herb', qty: 1 }],
+    description: 'Restores 88 Hunger, 35 Thirst, 175 HP, 75 MP, and +14 STR (12 turns).',
+  },
+  {
+    id: 'rec_frost_nectar', name: 'Glacial Berry Nectar', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 3, outputItemId: 'drink_frost_nectar', outputQty: 1,
+    ingredients: [{ itemId: 'drink_berry_juice', qty: 1 }, { itemId: 'mat_mana_crystal', qty: 1 }, { itemId: 'mat_honey', qty: 1 }],
+    description: 'Restores 78 Thirst, 115 HP, 95 MP, and +13 INT (10 turns).',
+  },
+  {
+    id: 'rec_mire_tonic', name: 'Luminous Shroom Brew', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 3, outputItemId: 'drink_mire_tonic', outputQty: 1,
+    ingredients: [{ itemId: 'mat_swamp_shroom', qty: 2 }, { itemId: 'drink_herbal_tea', qty: 1 }],
+    description: 'Restores 72 Thirst, 135 HP, 105 MP, cures Poison/Curse & +14 DEF.',
+  },
+  {
+    id: 'rec_crystal_fillet', name: 'Aether-Glazed Steak', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 4, requiresCampfireOrTown: true, outputItemId: 'food_crystal_fillet', outputQty: 1,
+    ingredients: [{ itemId: 'mat_raw_meat', qty: 2 }, { itemId: 'mat_mana_crystal', qty: 2 }, { itemId: 'mat_spice', qty: 1 }],
+    description: 'Restores 90 Hunger, 220 HP, 110 MP, cures Curse/Slow & +16 INT (12 turns).',
+  },
+  {
+    id: 'rec_sun_wine', name: 'Sunfire Reserve Wine', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 4, outputItemId: 'drink_sun_wine', outputQty: 1,
+    ingredients: [{ itemId: 'drink_mead', qty: 1 }, { itemId: 'mat_spice', qty: 2 }, { itemId: 'mat_mana_crystal', qty: 1 }],
+    description: 'Restores 84 Thirst, 180 HP, 125 MP, and +16 STR (12 turns).',
+  },
+  {
+    id: 'rec_dragon_roast', name: 'Dragonfire Royal Banquet', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 5, requiresCampfireOrTown: true, outputItemId: 'food_dragon_roast', outputQty: 1,
+    ingredients: [{ itemId: 'mat_raw_meat', qty: 3 }, { itemId: 'mat_spice', qty: 2 }, { itemId: 'mat_honey', qty: 2 }, { itemId: 'mat_obsidian', qty: 1 }],
+    description: 'Endgame feast: 100 Hunger, 45 Thirst, 340 HP, 150 MP, 80 Stamina, +20 STR.',
+  },
+  {
+    id: 'rec_astral_elixir', name: 'Starfall Ambrosia', station: 'cooking', requiredLifeSkill: 'cooking',
+    minSkillLevel: 5, outputItemId: 'drink_astral_elixir', outputQty: 1,
+    ingredients: [{ itemId: 'drink_frost_nectar', qty: 1 }, { itemId: 'mat_arcane_essence', qty: 1 }, { itemId: 'mat_honey', qty: 2 }],
+    description: 'Endgame nectar: 100 Thirst, 40 Hunger, 280 HP, 220 MP, 100 Stamina, +20 INT.',
   },
 ];
 
 const AFFIX_POOL: ItemAffix[] = [
-  { label: 'Tajam', atk: 4 },
-  { label: 'Ganas', atk: 6, crit: 4 },
+  { label: 'Keen', atk: 4 },
+  { label: 'Fierce', atk: 6, crit: 3, critDmg: 3 },
   { label: 'Aether', mag: 5, maxMp: 10 },
-  { label: 'Kokoh', def: 4, maxHp: 15 },
-  { label: 'Presisi', crit: 7 },
-  { label: 'Naga', atk: 7, mag: 7, def: 3 },
-  { label: 'Vampir', atk: 5, maxHp: 20 },
-  { label: 'Kilat', crit: 5, atk: 3 },
+  { label: 'Stalwart', def: 4, maxHp: 15 },
+  { label: 'Precise', crit: 5, critDmg: 5 },
+  { label: 'Draconic', atk: 7, mag: 7, def: 3 },
+  { label: 'Vampiric', atk: 5, maxHp: 20 },
+  { label: 'Swift', crit: 4, critDmg: 4, atk: 3 },
 ];
 
 let uidCounter = 1;
+
+function rollGachaStatBonus(baseVal: number | undefined, gachaPct: number): number {
+  if (!baseVal || baseVal <= 0 || gachaPct <= 0) return 0;
+  const raw = (baseVal * gachaPct) / 100;
+  return gachaPct >= 6 ? Math.max(1, Math.round(raw)) : Math.round(raw);
+}
 
 export function createItemInstance(
   templateId: string,
@@ -492,8 +1125,22 @@ export function createItemInstance(
   let bonusMag = 0;
   let bonusDef = 0;
   let bonusCrit = 0;
+  let bonusCritDmg = 0;
+  let bonusMaxHp = 0;
+  let bonusMaxMp = 0;
+  let gachaRollPct: number | undefined;
 
   if (isEquip) {
+    // Random gacha bonus roll on top of base stats: 0% to 10% max
+    gachaRollPct = Math.floor(Math.random() * 11);
+    bonusAtk += rollGachaStatBonus(tpl.atk, gachaRollPct);
+    bonusMag += rollGachaStatBonus(tpl.mag, gachaRollPct);
+    bonusDef += rollGachaStatBonus(tpl.def, gachaRollPct);
+    bonusCrit += rollGachaStatBonus(tpl.crit, gachaRollPct);
+    bonusCritDmg += rollGachaStatBonus(tpl.critDmg, gachaRollPct);
+    bonusMaxHp += rollGachaStatBonus(tpl.maxHp, gachaRollPct);
+    bonusMaxMp += rollGachaStatBonus(tpl.maxMp, gachaRollPct);
+
     const rarityMult = RARITY_CONFIG[rarity].mult;
     if (tpl.atk) bonusAtk += Math.round(tpl.atk * (rarityMult - 1));
     if (tpl.mag) bonusMag += Math.round(tpl.mag * (rarityMult - 1));
@@ -510,6 +1157,7 @@ export function createItemInstance(
         bonusMag += af.mag || 0;
         bonusDef += af.def || 0;
         bonusCrit += af.crit || 0;
+        bonusCritDmg += af.critDmg || 0;
       }
     }
   }
@@ -528,9 +1176,56 @@ export function createItemInstance(
     bonusMag,
     bonusDef,
     bonusCrit,
+    bonusCritDmg: isEquip ? bonusCritDmg : undefined,
+    bonusMaxHp: isEquip ? bonusMaxHp : undefined,
+    bonusMaxMp: isEquip ? bonusMaxMp : undefined,
+    gachaRollPct,
     durability: isEquip ? 100 : undefined,
     maxDurability: isEquip ? 100 : undefined,
   };
+}
+
+export function getCraftRarityRates(
+  bonusScore = 0,
+  craftTier: 1 | 2 | 3 = 1
+): Record<Rarity, number> {
+  const base: Record<1 | 2 | 3, Record<Rarity, number>> = {
+    1: { common: 46, uncommon: 34, rare: 14, epic: 5, legendary: 1 },
+    2: { common: 30, uncommon: 34, rare: 23, epic: 10, legendary: 3 },
+    3: { common: 18, uncommon: 28, rare: 29, epic: 18, legendary: 7 },
+  };
+  const b = { ...base[craftTier] };
+  const shift = Math.min(24, Math.max(0, Math.round(bonusScore * 0.35)));
+  const takeCommon = Math.min(b.common - 4, shift);
+  const rem = shift - takeCommon;
+  const takeUncommon = Math.min(b.uncommon - 8, Math.round(rem * 0.7));
+  const totalShift = takeCommon + takeUncommon;
+
+  const addRare = Math.round(totalShift * 0.45);
+  const addEpic = Math.round(totalShift * 0.35);
+  const addLeg = totalShift - addRare - addEpic;
+
+  return {
+    common: b.common - takeCommon,
+    uncommon: b.uncommon - takeUncommon,
+    rare: b.rare + addRare,
+    epic: b.epic + addEpic,
+    legendary: b.legendary + addLeg,
+  };
+}
+
+export function rollCraftRarity(bonusScore = 0, craftTier: 1 | 2 | 3 = 1): Rarity {
+  const rates = getCraftRarityRates(bonusScore, craftTier);
+  const r = Math.random() * 100;
+  let acc = rates.legendary;
+  if (r < acc) return 'legendary';
+  acc += rates.epic;
+  if (r < acc) return 'epic';
+  acc += rates.rare;
+  if (r < acc) return 'rare';
+  acc += rates.uncommon;
+  if (r < acc) return 'uncommon';
+  return 'common';
 }
 
 export function rollRarity(
@@ -544,24 +1239,20 @@ export function rollRarity(
 
   let picked: Rarity = 'common';
   if (source === 'normal') {
-    // 68% Umum, 24% Tidak Umum, 6.5% Langka, 1.5% Epik, 0% Legendaris
     if (r < 1.5 + luckShift * 0.12) picked = 'epic';
     else if (r < 8 + luckShift * 0.4) picked = 'rare';
     else if (r < 32 + luckShift * 0.9) picked = 'uncommon';
     else picked = 'common';
   } else if (source === 'elite') {
-    // 42% Tidak Umum, 38% Langka, 17% Epik, 3% Legendaris
     if (r < 3 + luckShift * 0.25) picked = 'legendary';
     else if (r < 20 + luckShift * 0.6) picked = 'epic';
     else if (r < 58 + luckShift * 0.8) picked = 'rare';
     else picked = 'uncommon';
   } else if (source === 'boss') {
-    // 14% Legendaris, 40% Epik, 46% Langka
     if (r < 14 + luckShift * 0.5) picked = 'legendary';
     else if (r < 54 + luckShift * 0.7) picked = 'epic';
     else picked = 'rare';
   } else {
-    // Chest / Craft
     if (r < 4 + luckShift * 0.3) picked = 'legendary';
     else if (r < 18 + luckShift * 0.5) picked = 'epic';
     else if (r < 46 + luckShift * 0.7) picked = 'rare';
@@ -589,54 +1280,66 @@ export const MERCHANT_SHOP_STOCK: string[] = [
   'util_fire_flask',
   'util_poison_flask',
   'food_bread',
+  'food_herb_flatbread',
+  'food_berry_tart',
   'food_ration',
   'food_roast_meat',
+  'food_warm_soup',
+  'food_grilled_skewers',
   'drink_water',
+  'drink_herbal_tea',
+  'drink_berry_juice',
   'drink_mead',
+  'drink_spiced_ale',
   'util_lockpick',
   'key_bronze',
   'key_silver',
+  'mat_honey',
+  'mat_spice',
+  'mat_wood_plank',
+  'mat_iron_ore',
 ];
 
 export const BLACKSMITH_SHOP_STOCK: string[] = [
-  'wpn_sword_iron',
-  'wpn_axe_iron',
-  'wpn_bow_hunter',
-  'wpn_dagger_shadow',
-  'wpn_staff_apprentice',
-  'wpn_mace_oak',
-  'wpn_hammer_forge',
-  'wpn_grimoire_bone',
-  'wpn_lute_traveler',
-  'wpn_sword_silver',
-  'wpn_bow_elven',
-  'wpn_mace_sun',
-  'wpn_lute_royal',
+  // Tier 1 (Mastery Lv.1) — All 9 Weapon Types
+  'wpn_sword_iron', 'wpn_axe_iron', 'wpn_bow_hunter', 'wpn_dagger_shadow', 'wpn_dagger_alch',
+  'wpn_staff_apprentice', 'wpn_mace_oak', 'wpn_hammer_forge', 'wpn_grimoire_bone', 'wpn_lute_traveler',
+  // Tier 2 (Mastery Lv.2) — All 9 Weapon Types
+  'wpn_sword_steel', 'wpn_axe_raider', 'wpn_bow_recurve', 'wpn_dagger_corsair',
+  'wpn_staff_ember', 'wpn_mace_templar', 'wpn_hammer_anvil', 'wpn_grimoire_dusk', 'wpn_lute_silver',
+  // Tier 3 (Mastery Lv.4) — All 9 Weapon Types
+  'wpn_sword_silver', 'wpn_axe_war', 'wpn_bow_elven', 'wpn_dagger_viper',
+  'wpn_staff_frost', 'wpn_mace_sun', 'wpn_hammer_rune', 'wpn_grimoire_soul', 'wpn_lute_royal',
+  // Tier 4 (Mastery Lv.6) — All 9 Weapon Types
+  'wpn_sword_rune', 'wpn_axe_obsidian', 'wpn_bow_frost', 'wpn_dagger_phantom',
+  'wpn_staff_arcane', 'wpn_mace_sanctum', 'wpn_hammer_titan', 'wpn_grimoire_abyss', 'wpn_lute_virtuoso',
+  // Tier 5 (Mastery Lv.8) — All 9 Weapon Types
+  'wpn_sword_dragon', 'wpn_axe_titan', 'wpn_bow_sun', 'wpn_dagger_abyss',
+  'wpn_staff_astral', 'wpn_mace_seraph', 'wpn_hammer_world', 'wpn_grimoire_necro', 'wpn_lute_celestial',
 ];
 
 export const EQUIPMENT_MERCHANT_STOCK: string[] = [
-  // Grade Lv 1 Starter Gear for all classes
-  'arm_cloth_novice',
-  'arm_leather',
-  'helm_cloth_hood',
-  'boots_traveler',
-  // Grade Lv 3-5 Mid-Early Gear
-  'helm_iron',
+  // Tier 1 (Job Lv.1) — Light, Medium, Heavy (Body, Helm, Boots)
+  'arm_cloth_novice', 'arm_leather', 'arm_heavy_squire',
+  'helm_cloth_hood', 'helm_leather_cap', 'helm_heavy_coif',
+  'boots_cloth_slippers', 'boots_traveler', 'boots_iron_sabatons',
   'acc_shield_buckler',
-  'arm_iron_guard',
-  'arm_chainmail',
+  // Tier 2 (Job Lv.2) — Light, Medium, Heavy
+  'arm_cloth_aether', 'arm_chainmail', 'arm_iron_guard',
+  'helm_silk_cowl', 'helm_iron', 'helm_steel_barbute',
+  'boots_aether_sandals', 'boots_leather', 'boots_steel',
   'acc_ring_luck',
-  // Grade Lv 6-10 Advanced Gear
-  'boots_steel',
-  'arm_robe_mystic',
-  'helm_steel_heavy',
-  'boots_wind',
-  'helm_crown_sage',
-  // Grade Lv 11+ High-Tier Gear
-  'arm_plate_royal',
-  'wpn_sword_silver',
-  'wpn_bow_elven',
-  'wpn_mace_sun',
-  'wpn_lute_royal',
+  // Tier 3 (Job Lv.4) — Light, Medium, Heavy
+  'arm_robe_mystic', 'arm_scale_canyon', 'arm_plate_paladin',
+  'helm_crown_sage', 'helm_wind_mask', 'helm_steel_heavy',
+  'boots_astral_striders', 'boots_wind', 'boots_royal_greaves',
+  'acc_ring_keen',
+  // Tier 4 (Job Lv.6) — Light, Medium, Heavy
+  'arm_robe_archmage', 'arm_brigandine_shadow', 'arm_plate_royal',
+  'helm_astral_crown', 'helm_wyvern_crest', 'helm_obsidian_crown',
+  'boots_dunestalker', 'boots_obsidian_greaves',
+  'acc_medallion_sun',
+  // Tier 5 (Job Lv.8) — Light, Medium, Heavy + Legendary Relic
+  'arm_robe_celestial', 'arm_garb_sovereign', 'arm_plate_obsidian',
+  'acc_amulet_dragon',
 ];
-

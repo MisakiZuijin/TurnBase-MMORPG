@@ -47,15 +47,31 @@ export type EquipSlot = 'weapon' | 'helm' | 'armor' | 'boots' | 'accessory';
 export type RegionId =
   | 'desa_awal'
   | 'padang_rumput'
+  | 'pantai_karang'
   | 'hutan_kegelapan'
   | 'lembah_kabut'
-  | 'reruntuhan_kuno'
-  | 'reruntuhan_lt2'
-  | 'reruntuhan_lt3'
+  | 'ngarai_merah'
   | 'rawa_terkutuk'
   | 'dataran_salju'
+  | 'gurun_emas'
+  | 'hutan_zamrud'
+  | 'pegunungan_badai'
+  | 'danau_kristal'
+  | 'lembah_abu'
+  | 'hutan_darah'
+  | 'kawah_titan'
+  | 'puncak_naga'
+  | 'lembah_bayangan'
+  | 'dataran_bintang'
+  | 'gerbang_kehampaan'
+  // Multi-floor dungeons (10F to 50F)
+  | 'sarang_goblin'
+  | 'reruntuhan_kuno'
   | 'gua_vulkanik'
-  | 'gua_vulkanik_lt2';
+  | 'gua_kristal'
+  | 'benteng_tenggelam'
+  | 'menara_naga'
+  | 'labirin_abadi';
 
 export type StatusEffectType =
   | 'burn'
@@ -94,21 +110,34 @@ export interface Stats {
 
 export type SkillTargetType = 'enemy' | 'tile' | 'self' | 'ally';
 
+export type SkillTreeBranch = 'offense' | 'tactical' | 'mastery';
+
 export interface SkillDef {
   id: string;
   jobId: JobId;
   name: string;
   description: string;
   unlockJobLevel: number;
+  maxLevel: number;
+  treeTier: 1 | 2 | 3 | 4 | 5;
+  treeBranch: SkillTreeBranch;
+  prerequisiteSkillIds?: string[];
+  prerequisiteLevel?: number;
   mpCost: number;
+  mpPerLevel: number;
   staminaCost: number;
   cooldown: number;
   range: number;
   aoeRadius: number;
   targetType: SkillTargetType;
   damageMult?: number;
+  dmgMultPerLevel?: number;
   damageType?: 'physical' | 'magic' | 'holy' | 'poison' | 'fire' | 'ice' | 'lightning' | 'dark';
+  scalingStat?: StatKey;
+  scalingRatio?: number;
   healAmount?: number;
+  healPerLevel?: number;
+  powerPerLevel?: number;
   statusApply?: { type: StatusEffectType; turns: number; power: number; chance: number };
   selfStatus?: { type: StatusEffectType; turns: number; power: number };
   special?:
@@ -132,12 +161,57 @@ export interface PassiveDef {
   unlockJobLevel: number;
 }
 
+export interface SelectablePassiveEffect {
+  atkPct?: number;
+  magPct?: number;
+  defPct?: number;
+  maxHpPct?: number;
+  maxMpPct?: number;
+  critChance?: number;
+  critDamagePct?: number;
+  dodgeChance?: number;
+  mpCostReductionPct?: number;
+  healPowerPct?: number;
+  lifeStealPct?: number;
+  goldFindPct?: number;
+  expBonusPct?: number;
+  statusBonusPct?: number;
+  flatHpRegen?: number;
+  flatMpRegen?: number;
+}
+
+export interface SelectablePassiveDef {
+  id: string;
+  jobId: JobId;
+  name: string;
+  description: string;
+  unlockJobLevel: number;
+  maxLevel: number;
+  spCost: number;
+  category: 'offense' | 'defense' | 'arcane' | 'utility';
+  effects: SelectablePassiveEffect; // Lv.1 base values
+  maxEffects: SelectablePassiveEffect; // Lv.10 max values
+}
+
+export interface JobPrerequisite {
+  jobId: JobId;
+  minLevel: number;
+}
+
 export interface JobDef {
   id: JobId;
   name: string;
   title: string;
   role: string;
+  tier: 1 | 2 | 3;
+  unlockCost: number;
+  switchCost: number;
+  minBaseLevel: number;
+  requiredJobs?: JobPrerequisite[];
   description: string;
+  recommendedStats: StatKey[];
+  statGuide: string;
+  statAllocationWeights: Record<StatKey, number>;
   preferredWeapons: WeaponType[];
   compatibleWeapons: WeaponType[];
   preferredArmorClasses: ArmorClass[];
@@ -145,8 +219,24 @@ export interface JobDef {
   growth: Partial<Stats>;
   starterWeaponId: string;
   accentColor: string;
+  branchNames: Record<SkillTreeBranch, string>;
   skills: SkillDef[];
   passive: PassiveDef;
+  selectablePassives: SelectablePassiveDef[];
+}
+
+export interface MonsterSkillDef {
+  id: string;
+  name: string;
+  vfx: BattleVfxType;
+  motion: 'lunge' | 'cast' | 'ranged';
+  color: string;
+  damageMult: number;
+  isAoe?: boolean;
+  statusApply?: { type: StatusEffectType; turns: number; power: number; chance: number };
+  selfBuff?: { type: StatusEffectType; turns: number; power: number };
+  drainMp?: number;
+  lifestealPct?: number;
 }
 
 export interface ItemAffix {
@@ -156,6 +246,7 @@ export interface ItemAffix {
   mag?: number;
   def?: number;
   crit?: number;
+  critDmg?: number;
   maxHp?: number;
   maxMp?: number;
 }
@@ -172,6 +263,7 @@ export interface ItemTemplate {
   stackable: boolean;
   rarity: Rarity;
   minLevel?: number; // Grade Lv required to equip
+  requiredSkillLevel?: number; // Weapon Mastery Lv (weapons) or Job Lv (armor) required to unlock/equip
   armorClass?: ArmorClass; // For job armor compatibility/penalty
   weaponType?: WeaponType;
   range?: number;
@@ -179,6 +271,7 @@ export interface ItemTemplate {
   mag?: number;
   def?: number;
   crit?: number;
+  critDmg?: number;
   maxHp?: number;
   maxMp?: number;
   healHp?: number;
@@ -210,6 +303,10 @@ export interface ItemInstance {
   bonusMag: number;
   bonusDef: number;
   bonusCrit: number;
+  bonusCritDmg?: number;
+  bonusMaxHp?: number;
+  bonusMaxMp?: number;
+  gachaRollPct?: number; // 0..10% random bonus roll from base stats
   durability?: number;
   maxDurability?: number;
 }
@@ -270,6 +367,7 @@ export interface PortalDef {
   targetRegion: RegionId;
   targetX: number;
   targetY: number;
+  floorDelta?: number; // +1 to descend a dungeon floor, -1 to ascend
 }
 
 export type MonsterTier = 'normal' | 'elite' | 'boss';
@@ -376,6 +474,48 @@ export interface BattleLogLine {
   tone: 'player' | 'enemy' | 'ally' | 'loot' | 'system';
 }
 
+export type BattleVfxType =
+  | 'slash'
+  | 'cleave'
+  | 'impact'
+  | 'arrow'
+  | 'fire'
+  | 'ice'
+  | 'lightning'
+  | 'poison'
+  | 'holy'
+  | 'dark'
+  | 'drain'
+  | 'shield'
+  | 'guard'
+  | 'heal'
+  | 'buff'
+  | 'flee';
+
+export interface BattleAnimHit {
+  targetId: string; // 'player', ally.id, or enemy.id
+  amount?: number;
+  isCrit?: boolean;
+  isHeal?: boolean;
+  isMiss?: boolean;
+  isBlock?: boolean;
+  statusText?: string;
+  color?: string;
+}
+
+export interface BattleAnimEvent {
+  id: string;
+  actorSide: 'player' | 'ally' | 'enemy' | 'system';
+  actorId: string;
+  actorName: string;
+  label: string;
+  motion: 'lunge' | 'cast' | 'ranged' | 'guard' | 'heal' | 'dot' | 'skip';
+  vfx: BattleVfxType;
+  color: string;
+  isAoe?: boolean;
+  hits: BattleAnimHit[];
+}
+
 export interface BattleEncounter {
   id: string;
   regionId: RegionId;
@@ -384,6 +524,8 @@ export interface BattleEncounter {
   round: number;
   isGuarding: boolean;
   log: BattleLogLine[];
+  lastTurnEvents?: BattleAnimEvent[];
+  turnSeq?: number;
   status: 'active' | 'victory' | 'fled' | 'defeat';
   victorySummary?: {
     exp: number;
@@ -411,10 +553,19 @@ export interface RegionState {
   maxLevel: number;
   dangerLabel: string;
   isSafeZone: boolean;
-  biome: 'town' | 'meadow' | 'forest' | 'mist' | 'ruins' | 'swamp' | 'snow' | 'volcano';
+  biome: 'town' | 'meadow' | 'coast' | 'forest' | 'mist' | 'canyon' | 'ruins' | 'swamp' | 'desert' | 'snow' | 'volcano';
   dungeonName?: string;
+  dungeonCategory?: 'standard' | 'intermediate' | 'high' | 'endgame';
   dungeonFloor?: number;
   dungeonMaxFloors?: number;
+  dungeonHighestFloor?: number;
+  dungeonBaseMinLevel?: number;
+  dungeonBaseMaxLevel?: number;
+  dungeonExitRegion?: RegionId;
+  dungeonExitX?: number;
+  dungeonExitY?: number;
+  dungeonBossPool?: string[];
+  dungeonMiniBossPool?: string[];
   width: number;
   height: number;
   tiles: TileType[][];
@@ -469,10 +620,17 @@ export interface PlayerState {
   facing: 'left' | 'right';
   regionId: RegionId;
   activeJob: JobId;
+  unlockedJobs: JobId[];
   baseLevel: number;
   baseExp: number;
   baseNextExp: number;
   statPoints: number;
+  skillPoints: number;
+  skillLevels: Record<string, number>;
+  equippedSkillIds: string[]; // up to 6 active battle skills equipped from the 15-skill tree
+  unlockedPassiveIds: string[]; // selectable passives unlocked with SP
+  passiveLevels: Record<string, number>; // Lv.1..10 level per unlocked selectable passive
+  equippedPassiveIds: string[]; // up to 4 active selectable passives equipped
   stats: Stats;
   hp: number;
   maxHp: number;
@@ -484,7 +642,7 @@ export interface PlayerState {
   thirst: number; // 0-100
   gold: number;
   jobProgress: Record<JobId, JobProgress>;
-  equippedPassives: JobId[]; // max 3 cross-class passives
+  equippedPassives: JobId[]; // max 3 cross-class signature passives
   weaponMastery: Record<WeaponType, SkillMastery>;
   lifeSkills: Record<LifeSkillKey, SkillMastery>;
   equipment: Partial<Record<EquipSlot, ItemInstance>>;
@@ -560,10 +718,11 @@ export type ActiveModal =
 export interface CraftingRecipe {
   id: string;
   name: string;
-  station: 'cooking' | 'alchemy' | 'smithing';
+  station: 'refining' | 'cooking' | 'alchemy' | 'smithing';
   requiredLifeSkill: LifeSkillKey;
   minSkillLevel: number;
   requiresCampfireOrTown?: boolean;
+  craftTier?: 1 | 2 | 3;
   outputItemId: string;
   outputQty: number;
   ingredients: { itemId: string; qty: number }[];

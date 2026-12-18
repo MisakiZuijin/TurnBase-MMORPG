@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { JOB_LIST, JOBS, WEAPON_TYPE_LABELS } from '../data/jobs';
-import { JobId, ScreenMode } from '../types/game';
+import { JobId, StatKey } from '../types/game';
 import { getSpriteDataUrl } from '../engine/sprites';
 import { audio } from '../engine/audio';
 
@@ -12,6 +12,8 @@ interface TitleScreenProps {
   onContinue: () => void;
   onStartNew: (name: string, jobId: JobId) => void;
 }
+
+const STAT_KEYS: StatKey[] = ['str', 'dex', 'int', 'vit', 'agi', 'wis', 'luk'];
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   mode,
@@ -38,7 +40,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     return (
       <div className="fixed inset-0 z-20 flex flex-col items-center justify-between px-6 py-12 bg-gradient-to-b from-[#0d0b09]/70 via-[#0d0b09]/45 to-[#0d0b09]/88">
         <div className="text-xs tracking-[0.22em] text-[#c8b392] uppercase">
-          Dunia Terbuka Taktis · HD-2D Medieval RPG
+          Open-World Tactical Survival · HD-2D Medieval RPG
         </div>
 
         <div className="flex flex-col items-center text-center max-w-2xl">
@@ -64,10 +66,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </svg>
 
           <h1 className="font-display text-5xl md:text-6xl font-extrabold tracking-wider text-[#f7ebd4] drop-shadow-[0_4px_18px_rgba(0,0,0,0.85)]">
-            KRONIK VALDRIS
+            CHRONICLES OF VALDRIS
           </h1>
           <p className="mt-3 text-sm md:text-base text-[#d5c5ab] max-w-lg leading-relaxed">
-            Jelajahi enam wilayah terbuka, kuasai sepuluh Job bebas, kelola perbekalan, bongkar peti harta karun, dan pimpin party melawan penguasa kegelapan.
+            Explore six open regions and multi-floor dungeons, master ten distinct Jobs with branching Skill Trees, craft supplies, unlock chests, and lead your party against ancient bosses.
           </p>
 
           <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
@@ -78,7 +80,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               }}
               className="px-7 py-3 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-sm tracking-wide rounded border border-[#f5d78e]/60 transition-transform active:scale-[0.98] cursor-pointer whitespace-nowrap"
             >
-              Mulai Petualangan Baru
+              Start New Adventure
             </button>
             {hasSave && (
               <button
@@ -88,14 +90,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 }}
                 className="px-6 py-3 bg-[#1d1712] hover:bg-[#2a2119] text-[#f3e6cf] font-semibold text-sm tracking-wide rounded border border-[#6b5336] transition-colors cursor-pointer whitespace-nowrap"
               >
-                Lanjutkan Permainan
+                Continue Journey
               </button>
             )}
           </div>
         </div>
 
         <div className="text-xs text-[#b8a58a] text-center font-mono-num">
-          WASD / Klik Kotak: Gerak &amp; Serang · 1–8: Skill &amp; Item · C I K B Q M: Panel · Spasi: Tunggu Giliran
+          WASD / Click Tile: Move &amp; Engage · 1–8: Skills &amp; Quick Items · C I K B Q M: Panels · Space: Wait Turn
         </div>
       </div>
     );
@@ -108,9 +110,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-[#34291d] bg-[#1c1611]">
           <div>
-            <h2 className="font-display text-xl font-bold text-[#f4e6cc]">Pendaftaran Petualang Valdris</h2>
+            <h2 className="font-display text-xl font-bold text-[#f4e6cc]">Valdris Adventurer Registration</h2>
             <p className="text-xs text-[#a8957a] mt-0.5">
-              Pilih 1 dari 10 Job awal · Multi-Job &amp; Cross-Class Passive dapat dibuka di Guild Petualang
+              Choose 1 of 10 starting Jobs · Multi-Job switching, Skill Trees &amp; Cross-Class Passives unlock at the Guild
             </p>
           </div>
           <button
@@ -120,7 +122,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             }}
             className="px-3.5 py-1.5 text-xs font-medium text-[#cbbba0] hover:text-white border border-[#4a3a28] rounded hover:bg-[#2a2118] cursor-pointer whitespace-nowrap"
           >
-            Kembali
+            Back
           </button>
         </div>
 
@@ -130,24 +132,29 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <div className="lg:col-span-7 p-5 border-b lg:border-b-0 lg:border-r border-[#34291d] flex flex-col gap-4">
             <div>
               <label className="block text-xs font-semibold text-[#c8b392] mb-1.5">
-                Nama Karakter
+                Adventurer Name
               </label>
               <input
                 type="text"
                 maxLength={18}
                 value={heroName}
                 onChange={(e) => setHeroName(e.target.value)}
-                placeholder="Masukkan nama petualang..."
+                placeholder="Enter adventurer name..."
                 className="w-full px-3.5 py-2 bg-[#0f0c09] border border-[#4a3a28] rounded text-sm text-[#f4e6cc] focus:outline-none focus:border-[#d4a24c]"
               />
             </div>
 
             <div>
-              <div className="text-xs font-semibold text-[#c8b392] mb-2">
-                Pilih Job Awal (10 Kelas Tersedia)
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-[#c8b392]">
+                  Tier 1 · Starter Classes (Selectable)
+                </span>
+                <span className="text-[10px] text-emerald-300 font-semibold">
+                  15 Active Skills + 8 Passives each
+                </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-2 gap-2">
-                {JOB_LIST.map((job) => {
+              <div className="grid grid-cols-2 gap-2">
+                {JOB_LIST.filter((j) => j.tier === 1).map((job) => {
                   const active = job.id === selectedJob;
                   return (
                     <button
@@ -175,13 +182,63 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   );
                 })}
               </div>
+
+              <div className="mt-4">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-xs font-semibold text-[#b8a58a]">
+                    Tier 2 &amp; Tier 3 · Unlockable at Valdris Guild
+                  </span>
+                  <span className="text-[10px] text-[#8e7c64]">
+                    Requires Base Lv, Prerequisite Job Lv &amp; Gold
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                  {JOB_LIST.filter((j) => j.tier > 1).map((job) => {
+                    const reqText = job.requiredJobs
+                      ?.map((r) => `${JOBS[r.jobId].name} JLv.${r.minLevel}`)
+                      .join(' + ');
+                    return (
+                      <div
+                        key={job.id}
+                        className="flex items-center gap-2 p-2 rounded border border-[#2a2017] bg-[#100c09]/90 opacity-85"
+                      >
+                        <img
+                          src={spriteUrls[job.id]}
+                          alt={job.name}
+                          className="w-8 h-9 pixelated shrink-0 opacity-80"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1">
+                            <span className="text-xs font-bold text-[#e2d3ba] truncate">{job.name}</span>
+                            <span
+                              className={`text-[9px] font-bold px-1 rounded ${
+                                job.tier === 3
+                                  ? 'bg-amber-950/70 text-amber-300'
+                                  : 'bg-sky-950/70 text-sky-300'
+                              }`}
+                            >
+                              T{job.tier}
+                            </span>
+                          </div>
+                          <div className="text-[9px] text-[#9c8a70] truncate">
+                            Lv.{job.minBaseLevel}+ · {job.unlockCost}G
+                          </div>
+                          {reqText && (
+                            <div className="text-[9px] text-[#7f6e58] truncate">{reqText}</div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </div>
 
           {/* Right: Selected Job Preview */}
           <div className="lg:col-span-5 p-5 bg-[#120e0b] flex flex-col justify-between gap-4">
-            <div className="space-y-4">
-              <div className="flex items-center gap-4 pb-4 border-b border-[#2e241a]">
+            <div className="space-y-3.5">
+              <div className="flex items-center gap-4 pb-3.5 border-b border-[#2e241a]">
                 <div className="w-20 h-22 bg-[#1c1610] border border-[#4a3a28] rounded flex items-center justify-center shrink-0">
                   <img
                     src={spriteUrls[activeJobDef.id]}
@@ -193,40 +250,78 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   <div className="text-xs text-[#d4a24c] font-semibold">{activeJobDef.role}</div>
                   <h3 className="font-display text-2xl font-bold text-[#f7ebd4]">{activeJobDef.name}</h3>
                   <div className="text-xs text-[#a8957a] mt-0.5">
-                    Senjata Utama: {activeJobDef.preferredWeapons.map((w) => WEAPON_TYPE_LABELS[w]).join(', ')}
+                    Preferred Weapons: {activeJobDef.preferredWeapons.map((w) => WEAPON_TYPE_LABELS[w]).join(', ')}
                   </div>
                 </div>
               </div>
 
               <p className="text-xs text-[#cfc0a8] leading-relaxed">{activeJobDef.description}</p>
 
-              {/* Base Stats */}
+              {/* Starting Base Stats Preview */}
               <div>
-                <div className="text-xs font-semibold text-[#c8b392] mb-2">Statistik Dasar</div>
-                <div className="grid grid-cols-7 gap-1.5 text-center">
-                  {(['str', 'dex', 'int', 'vit', 'agi', 'wis', 'luk'] as const).map((st) => (
-                    <div key={st} className="bg-[#1b1510] border border-[#31261b] rounded py-1.5">
-                      <div className="text-[10px] text-[#9b896f] uppercase">{st}</div>
-                      <div className="text-sm font-bold font-mono-num text-[#f3e6cf]">
-                        {activeJobDef.baseStats[st]}
-                      </div>
-                    </div>
-                  ))}
+                <div className="flex items-center justify-between text-xs mb-1.5">
+                  <span className="font-semibold text-[#c8b392]">Starting Base Stats (1 Pt = +1 Stat)</span>
+                  <span className="text-[10px] text-amber-300 font-semibold">
+                    Best: {activeJobDef.recommendedStats.map((s) => s.toUpperCase()).join(' · ')}
+                  </span>
                 </div>
+                <div className="grid grid-cols-7 gap-1.5 text-center">
+                  {STAT_KEYS.map((st) => {
+                    const isBest = activeJobDef.recommendedStats.includes(st);
+                    return (
+                      <div
+                        key={st}
+                        className={`rounded py-1.5 border ${
+                          isBest
+                            ? 'bg-[#251c12] border-[#967036]'
+                            : 'bg-[#1b1510] border-[#31261b]'
+                        }`}
+                      >
+                        <div className="text-[10px] text-[#9b896f] uppercase">{st}</div>
+                        <div className="text-sm font-bold font-mono-num text-[#f3e6cf]">
+                          {activeJobDef.baseStats[st]}
+                        </div>
+                        <div
+                          className={`text-[9px] font-bold ${
+                            isBest ? 'text-amber-300' : 'text-[#6c5c48]'
+                          }`}
+                        >
+                          {isBest ? 'KEY' : '—'}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-[#b4a083] mt-1.5 leading-snug bg-[#18130e] border border-[#2d2318] rounded px-2.5 py-1.5">
+                  {activeJobDef.statGuide}
+                </p>
               </div>
 
-              {/* Skills & Passive */}
+              {/* Starter Skill Branches & Signature Passive */}
               <div>
-                <div className="text-xs font-semibold text-[#c8b392] mb-1.5">Skill Awal &amp; Pasif Cross-Class</div>
+                <div className="text-xs font-semibold text-[#c8b392] mb-1.5">
+                  3 Skill Tree Branches (15 Active · 8 Passives)
+                </div>
                 <div className="space-y-1.5">
-                  {activeJobDef.skills.slice(0, 2).map((sk) => (
+                  <div className="flex flex-wrap gap-1.5 text-[10px]">
+                    <span className="px-2 py-0.5 rounded bg-rose-950/50 border border-rose-800/50 text-rose-200 font-semibold">
+                      {activeJobDef.branchNames.offense}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-sky-950/50 border border-sky-800/50 text-sky-200 font-semibold">
+                      {activeJobDef.branchNames.tactical}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-amber-950/50 border border-amber-800/50 text-amber-200 font-semibold">
+                      {activeJobDef.branchNames.mastery}
+                    </span>
+                  </div>
+                  {activeJobDef.skills.filter((s) => s.treeTier === 1).slice(0, 2).map((sk) => (
                     <div key={sk.id} className="text-xs bg-[#19140f] border border-[#2d2319] rounded px-2.5 py-1.5">
                       <span className="font-semibold text-[#f3e6cf]">{sk.name}</span>
                       <span className="text-[#8e7c64]"> · {sk.description}</span>
                     </div>
                   ))}
                   <div className="text-xs bg-[#1f1810] border border-[#523d23] rounded px-2.5 py-1.5">
-                    <span className="font-semibold text-[#fbbf24]">Pasif: {activeJobDef.passive.name}</span>
+                    <span className="font-semibold text-[#fbbf24]">Signature: {activeJobDef.passive.name}</span>
                     <span className="text-[#b8a58a]"> · {activeJobDef.passive.description}</span>
                   </div>
                 </div>
@@ -235,7 +330,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
             <div className="pt-3 border-t border-[#2e241a]">
               <div className="text-[11px] text-[#9c8a70] mb-3">
-                Bekal Awal: Senjata Job · Zirah Kulit · Roti &amp; Air · Ramuan HP/MP · 2 Lockpick · 1 Kunci Perunggu
+                Starter Kit: Class Weapon · Armor · Bread &amp; Water · Potions · 2 Lockpicks · 1 Bronze Key · 3 Skill Points
               </div>
               <button
                 onClick={() => {
@@ -244,7 +339,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 }}
                 className="w-full py-3 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-sm tracking-wide rounded border border-[#f5d78e]/60 transition-transform active:scale-[0.99] cursor-pointer"
               >
-                Masuk ke Desa Valdris sebagai {activeJobDef.name}
+                Enter Valdris Village as {activeJobDef.name}
               </button>
             </div>
           </div>
