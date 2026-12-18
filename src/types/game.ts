@@ -341,6 +341,8 @@ export interface ChestEntity {
   locked: boolean;
   difficulty: number;
   lootSeed: number;
+  isBossReward?: boolean; // Free keyless chest spawned after defeating a Dungeon Boss
+  bossFloorDepth?: number; // Dungeon floor depth boosting rarity drop rates
 }
 
 export interface ResourceNode {
@@ -409,6 +411,8 @@ export interface MonsterEntity {
   ai: MonsterAI;
   hp: number;
   maxHp: number;
+  shield?: number; // Base Boss Shield (5%–15% of maxHp depending on Boss tier/level)
+  maxShield?: number;
   atk: number;
   mag: number;
   def: number;
@@ -526,6 +530,8 @@ export interface BattleEncounter {
   log: BattleLogLine[];
   lastTurnEvents?: BattleAnimEvent[];
   turnSeq?: number;
+  phase?: 'player_turn' | 'enemy_pending';
+  pendingPlayerWasHardCC?: boolean;
   status: 'active' | 'victory' | 'fled' | 'defeat';
   victorySummary?: {
     exp: number;

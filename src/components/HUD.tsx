@@ -19,6 +19,7 @@ import {
 } from '../engine/gameLogic';
 import { renderMinimap } from '../engine/renderer';
 import { getSpriteDataUrl } from '../engine/sprites';
+import { KeybindConfig, formatKeyCode } from '../engine/keybinds';
 import {
   Backpack,
   BookOpen,
@@ -44,6 +45,7 @@ interface HUDProps {
   player: PlayerState;
   world: WorldState;
   muted: boolean;
+  keybinds: KeybindConfig;
   targetingSkill: SkillDef | null;
   targetingThrowableId: string | null;
   onToggleMute: () => void;
@@ -67,6 +69,7 @@ export const HUD: React.FC<HUDProps> = ({
   player,
   world,
   muted,
+  keybinds,
   targetingSkill,
   targetingThrowableId,
   onToggleMute,
@@ -83,6 +86,8 @@ export const HUD: React.FC<HUDProps> = ({
   const job = JOBS[player.activeJob];
   const jobProg = player.jobProgress[player.activeJob];
   const derived = getDerivedStats(player);
+  const ow = keybinds.overworld;
+  const quickSlotKeyCodes = [ow.quickSlot1, ow.quickSlot2, ow.quickSlot3, ow.quickSlot4];
 
   useEffect(() => {
     if (minimapRef.current) {
@@ -175,7 +180,7 @@ export const HUD: React.FC<HUDProps> = ({
           <span className="w-px h-4 bg-[#3a2d1f]" />
           <button
             onClick={() => onOpenModal('worldmap')}
-            title="World Map (M)"
+            title={`World Map (${formatKeyCode(ow.openWorldMap)})`}
             className="p-1.5 rounded text-[#cbbba0] hover:bg-[#261d15] hover:text-[#fbbf24] transition-colors cursor-pointer"
           >
             <MapIcon className="w-3.5 h-3.5" />
@@ -277,7 +282,7 @@ export const HUD: React.FC<HUDProps> = ({
                   onClick={() => onOpenModal('character')}
                   className="text-amber-300 underline cursor-pointer font-bold"
                 >
-                  +{player.statPoints} Stat (C)
+                  +{player.statPoints} Stat ({formatKeyCode(ow.openCharacter)})
                 </button>
               )}
               {(player.skillPoints || 0) > 0 && (
@@ -285,7 +290,7 @@ export const HUD: React.FC<HUDProps> = ({
                   onClick={() => onOpenModal('jobs')}
                   className="text-sky-300 underline cursor-pointer font-bold"
                 >
-                  +{player.skillPoints} SP (K)
+                  +{player.skillPoints} SP ({formatKeyCode(ow.openSkills)})
                 </button>
               )}
               {derived.gearPenalties.length > 0 && (
@@ -341,37 +346,38 @@ export const HUD: React.FC<HUDProps> = ({
             <PanelBtn
               icon={<User className="w-3.5 h-3.5" />}
               label="Stats"
-              hotkey="C"
+              hotkey={formatKeyCode(ow.openCharacter)}
               badge={player.statPoints > 0 ? `+${player.statPoints}` : undefined}
               onClick={() => onOpenModal('character')}
             />
-            <PanelBtn icon={<Backpack className="w-3.5 h-3.5" />} label="Bag" hotkey="I" onClick={() => onOpenModal('inventory')} />
+            <PanelBtn icon={<Backpack className="w-3.5 h-3.5" />} label="Bag" hotkey={formatKeyCode(ow.openInventory)} onClick={() => onOpenModal('inventory')} />
             <PanelBtn
               icon={<BookOpen className="w-3.5 h-3.5" />}
               label="Skills"
-              hotkey="K"
+              hotkey={formatKeyCode(ow.openSkills)}
               badge={(player.skillPoints || 0) > 0 ? `${player.skillPoints} SP` : undefined}
               badgeColor="text-sky-300"
               onClick={() => onOpenModal('jobs')}
             />
-            <PanelBtn icon={<Hammer className="w-3.5 h-3.5" />} label="Craft" hotkey="B" onClick={() => onOpenModal('crafting')} />
-            <PanelBtn icon={<ScrollText className="w-3.5 h-3.5" />} label="Quests" hotkey="Q" onClick={() => onOpenModal('quests')} />
-            <PanelBtn icon={<Compass className="w-3.5 h-3.5" />} label="Map" hotkey="M" onClick={() => onOpenModal('worldmap')} />
+            <PanelBtn icon={<Hammer className="w-3.5 h-3.5" />} label="Craft" hotkey={formatKeyCode(ow.openCrafting)} onClick={() => onOpenModal('crafting')} />
+            <PanelBtn icon={<ScrollText className="w-3.5 h-3.5" />} label="Quests" hotkey={formatKeyCode(ow.openQuests)} onClick={() => onOpenModal('quests')} />
+            <PanelBtn icon={<Compass className="w-3.5 h-3.5" />} label="Map" hotkey={formatKeyCode(ow.openWorldMap)} onClick={() => onOpenModal('worldmap')} />
           </div>
 
-          {/* Focused Field Hotbar (Quick Items 5–8 + Wait + Camp + Skill Tree Shortcut) */}
+          {/* Focused Field Hotbar (Quick Items + Wait + Camp + Skill Tree Shortcut) */}
           <div className="flex items-center gap-1.5 bg-[#120e0b]/94 backdrop-blur-[2px] border border-[#4c3a27] rounded p-1.5 shadow-lg">
-            {/* Quick-Use Consumables (5-8) */}
+            {/* Quick-Use Consumables */}
             <div className="flex items-center gap-1">
               {player.quickSlots.map((tplId, idx) => {
                 const tpl = tplId ? ITEM_TEMPLATES[tplId] : null;
                 const qty = tplId ? countItem(player, tplId) : 0;
+                const keyLbl = formatKeyCode(quickSlotKeyCodes[idx] || `Digit${idx + 5}`);
                 return (
                   <button
                     key={idx}
                     disabled={!tpl || qty <= 0}
                     onClick={() => tplId && onUseQuickSlot(tplId)}
-                    title={tpl ? `[${idx + 5}] ${tpl.name} — ${tpl.description}` : `[${idx + 5}] Empty Quick-Slot (assign in Bag)`}
+                    title={tpl ? `[${keyLbl}] ${tpl.name} — ${tpl.description}` : `[${keyLbl}] Empty Quick-Slot (assign in Bag)`}
                     className={`relative w-11 h-11 rounded border flex flex-col items-center justify-center p-1 transition-colors cursor-pointer ${
                       !tpl || qty <= 0
                         ? 'bg-[#0f0c0a] border-[#282018] opacity-40 cursor-not-allowed'
@@ -379,7 +385,7 @@ export const HUD: React.FC<HUDProps> = ({
                     }`}
                   >
                     <span className="absolute top-0.5 left-1 text-[9px] font-mono-num text-[#9f8d73]">
-                      {idx + 5}
+                      {keyLbl}
                     </span>
                     {tpl && (
                       <>
@@ -403,7 +409,7 @@ export const HUD: React.FC<HUDProps> = ({
             {/* Overworld Actions: Wait & Camp */}
             <button
               onClick={onWaitTurn}
-              title="Wait 1 Turn (Space)"
+              title={`Wait / Interact (${formatKeyCode(ow.interact)})`}
               className="h-11 px-2.5 rounded border border-[#4b3b29] bg-[#1c1611] hover:bg-[#2a2118] hover:border-[#d4a24c] flex flex-col items-center justify-center text-[#e2d3ba] cursor-pointer"
             >
               <Hourglass className="w-3.5 h-3.5 text-amber-300" />
@@ -411,7 +417,7 @@ export const HUD: React.FC<HUDProps> = ({
             </button>
             <button
               onClick={onRestCampfire}
-              title={isNearCampfire ? 'Rest / Cook at Campfire (R)' : 'Move near a Campfire or Village to rest'}
+              title={isNearCampfire ? `Rest / Cook at Campfire (${formatKeyCode(ow.rest)})` : 'Move near a Campfire or Village to rest'}
               className={`h-11 px-2.5 rounded border flex flex-col items-center justify-center cursor-pointer ${
                 isNearCampfire
                   ? 'border-amber-600/80 bg-[#2b1d10] hover:bg-[#3a2715] text-amber-200'
@@ -427,7 +433,7 @@ export const HUD: React.FC<HUDProps> = ({
             {/* Compact Skill Tree Status Shortcut */}
             <button
               onClick={() => onOpenModal('jobs')}
-              title={`Open Skill Tree, Passives & Job Guild (K) — ${equippedSkillsCount}/${MAX_EQUIPPED_SKILLS} battle slots equipped (${learnedSkillsCount}/${job.skills.length} skills unlocked)`}
+              title={`Open Skill Tree, Passives & Job Guild (${formatKeyCode(ow.openSkills)}) — ${equippedSkillsCount}/${MAX_EQUIPPED_SKILLS} battle slots equipped (${learnedSkillsCount}/${job.skills.length} skills unlocked)`}
               className="hidden sm:flex flex-col items-start justify-center h-11 px-2.5 rounded border border-[#3d2f20] bg-[#18130e] hover:bg-[#241b13] hover:border-[#d4a24c] text-left cursor-pointer transition-colors"
             >
               <div className="flex items-center gap-1 text-[10px] font-bold text-[#f3e6cf]">
@@ -436,8 +442,8 @@ export const HUD: React.FC<HUDProps> = ({
               </div>
               <span className="text-[9px] text-[#9b886e]">
                 {(player.skillPoints || 0) > 0
-                  ? `${player.skillPoints} SP ready (K)`
-                  : `${learnedSkillsCount}/${job.skills.length} Tree (K)`}
+                  ? `${player.skillPoints} SP ready (${formatKeyCode(ow.openSkills)})`
+                  : `${learnedSkillsCount}/${job.skills.length} Tree (${formatKeyCode(ow.openSkills)})`}
               </span>
             </button>
           </div>

@@ -1131,8 +1131,8 @@ export function createItemInstance(
   let gachaRollPct: number | undefined;
 
   if (isEquip) {
-    // Random gacha bonus roll on top of base stats: 0% to 10% max
-    gachaRollPct = Math.floor(Math.random() * 11);
+    // Random bonus roll on top of base stats: +1% to +10%
+    gachaRollPct = 1 + Math.floor(Math.random() * 10);
     bonusAtk += rollGachaStatBonus(tpl.atk, gachaRollPct);
     bonusMag += rollGachaStatBonus(tpl.mag, gachaRollPct);
     bonusDef += rollGachaStatBonus(tpl.def, gachaRollPct);

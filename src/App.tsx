@@ -16,7 +16,8 @@ import {
   clearSavedGame,
   createBattleEncounter,
   createNewGame,
-  executeBattleAction,
+  executeBattleEnemyPhase,
+  executeBattlePlayerPhase,
   findPath,
   FxSink,
   GameBundle,
@@ -29,6 +30,14 @@ import {
   useConsumableItem,
 } from './engine/gameLogic';
 import {
+  getTutorialFlags,
+  KeybindConfig,
+  loadKeybinds,
+  markTutorialSeen,
+  resetKeybinds,
+  saveKeybinds,
+} from './engine/keybinds';
+import {
   createRenderState,
   RenderContextState,
   renderHD2DWorld,
@@ -39,6 +48,7 @@ import { TitleScreen } from './components/TitleScreen';
 import { HUD } from './components/HUD';
 import { GameModals } from './components/GameModals';
 import { BattleOverlay } from './components/BattleOverlay';
+import { TutorialOverlay } from './components/TutorialOverlay';
 
 export default function App() {
   const [screen, setScreen] = useState<ScreenMode>('TITLE');
@@ -48,6 +58,9 @@ export default function App() {
   const [activeNpc, setActiveNpc] = useState<NpcEntity | null>(null);
   const [battle, setBattle] = useState<BattleEncounter | null>(null);
   const [muted, setMuted] = useState(false);
+  const [keybinds, setKeybinds] = useState<KeybindConfig>(() => loadKeybinds());
+  const [tutorialMode, setTutorialMode] = useState<'overworld' | 'battle' | null>(null);
+  const [isRebindingKey, setIsRebindingKey] = useState(false);
   const [targetingSkill, setTargetingSkill] = useState<SkillDef | null>(null);
   const [targetingThrowableId, setTargetingThrowableId] = useState<string | null>(null);
   const [, setHudVersion] = useState(0);
@@ -145,6 +158,9 @@ export default function App() {
       const { player, world } = gameRef.current;
       const enc = createBattleEncounter(player, world, leadMob);
       setBattle(enc);
+      if (!getTutorialFlags().battleSeen) {
+        setTutorialMode('battle');
+      }
       syncHud();
     },
     [clearHeldMovement, clearTargeting, stopAutoWalk, syncHud]
@@ -316,12 +332,13 @@ export default function App() {
     [commitTurnEnd, fxSink, stopAutoWalk, syncHud]
   );
 
+  // Phase 1: Execute Player Action immediately; Phase 2 (Allies + Enemies) runs after a crisp 1-second delay
   const handleBattleAction = useCallback(
     (action: BattleAction) => {
       setBattle((prev) => {
-        if (!prev) return null;
+        if (!prev || prev.status !== 'active' || prev.phase === 'enemy_pending') return prev;
         const { player, world } = gameRef.current;
-        const next = executeBattleAction(player, world, prev, action);
+        const next = executeBattlePlayerPhase(player, world, prev, action);
         if (next.status === 'fled') {
           saveGame(gameRef.current);
           setSaveExists(true);
@@ -343,6 +360,30 @@ export default function App() {
     },
     [syncHud]
   );
+
+  // Phase 2: 1-second (1000ms) pause after player attack/skill before allies & enemies retaliate
+  useEffect(() => {
+    if (!battle || battle.status !== 'active' || battle.phase !== 'enemy_pending') return;
+    const timer = window.setTimeout(() => {
+      setBattle((prev) => {
+        if (!prev || prev.status !== 'active' || prev.phase !== 'enemy_pending') return prev;
+        const { player, world } = gameRef.current;
+        const next = executeBattleEnemyPhase(player, world, prev);
+        if (next.status === 'victory') {
+          saveGame(gameRef.current);
+          setSaveExists(true);
+        }
+        if (next.status === 'defeat') {
+          setScreen('GAME_OVER');
+          syncHud();
+          return null;
+        }
+        syncHud();
+        return next;
+      });
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [battle?.id, battle?.phase, battle?.turnSeq, syncHud]);
 
   const handleCloseBattleVictory = useCallback(() => {
     setBattle(null);
@@ -368,21 +409,24 @@ export default function App() {
     setActiveModal('campfire');
   }, [stopAutoWalk, syncHud]);
 
-  // Clear held movement whenever a modal opens or battle begins
+  // Clear held movement whenever a modal opens, tutorial shows, or battle begins
   useEffect(() => {
-    if (activeModal || battle || screen !== 'PLAYING') {
+    if (activeModal || battle || tutorialMode || screen !== 'PLAYING') {
       clearHeldMovement();
     }
-  }, [activeModal, battle, clearHeldMovement, screen]);
+  }, [activeModal, battle, clearHeldMovement, screen, tutorialMode]);
 
-  // Keyboard Controls (Steady 1-tile-at-a-time held WASD cadence — no OS key-repeat blinking)
+  // Keyboard Controls (Customizable Overworld Keybinds + Steady 1-tile-at-a-time held movement)
   useEffect(() => {
     const STEP_INTERVAL_MS = 175;
-    const keyToDir = (k: string): 'up' | 'down' | 'left' | 'right' | null => {
-      if (k === 'w' || k === 'arrowup') return 'up';
-      if (k === 's' || k === 'arrowdown') return 'down';
-      if (k === 'a' || k === 'arrowleft') return 'left';
-      if (k === 'd' || k === 'arrowright') return 'right';
+    const ow = keybinds.overworld;
+    const boundOverworldCodes = new Set(Object.values(ow));
+
+    const codeToDir = (code: string): 'up' | 'down' | 'left' | 'right' | null => {
+      if (code === ow.moveUp || (code === 'ArrowUp' && !boundOverworldCodes.has('ArrowUp'))) return 'up';
+      if (code === ow.moveDown || (code === 'ArrowDown' && !boundOverworldCodes.has('ArrowDown'))) return 'down';
+      if (code === ow.moveLeft || (code === 'ArrowLeft' && !boundOverworldCodes.has('ArrowLeft'))) return 'left';
+      if (code === ow.moveRight || (code === 'ArrowRight' && !boundOverworldCodes.has('ArrowRight'))) return 'right';
       return null;
     };
 
@@ -401,7 +445,7 @@ export default function App() {
     const ensureHoldPump = () => {
       if (holdTimerRef.current !== null) return;
       holdTimerRef.current = window.setInterval(() => {
-        if (screenRef.current !== 'PLAYING' || battleRef.current || activeModal || heldDirsRef.current.length === 0) {
+        if (screenRef.current !== 'PLAYING' || battleRef.current || activeModal || tutorialMode || heldDirsRef.current.length === 0) {
           clearHeldMovement();
           return;
         }
@@ -411,16 +455,16 @@ export default function App() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (screenRef.current !== 'PLAYING' || battleRef.current) return;
+      if (screenRef.current !== 'PLAYING' || battleRef.current || tutorialMode || isRebindingKey) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
-      const key = e.key.toLowerCase();
-      const dir = keyToDir(key);
+      const code = e.code;
+      const dir = codeToDir(code);
 
       if (dir) {
         if (activeModal) return;
         e.preventDefault();
-        if (e.repeat) return; // Ignore fast OS key-repeat so movement never blinks/skips
+        if (e.repeat) return;
         if (!heldDirsRef.current.includes(dir)) {
           heldDirsRef.current = [...heldDirsRef.current, dir];
         }
@@ -431,7 +475,7 @@ export default function App() {
 
       if (e.repeat) return;
 
-      if (key === 'escape') {
+      if (code === 'Escape') {
         clearHeldMovement();
         if (targetingSkill || targetingThrowableId) {
           clearTargeting();
@@ -446,56 +490,59 @@ export default function App() {
       }
 
       // Panel hotkeys
-      if (key === 'c') {
+      if (code === ow.openCharacter) {
         audio.uiClick();
         setActiveModal((m) => (m === 'character' ? null : 'character'));
         return;
       }
-      if (key === 'i') {
+      if (code === ow.openInventory) {
         audio.uiClick();
         setActiveModal((m) => (m === 'inventory' ? null : 'inventory'));
         return;
       }
-      if (key === 'k') {
+      if (code === ow.openSkills) {
         audio.uiClick();
         setActiveModal((m) => (m === 'jobs' ? null : 'jobs'));
         return;
       }
-      if (key === 'b') {
+      if (code === ow.openCrafting) {
         audio.uiClick();
         setActiveModal((m) => (m === 'crafting' ? null : 'crafting'));
         return;
       }
-      if (key === 'q') {
+      if (code === ow.openQuests) {
         audio.uiClick();
         setActiveModal((m) => (m === 'quests' ? null : 'quests'));
         return;
       }
-      if (key === 'm') {
+      if (code === ow.openWorldMap) {
         audio.uiClick();
         setActiveModal((m) => (m === 'worldmap' ? null : 'worldmap'));
         return;
       }
-      if (key === 'r' && !activeModal) {
+      if (code === ow.rest && !activeModal) {
         handleRestCampfire();
         return;
       }
 
       if (activeModal) return;
 
-      if (key === ' ') {
+      if (code === ow.interact) {
         e.preventDefault();
         stopAutoWalk();
         commitTurnEnd();
-      } else if (['5', '6', '7', '8'].includes(key)) {
-        const idx = Number(key) - 5;
-        const tplId = gameRef.current.player.quickSlots[idx];
-        if (tplId) handleUseItemTemplate(tplId);
+      } else {
+        const quickCodes = [ow.quickSlot1, ow.quickSlot2, ow.quickSlot3, ow.quickSlot4];
+        const qIdx = quickCodes.indexOf(code);
+        if (qIdx >= 0) {
+          const tplId = gameRef.current.player.quickSlots[qIdx];
+          if (tplId) handleUseItemTemplate(tplId);
+        }
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      const dir = keyToDir(e.key.toLowerCase());
+      const dir = codeToDir(e.code);
       if (!dir) return;
       heldDirsRef.current = heldDirsRef.current.filter((d) => d !== dir);
       if (heldDirsRef.current.length === 0) {
@@ -525,9 +572,12 @@ export default function App() {
     handleRestCampfire,
     handleStep,
     handleUseItemTemplate,
+    isRebindingKey,
+    keybinds,
     stopAutoWalk,
     targetingSkill,
     targetingThrowableId,
+    tutorialMode,
   ]);
 
   // Step-by-step A* walk pump
@@ -616,6 +666,9 @@ export default function App() {
     setSaveExists(true);
     setActiveModal(null);
     setScreen('PLAYING');
+    if (!getTutorialFlags().overworldSeen) {
+      setTutorialMode('overworld');
+    }
     syncHud();
   };
 
@@ -685,6 +738,7 @@ export default function App() {
             player={player}
             world={world}
             muted={muted}
+            keybinds={keybinds}
             targetingSkill={targetingSkill}
             targetingThrowableId={targetingThrowableId}
             onToggleMute={toggleMute}
@@ -712,6 +766,19 @@ export default function App() {
             activeChest={activeChest}
             activeNpc={activeNpc}
             muted={muted}
+            keybinds={keybinds}
+            onChangeKeybinds={(next) => {
+              saveKeybinds(next);
+              setKeybinds(next);
+            }}
+            onResetKeybinds={() => {
+              const def = resetKeybinds();
+              setKeybinds(def);
+            }}
+            onReplayTutorial={(mode) => {
+              setTutorialMode(mode);
+            }}
+            onRebindStateChange={setIsRebindingKey}
             onToggleMute={toggleMute}
             onSave={handleManualSave}
             onExitToTitle={(saveFirst) => {
@@ -765,11 +832,29 @@ export default function App() {
               battle={battle}
               player={player}
               world={world}
+              keybinds={keybinds}
+              tutorialActive={tutorialMode !== null}
+              onShowTutorial={() => setTutorialMode('battle')}
               onSelectEnemy={(enemyId) => {
                 setBattle((prev) => (prev ? { ...prev, selectedEnemyId: enemyId } : null));
               }}
               onAction={handleBattleAction}
               onCloseVictory={handleCloseBattleVictory}
+            />
+          )}
+          {tutorialMode && (
+            <TutorialOverlay
+              mode={tutorialMode}
+              keybinds={keybinds}
+              onFinish={() => {
+                markTutorialSeen(tutorialMode);
+                setTutorialMode(null);
+              }}
+              onOpenSettings={
+                tutorialMode === 'overworld' && !battle
+                  ? () => setActiveModal('settings')
+                  : undefined
+              }
             />
           )}
         </>

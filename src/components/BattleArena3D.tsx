@@ -37,6 +37,8 @@ interface ActorRenderSlot {
   basePos: Vec3;
   hp: number;
   maxHp: number;
+  shield?: number;
+  maxShield?: number;
   dead: boolean;
   tier?: 'normal' | 'elite' | 'boss';
   isGuarding?: boolean;
@@ -369,6 +371,9 @@ export const BattleArena3D: React.FC<BattleArena3DProps> = ({
         basePos: positions[idx] || { x: 2.3 + idx * 0.4, y: 0, z: (idx - 1) * 0.7 },
         hp: mob.hp,
         maxHp: mob.maxHp,
+        shield: mob.shield,
+        maxShield: mob.maxShield,
+        hasShield: (mob.shield || 0) > 0,
         dead: mob.hp <= 0,
         tier: mob.tier,
         isFrozen: mob.statuses.some((s) => s.type === 'freeze'),
@@ -987,12 +992,14 @@ export const BattleArena3D: React.FC<BattleArena3DProps> = ({
           }
         }
 
-        // Overhead compact HP Bar & Nameplate
+        // Overhead compact HP Bar, Boss Shield Bar & Nameplate
         if (!slot.dead) {
           const barW = Math.max(52, Math.min(88, drawW * 0.92));
           const barH = slot.tier === 'boss' ? 6 : 5;
           const bx = Math.round(actorP.sx - barW * 0.5);
           const by = Math.round(drawY - 12);
+          const hasBossShield = !!(slot.maxShield && slot.shield && slot.shield > 0);
+          const titleY = hasBossShield ? by - 11 : by - 5;
 
           const displayTitle =
             slot.tier === 'boss'
@@ -1004,7 +1011,7 @@ export const BattleArena3D: React.FC<BattleArena3DProps> = ({
           ctx.font = slot.tier === 'boss' ? 'bold 11px sans-serif' : '600 10px sans-serif';
           ctx.textAlign = 'center';
           ctx.fillStyle = 'rgba(10, 8, 6, 0.88)';
-          ctx.fillText(displayTitle, actorP.sx + 1, by - 4);
+          ctx.fillText(displayTitle, actorP.sx + 1, titleY + 1);
           ctx.fillStyle =
             slot.side === 'player'
               ? '#fef3d6'
@@ -1015,7 +1022,16 @@ export const BattleArena3D: React.FC<BattleArena3DProps> = ({
                   : slot.id === selId
                     ? '#fbbf24'
                     : '#f1dfc0';
-          ctx.fillText(displayTitle, actorP.sx, by - 5);
+          ctx.fillText(displayTitle, actorP.sx, titleY);
+
+          if (hasBossShield && slot.maxShield && slot.shield) {
+            const shY = by - 6;
+            const shPct = Math.max(0, Math.min(1, slot.shield / Math.max(1, slot.maxShield)));
+            ctx.fillStyle = 'rgba(8, 16, 26, 0.9)';
+            ctx.fillRect(bx - 1, shY - 1, barW + 2, 5);
+            ctx.fillStyle = '#38bdf8';
+            ctx.fillRect(bx, shY, Math.round(barW * shPct), 3);
+          }
 
           ctx.fillStyle = 'rgba(10, 8, 6, 0.85)';
           ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);

@@ -79,7 +79,33 @@ import {
 } from '../engine/gameLogic';
 import { getSpriteDataUrl } from '../engine/sprites';
 import { audio } from '../engine/audio';
-import { ArrowUpCircle, Check, Lock, LogOut, RotateCcw, Save, Shield, Sparkles, Star, Swords, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  BATTLE_ACTION_META,
+  BattleActionKey,
+  formatKeyCode,
+  KeybindConfig,
+  OVERWORLD_ACTION_META,
+  OverworldAction,
+  tryRebindKey,
+} from '../engine/keybinds';
+import {
+  ArrowUpCircle,
+  BookOpen,
+  Check,
+  Keyboard,
+  Lock,
+  LogOut,
+  RotateCcw,
+  Save,
+  Settings,
+  Shield,
+  Sparkles,
+  Star,
+  Swords,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 
 interface GameModalsProps {
   activeModal: ActiveModal;
@@ -88,6 +114,11 @@ interface GameModalsProps {
   activeChest: ChestEntity | null;
   activeNpc: NpcEntity | null;
   muted: boolean;
+  keybinds: KeybindConfig;
+  onChangeKeybinds: (next: KeybindConfig) => void;
+  onResetKeybinds: () => void;
+  onReplayTutorial: (mode: 'overworld' | 'battle') => void;
+  onRebindStateChange?: (active: boolean) => void;
   onToggleMute: () => void;
   onSave: () => void;
   onExitToTitle: (saveFirst: boolean) => void;
@@ -104,7 +135,7 @@ const STAT_META: Record<StatKey, { label: string; title: string; desc: string }>
   str: { label: 'STR', title: 'Strength', desc: 'Increases Physical ATK and melee weapon skill damage.' },
   dex: { label: 'DEX', title: 'Dexterity', desc: 'Increases Critical Rate, Critical DMG (base 125%), bow/dagger damage, and lockpicking.' },
   int: { label: 'INT', title: 'Intelligence', desc: 'Increases Magic MAG, spell power, and Max MP.' },
-  vit: { label: 'VIT', title: 'Vitality', desc: 'Increases Max HP, Armor DEF, and physical resilience.' },
+  vit: { label: 'VIT', title: 'Vitality', desc: 'Increases Max HP, Armor DEF (+1 DEF per 5 VIT), and physical resilience.' },
   agi: { label: 'AGI', title: 'Agility', desc: 'Increases Dodge chance, speed, and Max Stamina.' },
   wis: { label: 'WIS', title: 'Wisdom', desc: 'Increases MP recovery, healing power, and buff potency.' },
   luk: { label: 'LUK', title: 'Luck', desc: 'Increases Critical Rate, Critical DMG, loot drops, and crafted gear rarity.' },
@@ -178,6 +209,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
   activeChest,
   activeNpc,
   muted,
+  keybinds,
+  onChangeKeybinds,
+  onResetKeybinds,
+  onReplayTutorial,
+  onRebindStateChange,
   onToggleMute,
   onSave,
   onExitToTitle,
@@ -191,6 +227,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
 }) => {
   const [craftTab, setCraftTab] = useState<'refining' | 'smithing' | 'alchemy' | 'cooking'>('refining');
   const [jobsTab, setJobsTab] = useState<'skills' | 'passives' | 'guild'>('skills');
+  const [settingsTab, setSettingsTab] = useState<'general' | 'controls' | 'guide'>('general');
+  const [rebinding, setRebinding] = useState<
+    { context: 'overworld'; action: OverworldAction } | { context: 'battle'; action: BattleActionKey } | null
+  >(null);
+  const [rebindError, setRebindError] = useState<string | null>(null);
   const [branchFilter, setBranchFilter] = useState<'all' | SkillTreeBranch>('all');
   const [invCategory, setInvCategory] = useState<ItemFilterTab>('all');
   const [shopBuyCategory, setShopBuyCategory] = useState<ItemFilterTab>('all');
@@ -224,7 +265,42 @@ export const GameModals: React.FC<GameModalsProps> = ({
     setSettingsNotice(null);
     setConfirmExit(false);
     setConfirmReset(false);
+    setRebinding(null);
+    setRebindError(null);
   }, [activeModal, activeChest?.id, activeNpc?.id]);
+
+  useEffect(() => {
+    onRebindStateChange?.(rebinding !== null);
+  }, [rebinding, onRebindStateChange]);
+
+  useEffect(() => {
+    if (!rebinding) return;
+    const handleCapture = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === 'Escape') {
+        setRebinding(null);
+        setRebindError(null);
+        return;
+      }
+      if (['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'].includes(e.code)) {
+        return;
+      }
+      const res = tryRebindKey(keybinds, rebinding.context, rebinding.action, e.code);
+      if (res.ok && res.config) {
+        audio.uiClick();
+        onChangeKeybinds(res.config);
+        setRebinding(null);
+        setRebindError(null);
+        setSettingsNotice(`Updated control to [${formatKeyCode(e.code)}].`);
+      } else {
+        audio.error();
+        setRebindError(res.error || 'That key cannot be assigned.');
+      }
+    };
+    window.addEventListener('keydown', handleCapture, true);
+    return () => window.removeEventListener('keydown', handleCapture, true);
+  }, [rebinding, keybinds, onChangeKeybinds]);
 
   if (!activeModal) return null;
 
@@ -325,11 +401,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
     const inst = createItemInstance(templateId, 1);
     addItemToInventory(player, inst);
     audio.coin();
-    const gachaTag = isEquip
-      ? ` (${inst.gachaRollPct && inst.gachaRollPct > 0 ? `Gacha +${inst.gachaRollPct}%` : 'Base Roll'})`
-      : '';
-    setNpcNotice(`Purchased ${inst.name}${gachaTag} for ${price} Gold.`);
-    pushLog(world, `Purchased ${inst.name}${gachaTag} (-${price} Gold).`, 'loot');
+    const bonusTag =
+      isEquip && inst.gachaRollPct && inst.gachaRollPct > 0 ? ` (+${inst.gachaRollPct}%)` : '';
+    setNpcNotice(`Purchased ${inst.name}${bonusTag} for ${price} Gold.`);
+    pushLog(world, `Purchased ${inst.name}${bonusTag} (-${price} Gold).`, 'loot');
     onMutate();
   };
 
@@ -799,7 +874,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                             <span>{SLOT_LABELS[slot]}</span>
                             <div className="flex items-center gap-1.5 font-mono-num">
                               {eq && typeof eq.gachaRollPct === 'number' && eq.gachaRollPct > 0 && (
-                                <span className="text-amber-300 font-bold">Gacha +{eq.gachaRollPct}%</span>
+                                <span className="text-amber-300 font-bold">+{eq.gachaRollPct}%</span>
                               )}
                               {tpl && (
                                 <span className="text-[#b8a58a]">Lv.{tpl.minLevel || 1}</span>
@@ -950,17 +1025,15 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                     · {reqBadge}
                                   </span>
                                 )}
-                                {isEquip && typeof inst.gachaRollPct === 'number' && (
+                                {isEquip && typeof inst.gachaRollPct === 'number' && inst.gachaRollPct > 0 && (
                                   <span
                                     className={`text-[10px] font-mono-num font-bold ${
                                       inst.gachaRollPct >= 7
                                         ? 'text-amber-300'
-                                        : inst.gachaRollPct > 0
-                                          ? 'text-emerald-300'
-                                          : 'text-[#8e7c64]'
+                                        : 'text-emerald-300'
                                     }`}
                                   >
-                                    · Gacha +{inst.gachaRollPct}%
+                                    · +{inst.gachaRollPct}%
                                   </span>
                                 )}
                               </div>
@@ -1615,7 +1688,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     >
                       {RARITY_CONFIG[lastCraftedItem.rarity].label}
                       {typeof lastCraftedItem.gachaRollPct === 'number' && lastCraftedItem.gachaRollPct > 0
-                        ? ` · Gacha +${lastCraftedItem.gachaRollPct}%`
+                        ? ` · +${lastCraftedItem.gachaRollPct}%`
                         : ''}
                       {lastCraftedItem.bonusAtk ? ` · +${lastCraftedItem.bonusAtk} ATK` : ''}
                       {lastCraftedItem.bonusMag ? ` · +${lastCraftedItem.bonusMag} MAG` : ''}
@@ -1678,6 +1751,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                               {RARITY_CONFIG[rk].label.slice(0, 1)} {rates[rk]}%
                             </span>
                           ))}
+                          <span className="text-amber-300/90 ml-auto">+1-10%</span>
                         </div>
                       )}
 
@@ -1880,16 +1954,91 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </div>
           )}
 
-          {/* === WORLD MAP & MULTI-FLOOR DUNGEONS === */}
+          {/* === WORLD MAP & COMPACT UNIFIED DUNGEON DIRECTORY === */}
           {activeModal === 'worldmap' && (
             <div className="space-y-4">
+              {/* SINGLE COMPACT UNIFIED DUNGEON PANEL */}
+              {(() => {
+                const dungeonIds: RegionId[] = [
+                  'sarang_goblin',
+                  'reruntuhan_kuno',
+                  'gua_vulkanik',
+                  'gua_kristal',
+                  'benteng_tenggelam',
+                  'menara_naga',
+                  'labirin_abadi',
+                ];
+                return (
+                  <div className="bg-[#18130e] border border-[#5a4326] rounded-md overflow-hidden">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[#221911] border-b border-[#3d2f20]">
+                      <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                        Multi-Floor Dungeons (All 7 Gates · Lv. 4–50)
+                      </span>
+                      <span className="text-[10px] text-[#bda98c]">
+                        Boss every 10F · Defeat Boss to unlock next floor &amp; free Victory Chest
+                      </span>
+                    </div>
+                    <div className="divide-y divide-[#2a2117]">
+                      {dungeonIds.map((rid) => {
+                        const r = world.regions[rid];
+                        if (!r) return null;
+                        const isHere = player.regionId === rid;
+                        const minLv = r.dungeonBaseMinLevel || r.minLevel;
+                        const maxLv = r.dungeonBaseMaxLevel || r.maxLevel;
+                        const gateName =
+                          r.dungeonExitRegion && world.regions[r.dungeonExitRegion]
+                            ? world.regions[r.dungeonExitRegion].name
+                            : 'Overworld';
+                        const readinessCls =
+                          player.baseLevel < minLv
+                            ? 'text-rose-400'
+                            : player.baseLevel <= maxLv
+                              ? 'text-amber-300'
+                              : 'text-lime-400';
+                        return (
+                          <div
+                            key={rid}
+                            className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2 text-xs ${
+                              isHere ? 'bg-[#2c2114]' : 'hover:bg-[#1e1711]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-display font-bold text-[#f7ebd4] truncate">
+                                {r.dungeonName || r.name}
+                              </span>
+                              {isHere && (
+                                <span className="text-[10px] font-bold text-amber-300 px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-600/50">
+                                  Inside F{r.dungeonFloor || 1}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-3 text-[11px] font-mono-num shrink-0">
+                              <span className={`font-bold ${readinessCls}`}>
+                                Lv. {minLv}–{maxLv}
+                              </span>
+                              <span className="text-[#d4c2a3]">
+                                {r.dungeonMaxFloors || 10}F (Best F{r.dungeonHighestFloor || 1})
+                              </span>
+                              <span className="text-sky-300 font-sans hidden sm:inline">
+                                Gate: {gateName}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
 
-              {(
-                [
-                  {
-                    heading: 'Open-World Regions (19 Zones · Lv. 1–50)',
-                    isDungeonGroup: false,
-                    ids: [
+              {/* OPEN-WORLD REGIONS */}
+              <div className="space-y-2.5">
+                <div className="text-xs font-bold uppercase tracking-wider text-[#d4a24c]">
+                  Open-World Regions (19 Zones · Lv. 1–50)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {(
+                    [
                       'desa_awal',
                       'padang_rumput',
                       'pantai_karang',
@@ -1909,116 +2058,64 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       'lembah_bayangan',
                       'dataran_bintang',
                       'gerbang_kehampaan',
-                    ] as RegionId[],
-                  },
-                  {
-                    heading: 'Multi-Floor Dungeons (7 Dungeons · 10F–50F · Boss Every 10F)',
-                    isDungeonGroup: true,
-                    ids: [
-                      'sarang_goblin',
-                      'reruntuhan_kuno',
-                      'gua_vulkanik',
-                      'gua_kristal',
-                      'benteng_tenggelam',
-                      'menara_naga',
-                      'labirin_abadi',
-                    ] as RegionId[],
-                  },
-                ]
-              ).map((group) => (
-                <div key={group.heading} className="space-y-2.5">
-                  <div className="text-xs font-bold uppercase tracking-wider text-[#d4a24c]">
-                    {group.heading}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {group.ids.map((rid) => {
-                      const r = world.regions[rid];
-                      if (!r) return null;
-                      const isHere = player.regionId === rid;
-                      const totalTiles = r.width * r.height;
-                      let exploredCount = 0;
-                      r.explored.forEach((row) => row.forEach((v) => { if (v) exploredCount++; }));
-                      const pct = Math.round((exploredCount / totalTiles) * 100);
-                      const unopenedChests = r.chests.filter((c) => !c.opened).length;
-                      const minLv = r.dungeonBaseMinLevel || r.minLevel;
-                      const maxLv = r.dungeonBaseMaxLevel || r.maxLevel;
-                      const readiness = r.isSafeZone
-                        ? { label: 'Safe Zone', cls: 'text-emerald-400' }
-                        : player.baseLevel < minLv
-                          ? { label: `High Danger (Rec. Lv.${minLv}+)`, cls: 'text-rose-400' }
-                          : player.baseLevel <= maxLv
-                            ? { label: 'Matches Your Level', cls: 'text-amber-300' }
-                            : { label: 'Manageable', cls: 'text-lime-400' };
-                      const catLabel =
-                        r.dungeonCategory === 'standard'
-                          ? 'Standard'
-                          : r.dungeonCategory === 'intermediate'
-                            ? 'Mid-Tier'
-                            : r.dungeonCategory === 'high'
-                              ? 'High-Tier'
-                              : r.dungeonCategory === 'endgame'
-                                ? 'Endgame'
-                                : null;
-                      return (
-                        <div
-                          key={rid}
-                          className={`p-3.5 rounded border ${
-                            isHere ? 'bg-[#291f14] border-[#fbbf24]' : 'bg-[#1a140f] border-[#34291d]'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="font-display font-bold text-sm text-[#f4e6cc] leading-tight">
-                              {r.name}
-                            </span>
-                            {isHere ? (
-                              <span className="text-[10px] font-bold text-amber-300 shrink-0">You Are Here</span>
-                            ) : r.dungeonFloor && r.dungeonMaxFloors ? (
-                              <span className="text-[10px] font-mono-num font-bold text-amber-200 bg-[#271d12] border border-[#5a4326] px-1.5 py-0.5 rounded shrink-0">
-                                {r.dungeonMaxFloors}F{catLabel ? ` · ${catLabel}` : ''}
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="text-xs text-[#c7b394] mt-0.5">
-                            {group.isDungeonGroup && r.dungeonBaseMinLevel && r.dungeonBaseMaxLevel
-                              ? `Lv. ${r.dungeonBaseMinLevel}–${r.dungeonBaseMaxLevel} · Boss every 10F`
-                              : r.dangerLabel}
-                          </div>
-                          <div className={`text-[11px] font-semibold mt-0.5 ${readiness.cls}`}>{readiness.label}</div>
-                          <div className="mt-2 text-[11px] font-mono-num text-[#cbbba0] space-y-0.5">
-                            {group.isDungeonGroup && r.dungeonMaxFloors ? (
-                              <div>
-                                Current: F{r.dungeonFloor || 1}/{r.dungeonMaxFloors} · Best: F{r.dungeonHighestFloor || 1}
-                              </div>
-                            ) : (
-                              <div>Explored: {pct}% · Chests left: {unopenedChests}</div>
-                            )}
-                            <div>
-                              {group.isDungeonGroup
-                                ? 'Mini-Boss: Random on non-boss floors'
-                                : `Active monsters: ${r.monsters.length}`}
-                            </div>
-                          </div>
-                          <div className="mt-2 pt-2 border-t border-[#2d2319] text-[11px] text-sky-300 leading-snug">
-                            Connected:{' '}
-                            {[
-                              ...new Set(
-                                r.portals
-                                  .filter((p) => !p.floorDelta)
-                                  .map((p) => world.regions[p.targetRegion]?.name || p.label)
-                              ),
-                              ...(r.dungeonExitRegion && world.regions[r.dungeonExitRegion]
-                                ? [world.regions[r.dungeonExitRegion].name]
-                                : []),
-                            ]
-                              .filter((v, i, a) => a.indexOf(v) === i)
-                              .join(', ')}
-                          </div>
+                    ] as RegionId[]
+                  ).map((rid) => {
+                    const r = world.regions[rid];
+                    if (!r) return null;
+                    const isHere = player.regionId === rid;
+                    const totalTiles = r.width * r.height;
+                    let exploredCount = 0;
+                    r.explored.forEach((row) => row.forEach((v) => { if (v) exploredCount++; }));
+                    const pct = Math.round((exploredCount / totalTiles) * 100);
+                    const unopenedChests = r.chests.filter((c) => !c.opened).length;
+                    const readiness = r.isSafeZone
+                      ? { label: 'Safe Zone', cls: 'text-emerald-400' }
+                      : player.baseLevel < r.minLevel
+                        ? { label: `High Danger (Rec. Lv.${r.minLevel}+)`, cls: 'text-rose-400' }
+                        : player.baseLevel <= r.maxLevel
+                          ? { label: 'Matches Your Level', cls: 'text-amber-300' }
+                          : { label: 'Manageable', cls: 'text-lime-400' };
+                    return (
+                      <div
+                        key={rid}
+                        className={`p-3 rounded border ${
+                          isHere ? 'bg-[#291f14] border-[#fbbf24]' : 'bg-[#1a140f] border-[#34291d]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-display font-bold text-sm text-[#f4e6cc] leading-tight">
+                            {r.name}
+                          </span>
+                          {isHere && (
+                            <span className="text-[10px] font-bold text-amber-300 shrink-0">You Are Here</span>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
+                        <div className="text-xs text-[#c7b394] mt-0.5">{r.dangerLabel}</div>
+                        <div className={`text-[11px] font-semibold mt-0.5 ${readiness.cls}`}>{readiness.label}</div>
+                        <div className="mt-1.5 text-[11px] font-mono-num text-[#cbbba0]">
+                          Explored: {pct}% · Chests: {unopenedChests} · Foes: {r.monsters.length}
+                        </div>
+                        <div className="mt-1.5 pt-1.5 border-t border-[#2d2319] text-[10px] text-sky-300 leading-snug">
+                          Routes:{' '}
+                          {[
+                            ...new Set(
+                              r.portals
+                                .filter((p) => !p.floorDelta)
+                                .map((p) => {
+                                  const target = world.regions[p.targetRegion];
+                                  if (target?.dungeonMaxFloors) {
+                                    return `${target.dungeonName || target.name} (Lv.${target.dungeonBaseMinLevel}–${target.dungeonBaseMaxLevel})`;
+                                  }
+                                  return target?.name || p.label;
+                                })
+                            ),
+                          ].join(', ')}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
+              </div>
             </div>
           )}
 
@@ -2033,20 +2130,24 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 />
                 <div>
                   <div className="font-display text-lg font-bold text-[#fbbf24]">
-                    {activeChest.tier === 'wood'
-                      ? 'Wooden Chest'
-                      : activeChest.tier === 'bronze'
-                        ? 'Bronze Chest'
-                        : activeChest.tier === 'silver'
-                          ? 'Silver Chest'
-                          : activeChest.tier === 'gold'
-                            ? 'Golden Chest'
-                            : 'Ancient Dungeon Chest'}
+                    {activeChest.isBossReward
+                      ? `Boss Victory Chest · Floor ${activeChest.bossFloorDepth || 10}`
+                      : activeChest.tier === 'wood'
+                        ? 'Wooden Chest'
+                        : activeChest.tier === 'bronze'
+                          ? 'Bronze Chest'
+                          : activeChest.tier === 'silver'
+                            ? 'Silver Chest'
+                            : activeChest.tier === 'gold'
+                              ? 'Golden Chest'
+                              : 'Ancient Dungeon Chest'}
                   </div>
                   <div className="text-xs text-[#b8a58a]">
-                    {activeChest.locked
-                      ? `Locked (Difficulty ${activeChest.difficulty})${activeChest.trapped ? ' · Warning: Trapped!' : ''}`
-                      : 'Unlocked — ready to open!'}
+                    {activeChest.isBossReward
+                      ? 'Keyless Boss Sanctum Reward — deeper floors grant higher rarity rates!'
+                      : activeChest.locked
+                        ? `Locked (Difficulty ${activeChest.difficulty})${activeChest.trapped ? ' · Warning: Trapped!' : ''}`
+                        : 'Unlocked — ready to open!'}
                   </div>
                 </div>
               </div>
@@ -2068,7 +2169,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       }}
                       className="w-full py-2.5 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold rounded cursor-pointer"
                     >
-                      Open Wooden Chest
+                      {activeChest.isBossReward ? 'Claim Boss Victory Chest (No Key Needed)' : 'Open Chest (Free)'}
                     </button>
                   ) : (
                     <>
@@ -2350,7 +2451,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                       {tpl.critDmg ? <span>CDMG+{tpl.critDmg}%</span> : null}
                                       {tpl.maxHp ? <span>HP+{tpl.maxHp}</span> : null}
                                       {tpl.maxMp ? <span>MP+{tpl.maxMp}</span> : null}
-                                      <span className="text-amber-300/90">+0~10% Gacha</span>
+                                      <span className="text-amber-300/90">+1-10%</span>
                                     </div>
                                   ) : (
                                     <div className="text-[10px] text-[#9c8a70] truncate">{tpl.description}</div>
@@ -2502,22 +2603,59 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </div>
           )}
 
-          {/* === SETTINGS & EXIT GAME MODAL === */}
+          {/* === SETTINGS, CONTROLS & FULL GUIDE MODAL === */}
           {activeModal === 'settings' && (
-            <div className="space-y-5 max-w-xl mx-auto">
-              {/* Session Summary */}
-              <div className="p-3.5 bg-[#1a140f] border border-[#3a2d1f] rounded flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div>
-                  <div className="font-display font-bold text-sm text-[#f7ebd4]">
-                    {player.name} — {activeJob.name} (Lv.{player.baseLevel})
-                  </div>
-                  <div className="text-[#a8957a] mt-0.5">
-                    Location: {world.regions[player.regionId]?.name} · Day {world.day} · Turn {world.turn}
-                  </div>
-                </div>
-                <div className="font-mono-num text-amber-300 font-bold">
-                  {player.gold} Gold
-                </div>
+            <div className="space-y-4 max-w-2xl mx-auto">
+              {/* Settings Tabs */}
+              <div className="flex items-center gap-1.5 border-b border-[#34281b] pb-2">
+                <button
+                  onClick={() => {
+                    audio.uiClick();
+                    setSettingsTab('general');
+                    setRebinding(null);
+                    setRebindError(null);
+                  }}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold cursor-pointer transition ${
+                    settingsTab === 'general'
+                      ? 'bg-[#c88d32] text-[#140f0a]'
+                      : 'bg-[#1c1610] text-[#cbbba0] hover:bg-[#2a2016]'
+                  }`}
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  General
+                </button>
+                <button
+                  onClick={() => {
+                    audio.uiClick();
+                    setSettingsTab('controls');
+                    setRebinding(null);
+                    setRebindError(null);
+                  }}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold cursor-pointer transition ${
+                    settingsTab === 'controls'
+                      ? 'bg-[#c88d32] text-[#140f0a]'
+                      : 'bg-[#1c1610] text-[#cbbba0] hover:bg-[#2a2016]'
+                  }`}
+                >
+                  <Keyboard className="w-3.5 h-3.5" />
+                  Controls
+                </button>
+                <button
+                  onClick={() => {
+                    audio.uiClick();
+                    setSettingsTab('guide');
+                    setRebinding(null);
+                    setRebindError(null);
+                  }}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold cursor-pointer transition ${
+                    settingsTab === 'guide'
+                      ? 'bg-[#c88d32] text-[#140f0a]'
+                      : 'bg-[#1c1610] text-[#cbbba0] hover:bg-[#2a2016]'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  Guide &amp; Tutorial
+                </button>
               </div>
 
               {settingsNotice && (
@@ -2526,121 +2664,293 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 </div>
               )}
 
-              {/* Audio & Save Controls */}
-              <div className="space-y-2.5">
-                <div className="text-xs font-bold uppercase tracking-wider text-[#b79f7d]">
-                  Audio &amp; Save Data
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    onClick={() => {
-                      onToggleMute();
-                      setSettingsNotice(muted ? 'Sound effects enabled.' : 'Sound effects muted.');
-                    }}
-                    className="flex items-center justify-between px-4 py-3 bg-[#1d1711] hover:bg-[#281f17] border border-[#423324] rounded text-xs text-[#f0e2c8] cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2 font-semibold">
-                      {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
-                      Game Sound Effects
-                    </span>
-                    <span className={`font-mono-num font-bold ${muted ? 'text-rose-400' : 'text-emerald-400'}`}>
-                      {muted ? 'MUTED' : 'ON'}
-                    </span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      onSave();
-                      setSettingsNotice('Game progress saved to local storage!');
-                    }}
-                    className="flex items-center justify-center gap-2 px-4 py-3 bg-[#261d13] hover:bg-[#35281a] border border-[#6b5336] rounded text-xs font-bold text-amber-200 cursor-pointer"
-                  >
-                    <Save className="w-4 h-4 text-amber-300" />
-                    Save Game Now
-                  </button>
-                </div>
-              </div>
-
-              {/* Exit & Reset Controls */}
-              <div className="space-y-2.5 pt-2 border-t border-[#2e241a]">
-                <div className="text-xs font-bold uppercase tracking-wider text-[#b79f7d]">
-                  Exit Game
-                </div>
-
-                {!confirmExit ? (
-                  <button
-                    onClick={() => {
-                      setConfirmReset(false);
-                      setConfirmExit(true);
-                    }}
-                    className="w-full flex items-center justify-center gap-2 py-3 bg-[#2b1f15] hover:bg-[#3a2a1c] border border-[#805e32] text-[#f7ebd4] font-bold text-xs rounded cursor-pointer"
-                  >
-                    <LogOut className="w-4 h-4 text-amber-400" />
-                    Exit to Main Menu
-                  </button>
-                ) : (
-                  <div className="p-3.5 bg-[#221912] border border-[#8c6737] rounded space-y-2.5">
-                    <div className="text-xs text-[#f5e7ce] font-semibold">
-                      Save your progress before returning to the Main Menu?
+              {/* TAB 1: GENERAL */}
+              {settingsTab === 'general' && (
+                <div className="space-y-4">
+                  <div className="p-3.5 bg-[#1a140f] border border-[#3a2d1f] rounded flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-display font-bold text-sm text-[#f7ebd4]">
+                        {player.name} — {activeJob.name} (Lv.{player.baseLevel})
+                      </div>
+                      <div className="text-[#a8957a] mt-0.5">
+                        Location: {world.regions[player.regionId]?.name} · Day {world.day} · Turn {world.turn}
+                      </div>
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="font-mono-num text-amber-300 font-bold">{player.gold} Gold</div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#b79f7d]">
+                      Audio &amp; Save Data (Auto-saves every 10s &amp; after battles)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <button
-                        onClick={() => onExitToTitle(true)}
-                        className="flex-1 py-2 px-3 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-xs rounded cursor-pointer"
+                        onClick={() => {
+                          onToggleMute();
+                          setSettingsNotice(muted ? 'Sound effects enabled.' : 'Sound effects muted.');
+                        }}
+                        className="flex items-center justify-between px-4 py-3 bg-[#1d1711] hover:bg-[#281f17] border border-[#423324] rounded text-xs text-[#f0e2c8] cursor-pointer"
                       >
-                        Save &amp; Exit
+                        <span className="flex items-center gap-2 font-semibold">
+                          {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
+                          Game Sound Effects
+                        </span>
+                        <span className={`font-mono-num font-bold ${muted ? 'text-rose-400' : 'text-emerald-400'}`}>
+                          {muted ? 'MUTED' : 'ON'}
+                        </span>
                       </button>
+
                       <button
-                        onClick={() => onExitToTitle(false)}
-                        className="py-2 px-3 bg-[#2c1a17] hover:bg-[#3d231f] border border-rose-900/70 text-rose-300 font-semibold text-xs rounded cursor-pointer"
+                        onClick={() => {
+                          onSave();
+                          setSettingsNotice('Game progress saved to local storage!');
+                        }}
+                        className="flex items-center justify-center gap-2 px-4 py-3 bg-[#261d13] hover:bg-[#35281a] border border-[#6b5336] rounded text-xs font-bold text-amber-200 cursor-pointer"
                       >
-                        Exit Without Saving
-                      </button>
-                      <button
-                        onClick={() => setConfirmExit(false)}
-                        className="py-2 px-3 bg-[#1d1711] hover:bg-[#2a2118] text-[#cbbba0] text-xs rounded cursor-pointer"
-                      >
-                        Cancel
+                        <Save className="w-4 h-4 text-amber-300" />
+                        Save Game Now
                       </button>
                     </div>
                   </div>
-                )}
 
-                {!confirmReset ? (
-                  <button
-                    onClick={() => {
-                      setConfirmExit(false);
-                      setConfirmReset(true);
-                    }}
-                    className="w-full flex items-center justify-center gap-2 py-2.5 bg-[#1d1312] hover:bg-[#2b1917] border border-rose-950 text-rose-300/90 font-semibold text-xs rounded cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Delete Save &amp; Start New Character
-                  </button>
-                ) : (
-                  <div className="p-3.5 bg-[#241413] border border-rose-800/80 rounded space-y-2.5">
-                    <div className="text-xs text-rose-200 font-semibold">
-                      Warning: Your saved game will be permanently deleted and you will return to Character Creation. Continue?
-                    </div>
-                    <div className="flex gap-2">
+                  <div className="space-y-2.5 pt-2 border-t border-[#2e241a]">
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#b79f7d]">Exit Game</div>
+                    {!confirmExit ? (
                       <button
-                        onClick={onStartFreshGame}
-                        className="flex-1 py-2 px-3 bg-rose-700 hover:bg-rose-600 text-white font-bold text-xs rounded cursor-pointer"
+                        onClick={() => {
+                          setConfirmReset(false);
+                          setConfirmExit(true);
+                        }}
+                        className="w-full flex items-center justify-center gap-2 py-3 bg-[#2b1f15] hover:bg-[#3a2a1c] border border-[#805e32] text-[#f7ebd4] font-bold text-xs rounded cursor-pointer"
                       >
-                        Yes, Delete &amp; Restart
+                        <LogOut className="w-4 h-4 text-amber-400" />
+                        Exit to Main Menu
+                      </button>
+                    ) : (
+                      <div className="p-3.5 bg-[#221912] border border-[#8c6737] rounded space-y-2.5">
+                        <div className="text-xs text-[#f5e7ce] font-semibold">
+                          Save your progress before returning to the Main Menu?
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            onClick={() => onExitToTitle(true)}
+                            className="flex-1 py-2 px-3 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-xs rounded cursor-pointer"
+                          >
+                            Save &amp; Exit
+                          </button>
+                          <button
+                            onClick={() => onExitToTitle(false)}
+                            className="py-2 px-3 bg-[#2c1a17] hover:bg-[#3d231f] border border-rose-900/70 text-rose-300 font-semibold text-xs rounded cursor-pointer"
+                          >
+                            Exit Without Saving
+                          </button>
+                          <button
+                            onClick={() => setConfirmExit(false)}
+                            className="py-2 px-3 bg-[#1d1711] hover:bg-[#2a2118] text-[#cbbba0] text-xs rounded cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {!confirmReset ? (
+                      <button
+                        onClick={() => {
+                          setConfirmExit(false);
+                          setConfirmReset(true);
+                        }}
+                        className="w-full flex items-center justify-center gap-2 py-2.5 bg-[#1d1312] hover:bg-[#2b1917] border border-rose-950 text-rose-300/90 font-semibold text-xs rounded cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Delete Save &amp; Start New Character
+                      </button>
+                    ) : (
+                      <div className="p-3.5 bg-[#241413] border border-rose-800/80 rounded space-y-2.5">
+                        <div className="text-xs text-rose-200 font-semibold">
+                          Warning: Your saved game will be permanently deleted and you will return to Character Creation. Continue?
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            onClick={onStartFreshGame}
+                            className="flex-1 py-2 px-3 bg-rose-700 hover:bg-rose-600 text-white font-bold text-xs rounded cursor-pointer"
+                          >
+                            Yes, Delete &amp; Restart
+                          </button>
+                          <button
+                            onClick={() => setConfirmReset(false)}
+                            className="py-2 px-4 bg-[#1d1711] hover:bg-[#2a2118] text-[#cbbba0] text-xs rounded cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 2: CUSTOM KEYBIND CONTROLS */}
+              {settingsTab === 'controls' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-[#1a140f] border border-[#3a2d1f] rounded text-[11px] text-[#cbbba0]">
+                    <span>
+                      Click any button to rebind. Duplicate keys are blocked within the same mode, while{' '}
+                      <strong className="text-amber-300">Overworld and Battle keys may share the same key</strong> for comfort.
+                    </span>
+                    <button
+                      onClick={() => {
+                        onResetKeybinds();
+                        setRebinding(null);
+                        setRebindError(null);
+                        setSettingsNotice('Controls reset to default layout.');
+                      }}
+                      className="px-2.5 py-1 rounded bg-[#2a2016] hover:bg-[#3a2b1c] border border-[#5a4326] text-amber-200 font-semibold cursor-pointer shrink-0"
+                    >
+                      Reset Defaults
+                    </button>
+                  </div>
+
+                  {rebindError && (
+                    <div className="px-3 py-2 bg-rose-950/60 border border-rose-700/70 rounded text-xs text-rose-200 font-semibold">
+                      {rebindError}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Overworld Controls */}
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-bold uppercase tracking-wider text-amber-300 pb-1 border-b border-[#34271b]">
+                        Overworld Controls
+                      </div>
+                      <div className="space-y-1 max-h-72 overflow-y-auto pr-1">
+                        {OVERWORLD_ACTION_META.map((item) => {
+                          const isListening = rebinding?.context === 'overworld' && rebinding.action === item.action;
+                          const code = keybinds.overworld[item.action];
+                          return (
+                            <div
+                              key={item.action}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#19130e] border border-[#2f2419] rounded text-xs"
+                            >
+                              <span className="text-[#e6d7bd] truncate">{item.label}</span>
+                              <button
+                                onClick={() => {
+                                  setRebindError(null);
+                                  setRebinding(isListening ? null : { context: 'overworld', action: item.action });
+                                }}
+                                className={`min-w-[82px] px-2 py-1 rounded font-mono-num text-[11px] font-bold border cursor-pointer transition ${
+                                  isListening
+                                    ? 'bg-amber-500 text-stone-950 border-amber-300 animate-pulse'
+                                    : 'bg-[#261d14] hover:bg-[#36291c] text-amber-200 border-[#5a4326]'
+                                }`}
+                              >
+                                {isListening ? 'Press Key...' : formatKeyCode(code)}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Battle Controls */}
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-bold uppercase tracking-wider text-rose-300 pb-1 border-b border-[#34271b]">
+                        Battle Controls
+                      </div>
+                      <div className="space-y-1 max-h-72 overflow-y-auto pr-1">
+                        {BATTLE_ACTION_META.map((item) => {
+                          const isListening = rebinding?.context === 'battle' && rebinding.action === item.action;
+                          const code = keybinds.battle[item.action];
+                          return (
+                            <div
+                              key={item.action}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#19130e] border border-[#2f2419] rounded text-xs"
+                            >
+                              <span className="text-[#e6d7bd] truncate">{item.label}</span>
+                              <button
+                                onClick={() => {
+                                  setRebindError(null);
+                                  setRebinding(isListening ? null : { context: 'battle', action: item.action });
+                                }}
+                                className={`min-w-[82px] px-2 py-1 rounded font-mono-num text-[11px] font-bold border cursor-pointer transition ${
+                                  isListening
+                                    ? 'bg-amber-500 text-stone-950 border-amber-300 animate-pulse'
+                                    : 'bg-[#261d14] hover:bg-[#36291c] text-amber-200 border-[#5a4326]'
+                                }`}
+                              >
+                                {isListening ? 'Press Key...' : formatKeyCode(code)}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: COMPLETE GUIDE & TUTORIAL REPLAY */}
+              {settingsTab === 'guide' && (
+                <div className="space-y-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-[#1d1610] border border-[#5a4326] rounded">
+                    <div>
+                      <div className="font-bold text-amber-200">Interactive Tutorials</div>
+                      <div className="text-[11px] text-[#b4a186]">
+                        Replay the guided first-time popups whenever you want a quick refresher.
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => {
+                          onClose();
+                          onReplayTutorial('overworld');
+                        }}
+                        className="px-3 py-1.5 rounded bg-[#2a2016] hover:bg-[#3a2b1c] border border-[#6b5336] text-amber-200 font-semibold cursor-pointer"
+                      >
+                        Overworld Guide
                       </button>
                       <button
-                        onClick={() => setConfirmReset(false)}
-                        className="py-2 px-4 bg-[#1d1711] hover:bg-[#2a2118] text-[#cbbba0] text-xs rounded cursor-pointer"
+                        onClick={() => {
+                          onClose();
+                          onReplayTutorial('battle');
+                        }}
+                        className="px-3 py-1.5 rounded bg-[#2a1919] hover:bg-[#3d2323] border border-rose-800/70 text-rose-200 font-semibold cursor-pointer"
                       >
-                        Cancel
+                        Battle Guide
                       </button>
                     </div>
                   </div>
-                )}
-              </div>
 
-              <div className="flex justify-end">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-72 overflow-y-auto pr-1">
+                    <div className="p-3 rounded bg-[#18130e] border border-[#32261a] space-y-1">
+                      <div className="font-bold text-amber-300">1. Exploration &amp; Survival</div>
+                      <p className="text-[11px] text-[#c4b299] leading-relaxed">
+                        Walk step-by-step across 19 open-world zones (Lv. 1–50). Glowing rings mark harvestable ores, herbs, timber, and wild food. Keep Hunger &amp; Thirst above 25% to prevent ATK/MAG penalties, and rest at Campfires or Inns.
+                      </p>
+                    </div>
+                    <div className="p-3 rounded bg-[#18130e] border border-[#32261a] space-y-1">
+                      <div className="font-bold text-rose-300">2. Combat &amp; Boss Shields</div>
+                      <p className="text-[11px] text-[#c4b299] leading-relaxed">
+                        Your action executes first, followed by a 1-second delay before allies and enemies strike. Guard reduces damage by 35%, clears Stun/Freeze, and restores +10 STM &amp; +5 MP. Bosses start with a cyan Boss Shield (5%–15% Max HP) that must be broken before damaging their HP.
+                      </p>
+                    </div>
+                    <div className="p-3 rounded bg-[#18130e] border border-[#32261a] space-y-1">
+                      <div className="font-bold text-sky-300">3. Multi-Floor Dungeons</div>
+                      <p className="text-[11px] text-[#c4b299] leading-relaxed">
+                        7 dungeons span 10F to 50F. Every 10th floor houses a Floor Boss (mini-bosses roam randomly on non-boss floors). Stairs down stay locked until the Floor Boss falls — defeating it unlocks the stairs and spawns a free keyless Boss Victory Chest whose rarity improves on deeper floors.
+                      </p>
+                    </div>
+                    <div className="p-3 rounded bg-[#18130e] border border-[#32261a] space-y-1">
+                      <div className="font-bold text-emerald-300">4. Jobs, Skills &amp; Crafting</div>
+                      <p className="text-[11px] text-[#c4b299] leading-relaxed">
+                        Each Level Up grants Stat Points &amp; 1 Skill Point (up to Lv. 50). Active &amp; Passive skills scale up to Lv. 10 (unlocking the next tier requires Lv. 5 in the prior node). Craft gear, potions, and hearty meals in Crafting; forged equipment rolls bonus rarity &amp; +1-10% bonus stats.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end pt-1">
                 <button
                   onClick={onClose}
                   className="px-5 py-2 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-xs rounded cursor-pointer"

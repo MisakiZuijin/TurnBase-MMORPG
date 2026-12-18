@@ -349,12 +349,13 @@ export function getEffectiveSkill(skill: SkillDef, level: number, player?: Playe
     const baseP = skill.selfStatus.power + extra * (skill.powerPerLevel || 2);
     let finalP = baseP;
     if (skill.selfStatus.type === 'shield') {
-      finalP = Math.round(baseP + scalingStatValue * Math.max(0.5, ratio));
+      finalP = Math.round(baseP + scalingStatValue * Math.max(1.4, ratio * 1.4));
     } else if (['buff_str', 'buff_def', 'buff_int', 'buff_agi', 'rage'].includes(skill.selfStatus.type)) {
       const statPctBoost = Math.round(scalingStatValue * ratio * 0.32);
       finalP = Math.min(60, baseP + statPctBoost);
     }
-    selfStatus = { ...skill.selfStatus, power: finalP };
+    const extraTurns = skill.selfStatus.type === 'stealth' ? 0 : Math.floor(extra / 4);
+    selfStatus = { ...skill.selfStatus, turns: skill.selfStatus.turns + extraTurns, power: finalP };
   }
 
   let statusApply: { type: StatusEffectType; turns: number; power: number; chance: number } | undefined;
@@ -855,7 +856,7 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
           ? 0.85
           : 1)
   );
-  let def = Math.round(1 + lv * 0.95 + s.vit * 0.8 + equipDef);
+  let def = Math.round(4 + lv * 0.95 + Math.floor(s.vit / 5) + equipDef);
 
   // Cross-class signature passives
   if (hasPassive(player, 'knight')) def += 4;
@@ -918,7 +919,7 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
     Math.min(38, Math.round(statDodge - armorDodgePenalty + passives.dodgeChance + agiDodgeBonus))
   );
 
-  let maxHp = Math.round(44 + lv * 10 + s.vit * 4.5 + equipHp + (hasPassive(player, 'berserker') ? 10 : 0));
+  let maxHp = Math.round(117 + lv * 7 + s.vit * 4.8 + equipHp + (hasPassive(player, 'berserker') ? 10 : 0));
   let maxMp = Math.round(20 + lv * 4 + s.int * 2.2 + s.wis * 2.5 + equipMp);
   if (passives.maxHpPct) maxHp = Math.round(maxHp * (1 + passives.maxHpPct / 100));
   if (passives.maxMpPct) maxMp = Math.round(maxMp * (1 + passives.maxMpPct / 100));
@@ -1633,6 +1634,64 @@ function handleMonsterDeath(
 
   if (mob.tier === 'boss') {
     pushWorldFeed(world, `ANNOUNCEMENT: ${player.name} has vanquished ${mob.name} in ${region.name}!`);
+
+    // Dungeon Boss Floor completion: spawn a free keyless Boss Reward Chest & unlock stairs to next floor
+    if (region.dungeonMaxFloors && (region.dungeonFloor || 0) % 10 === 0) {
+      const floor = region.dungeonFloor || 10;
+      const rewardTier: ChestTier =
+        floor >= 40 ? 'ancient' : floor >= 30 ? 'gold' : floor >= 20 ? 'silver' : 'bronze';
+      const candidates: [number, number][] = [
+        [mob.x, mob.y],
+        [19, 17],
+        [20, 17],
+        [19, 15],
+        [20, 15],
+        [player.x, Math.max(2, player.y - 1)],
+      ];
+      let cx = 19;
+      let cy = 17;
+      for (const [tx, ty] of candidates) {
+        if (
+          tx > 1 && tx < region.width - 2 && ty > 1 && ty < region.height - 2 &&
+          isTileWalkable(region.tiles[ty][tx]) &&
+          !region.chests.some((c) => c.x === tx && c.y === ty) &&
+          !region.portals.some((p) => p.x === tx && p.y === ty)
+        ) {
+          cx = tx;
+          cy = ty;
+          break;
+        }
+      }
+      region.chests.push({
+        id: `ch_boss_${region.id}_f${floor}_${Date.now().toString(36)}`,
+        x: cx,
+        y: cy,
+        tier: rewardTier,
+        locked: false,
+        trapped: false,
+        opened: false,
+        difficulty: 0,
+        lootSeed: Math.floor(Math.random() * 1_000_000) + floor * 997,
+        isBossReward: true,
+        bossFloorDepth: floor,
+      });
+
+      const hasNextFloor = floor < region.dungeonMaxFloors;
+      region.portals.forEach((p) => {
+        if (p.floorDelta && p.floorDelta > 0) {
+          p.label = `Descend to Floor ${floor + 1} [UNLOCKED]`;
+        }
+      });
+
+      pushLog(
+        world,
+        hasNextFloor
+          ? `BOSS FLOOR CLEARED! A keyless Boss Victory Chest appeared in the sanctum, and the stairs to Floor ${floor + 1} are now UNLOCKED!`
+          : `FINAL DUNGEON BOSS VANQUISHED! A keyless Boss Victory Chest appeared in the sanctum!`,
+        'loot'
+      );
+      fx?.floatText(cx, cy, 'Boss Chest Appeared!', '#facc15', true);
+    }
   }
 
   return { exp: scaledBase.exp, jobExp: scaledJob.exp, gold: goldEarned, drops };
@@ -2042,8 +2101,67 @@ export function getKeyForTier(tier: ChestTier): string | null {
   }
 }
 
-function generateChestLoot(player: PlayerState, tier: ChestTier): { gold: number; items: ItemInstance[] } {
+function rollDepthScaledBossRarity(
+  luk: number,
+  floorDepth: number
+): 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' {
+  // Deeper dungeon floors gradually raise the rarity drop rates (+step every 10 floors)
+  const depthStep = Math.max(1, Math.min(5, Math.floor(floorDepth / 10)));
+  const lukBonus = Math.min(18, luk * 0.45);
+  const legRate = Math.min(34, 3 + (depthStep - 1) * 5.5 + lukBonus * 0.35);
+  const epicRate = Math.min(40, 12 + (depthStep - 1) * 6 + lukBonus * 0.5);
+  const rareRate = Math.min(42, 28 + (depthStep - 1) * 4 + lukBonus * 0.4);
+  const uncRate = 32;
+  const roll = Math.random() * 100;
+  if (roll < legRate) return 'legendary';
+  if (roll < legRate + epicRate) return 'epic';
+  if (roll < legRate + epicRate + rareRate) return 'rare';
+  if (roll < legRate + epicRate + rareRate + uncRate) return 'uncommon';
+  return 'common';
+}
+
+function generateChestLoot(player: PlayerState, chest: ChestEntity): { gold: number; items: ItemInstance[] } {
+  const tier = chest.tier;
   const goldMult = hasPassive(player, 'bard') ? 1.3 : 1.0;
+
+  if (chest.isBossReward) {
+    const depth = chest.bossFloorDepth || 10;
+    const depthStep = Math.max(1, Math.min(5, Math.floor(depth / 10)));
+    const goldBase = 110 + depth * 18 + Math.floor(Math.random() * (60 + depth * 6));
+    const gold = Math.round(goldBase * goldMult);
+
+    const bossEquipPools: Record<number, string[]> = {
+      1: ['wpn_sword_silver', 'wpn_bow_elven', 'wpn_mace_sun', 'wpn_lute_royal', 'arm_chainmail', 'helm_iron', 'boots_wind', 'acc_ring_luck'],
+      2: ['wpn_sword_silver', 'wpn_bow_elven', 'wpn_mace_sun', 'wpn_axe_obsidian', 'wpn_dagger_viper', 'arm_robe_mystic', 'boots_wind', 'acc_ring_luck'],
+      3: ['wpn_axe_obsidian', 'wpn_dagger_viper', 'wpn_staff_arcane', 'wpn_grimoire_abyss', 'wpn_hammer_titan', 'arm_plate_royal', 'helm_crown_sage'],
+      4: ['wpn_staff_arcane', 'wpn_grimoire_abyss', 'wpn_hammer_titan', 'wpn_sword_dragon', 'arm_plate_royal', 'helm_crown_sage', 'acc_amulet_dragon'],
+      5: ['wpn_sword_dragon', 'acc_amulet_dragon', 'arm_plate_royal', 'helm_crown_sage', 'wpn_staff_arcane', 'wpn_hammer_titan', 'wpn_grimoire_abyss'],
+    };
+    const supplyPool =
+      depthStep >= 4
+        ? ['pot_full_elixir', 'pot_hp_large', 'pot_mp_large', 'mat_obsidian', 'mat_mana_crystal']
+        : depthStep >= 2
+          ? ['pot_hp_large', 'pot_mp_med', 'pot_buff_str', 'mat_mana_crystal', 'food_roast']
+          : ['pot_hp_med', 'pot_mp_small', 'food_roast', 'mat_iron_ore', 'util_fire_flask'];
+
+    const eqPool = bossEquipPools[depthStep] || bossEquipPools[1];
+    const items: ItemInstance[] = [];
+    const equipCount = depthStep >= 3 ? 2 : 1;
+    for (let i = 0; i < equipCount; i++) {
+      const id = eqPool[Math.floor(Math.random() * eqPool.length)];
+      const tpl = ITEM_TEMPLATES[id];
+      if (!tpl) continue;
+      const rarity = rollDepthScaledBossRarity(player.stats.luk, depth);
+      items.push(createItemInstance(id, 1, rarity));
+    }
+    const supId = supplyPool[Math.floor(Math.random() * supplyPool.length)];
+    const supTpl = ITEM_TEMPLATES[supId];
+    if (supTpl) {
+      items.push(createItemInstance(supId, supTpl.stackable ? 2 : 1, supTpl.rarity));
+    }
+    return { gold, items };
+  }
+
   const ranges: Record<ChestTier, [number, number]> = {
     wood: [15, 35],
     bronze: [45, 90],
@@ -2132,7 +2250,7 @@ export function openChest(
 
   chest.opened = true;
   player.chestsOpened += 1;
-  const loot = generateChestLoot(player, chest.tier);
+  const loot = generateChestLoot(player, chest);
   player.gold += loot.gold;
   loot.items.forEach((it) => addItemToInventory(player, it));
 
@@ -2140,8 +2258,11 @@ export function openChest(
   fx?.vfx(chest.x, chest.y, 'chest', '#facc15', 1.3);
   fx?.floatText(chest.x, chest.y, `+${loot.gold}G`, '#facc15', true);
 
-  const itemNames = loot.items.map((i) => i.name).join(', ');
-  const msg = `Chest unlocked! Found ${loot.gold} Gold and ${itemNames}.`;
+  const itemNames = loot.items.map((i) => `${i.name} [${RARITY_CONFIG[i.rarity].label}]`).join(', ');
+  const prefix = chest.isBossReward
+    ? `Boss Victory Chest (Floor ${chest.bossFloorDepth || 10}) claimed!`
+    : 'Chest unlocked!';
+  const msg = `${prefix} Found ${loot.gold} Gold and ${itemNames}.`;
   pushLog(world, msg, 'loot');
   updateQuestProgress(player, world, 'chest', 'any_chest', 1);
   grantExperience(player, world, 15 + chest.difficulty, 10, fx);
@@ -2288,6 +2409,26 @@ export function movePlayerStep(
   // Check portal (supports open-world transitions AND dynamic 10F-50F dungeon floor transitions)
   const portal = region.portals.find((p) => p.x === nx && p.y === ny);
   if (portal) {
+    // STRICT RULE: On Dungeon Boss Floors (every 10F), descending is blocked until the Floor Boss is defeated!
+    if (
+      portal.floorDelta &&
+      portal.floorDelta > 0 &&
+      region.dungeonMaxFloors &&
+      (region.dungeonFloor || 0) % 10 === 0
+    ) {
+      const livingBoss = region.monsters.find((m) => m.tier === 'boss' && m.hp > 0);
+      if (livingBoss) {
+        audio.error();
+        fx?.floatText(player.x, player.y, 'Defeat Boss First!', '#f43f5e', true);
+        pushLog(
+          world,
+          `The stairs to Floor ${(region.dungeonFloor || 10) + 1} are sealed! Defeat ${livingBoss.name} first.`,
+          'combat'
+        );
+        return { acted: false };
+      }
+    }
+
     const nextRegion = world.regions[portal.targetRegion];
     let floorInfo: { isBossFloor: boolean; hasMiniBoss: boolean; bossName?: string; miniBossName?: string } | null = null;
     if (portal.floorDelta && nextRegion.dungeonMaxFloors) {
@@ -2887,7 +3028,19 @@ export function createBattleEncounter(
     enemies.push(extra);
   }
 
+  // Boss Base Shield: scales 5% (low-level bosses) to 15% (high/endgame bosses) of Max HP, strictly never exceeding Max HP
+  enemies.forEach((e) => {
+    if (e.tier === 'boss' && e.maxShield === undefined) {
+      const lvRatio = Math.max(0, Math.min(1, (e.level - 4) / 42));
+      const shieldPct = 0.05 + lvRatio * 0.1; // 5% to 15%
+      const maxShield = Math.min(e.maxHp, Math.max(6, Math.round(e.maxHp * shieldPct)));
+      e.maxShield = maxShield;
+      e.shield = maxShield;
+    }
+  });
+
   const enemyNames = enemies.map((e) => `${e.name} (Lv.${e.level})`).join(', ');
+  const bossWithShield = enemies.find((e) => e.tier === 'boss' && (e.shield || 0) > 0);
   const intro =
     leadMob.tier === 'boss'
       ? `BOSS ENCOUNTER (${enemies.length} Foes)! ${enemyNames} block your path!`
@@ -2899,6 +3052,25 @@ export function createBattleEncounter(
 
   pushLog(world, intro, 'combat');
 
+  const initLog: BattleLogLine[] = [makeBattleLog(intro, 'system')];
+  if (bossWithShield && bossWithShield.maxShield) {
+    const pct = Math.round((bossWithShield.maxShield / Math.max(1, bossWithShield.maxHp)) * 100);
+    initLog.push(
+      makeBattleLog(
+        `${bossWithShield.name} enters battle protected by a ${bossWithShield.maxShield} HP Boss Shield (${pct}% Max HP)!`,
+        'enemy'
+      )
+    );
+  }
+  initLog.push(
+    makeBattleLog(
+      enemies.length > 1
+        ? 'Click any enemy in the arena to switch target, or cast equipped Skills (1–6)!'
+        : 'Choose Attack, equipped Skills (1–6), Battle Items, Guard, or Flee.',
+      'system'
+    )
+  );
+
   return {
     id: `bat_${Date.now().toString(36)}`,
     regionId: player.regionId,
@@ -2906,15 +3078,9 @@ export function createBattleEncounter(
     selectedEnemyId: leadMob.id,
     round: 1,
     isGuarding: false,
-    log: [
-      makeBattleLog(intro, 'system'),
-      makeBattleLog(
-        enemies.length > 1
-          ? 'Click any enemy in the 3D arena to switch target, or cast equipped Skills (1–6)!'
-          : 'Choose Attack, equipped Skills (1–6), Battle Items, Guard, or Flee.',
-        'system'
-      ),
-    ],
+    phase: 'player_turn',
+    pendingPlayerWasHardCC: false,
+    log: initLog,
     status: 'active',
   };
 }
@@ -3148,13 +3314,36 @@ function tryApplyMobStatus(
   return { applied: false, reason: 'resist' };
 }
 
-export function executeBattleAction(
+function applyDamageToMob(
+  mob: MonsterEntity,
+  rawDmg: number
+): { shieldAbsorbed: number; hpDmg: number; shieldBroken: boolean; totalDmg: number } {
+  const dmg = Math.max(0, Math.round(rawDmg));
+  let shieldAbsorbed = 0;
+  let hpDmg = dmg;
+  let shieldBroken = false;
+
+  if (mob.shield && mob.shield > 0 && dmg > 0) {
+    shieldAbsorbed = Math.min(mob.shield, dmg);
+    mob.shield = Math.max(0, mob.shield - shieldAbsorbed);
+    hpDmg = Math.max(0, dmg - shieldAbsorbed);
+    if (mob.shield === 0) shieldBroken = true;
+  }
+
+  if (hpDmg > 0) {
+    mob.hp = Math.max(0, mob.hp - hpDmg);
+  }
+  mob.hitFlash = 1;
+  return { shieldAbsorbed, hpDmg, shieldBroken, totalDmg: dmg };
+}
+
+export function executeBattlePlayerPhase(
   player: PlayerState,
   world: WorldState,
   battle: BattleEncounter,
   action: BattleAction
 ): BattleEncounter {
-  if (battle.status !== 'active') return battle;
+  if (battle.status !== 'active' || battle.phase === 'enemy_pending') return battle;
 
   const region = world.regions[battle.regionId];
   const d = getDerivedStats(player);
@@ -3170,10 +3359,10 @@ export function executeBattleAction(
 
   let aliveEnemies = battle.enemies.filter((e) => e.hp > 0);
   if (aliveEnemies.length === 0) {
-    return { ...battle, status: 'victory', log: newLog.slice(-40) };
+    return { ...battle, status: 'victory', phase: 'player_turn', log: newLog.slice(-40) };
   }
 
-  let selectedTarget =
+  const selectedTarget =
     aliveEnemies.find((e) => e.id === (action.type === 'attack' || action.type === 'skill' || action.type === 'item' ? action.targetId : battle.selectedEnemyId)) ||
     aliveEnemies.find((e) => e.id === battle.selectedEnemyId) ||
     aliveEnemies[0];
@@ -3206,7 +3395,6 @@ export function executeBattleAction(
   const playerWasHardCC = hasStatus(player.statuses, 'stun') || hasStatus(player.statuses, 'freeze');
 
   // === 1. PLAYER ACTION PHASE ===
-  // If Stunned or Frozen, offensive Attack/Skill is disrupted (1t stagger) — Guard & Items still work to recover!
   if (playerWasHardCC && (action.type === 'attack' || action.type === 'skill')) {
     const ccName = hasStatus(player.statuses, 'freeze') ? 'Frozen' : 'Stunned';
     player.statuses = player.statuses.filter((s) => s.type !== 'stun' && s.type !== 'freeze');
@@ -3238,20 +3426,32 @@ export function executeBattleAction(
       player.statuses = player.statuses.filter((s) => s.type !== 'stealth');
     }
 
-    selectedTarget.hp = Math.max(0, selectedTarget.hp - dmg);
-    selectedTarget.hitFlash = 1;
+    const res = applyDamageToMob(selectedTarget, dmg);
     audio.slash();
     gainWeaponMastery(player, world, d.weaponType, 7);
 
-    const hits: BattleAnimHit[] = [{ targetId: selectedTarget.id, amount: dmg, isCrit }];
-    if (d.lifeStealPct > 0) {
-      const leech = Math.max(1, Math.round((dmg * d.lifeStealPct) / 100));
+    const shieldNote = res.shieldBroken
+      ? 'SHIELD BROKEN!'
+      : res.shieldAbsorbed > 0
+        ? `Shield -${res.shieldAbsorbed}`
+        : undefined;
+    const hits: BattleAnimHit[] = [
+      { targetId: selectedTarget.id, amount: dmg, isCrit, statusText: shieldNote, color: res.shieldBroken ? '#38bdf8' : undefined },
+    ];
+    if (d.lifeStealPct > 0 && res.hpDmg > 0) {
+      const leech = Math.max(1, Math.round((res.hpDmg * d.lifeStealPct) / 100));
       player.hp = Math.min(player.maxHp, player.hp + leech);
       hits.push({ targetId: 'player', amount: leech, isHeal: true, color: '#c084fc' });
     }
 
+    const shieldLog =
+      res.shieldAbsorbed > 0
+        ? res.shieldBroken
+          ? ` (SHIELD BROKEN! ${res.hpDmg > 0 ? `-${res.hpDmg} HP` : '0 HP'})`
+          : ` (absorbed by Boss Shield)`
+        : '';
     addLine(
-      `${player.name} strikes ${selectedTarget.name}${isCrit ? ` (CRIT ${d.critDamagePct}%!)` : ''} for ${dmg} damage!`,
+      `${player.name} strikes ${selectedTarget.name}${isCrit ? ` (CRIT ${d.critDamagePct}%!)` : ''} for ${dmg} damage${shieldLog}!`,
       'player'
     );
     pushEvent({
@@ -3271,16 +3471,16 @@ export function executeBattleAction(
     player.stamina = Math.min(player.maxStamina, player.stamina + 10);
     player.mp = Math.min(player.maxMp, player.mp + 5);
     audio.uiClick();
-    addLine(`${player.name} braces in Guard stance (Incoming DMG -25%, clears Stun/Freeze, +10 STM, +5 MP).`, 'player');
+    addLine(`${player.name} braces in Guard stance (Incoming DMG -35%, clears Stun/Freeze, +10 STM, +5 MP).`, 'player');
     pushEvent({
       actorSide: 'player',
       actorId: 'player',
       actorName: player.name,
-      label: 'Guard (-25% DMG)',
+      label: 'Guard (-35% DMG)',
       motion: 'guard',
       vfx: 'guard',
       color: '#38bdf8',
-      hits: [{ targetId: 'player', statusText: 'Guard -25%', color: '#38bdf8' }],
+      hits: [{ targetId: 'player', statusText: 'Guard -35%', color: '#38bdf8' }],
     });
   } else if (action.type === 'flee') {
     const lead = aliveEnemies[0];
@@ -3313,6 +3513,7 @@ export function executeBattleAction(
       return {
         ...battle,
         status: 'fled',
+        phase: 'player_turn',
         log: [...newLog, makeBattleLog('Escaped safely from battle!', 'system')].slice(-40),
       };
     } else {
@@ -3335,7 +3536,7 @@ export function executeBattleAction(
     const cd = player.cooldowns[skill.id] || 0;
     if (skillRank <= 0) {
       audio.error();
-      addLine(`${skill.name} is not unlocked yet. Learn it in the Skill Tree (K)!`, 'system');
+      addLine(`${skill.name} is not unlocked yet. Learn it in the Skill Tree!`, 'system');
       return { ...battle, log: newLog.slice(-40) };
     }
     const eff = getEffectiveSkill(skill, skillRank, player);
@@ -3420,12 +3621,16 @@ export function executeBattleAction(
       const trapMult = eff.damageMult || 0.96;
       const mobDef = getEffectiveMobDef(selectedTarget, true);
       const dmg = Math.max(8, Math.round(d.atk * trapMult + eff.statFlatBonus - mobDef * 0.42));
-      selectedTarget.hp = Math.max(0, selectedTarget.hp - dmg);
+      const res = applyDamageToMob(selectedTarget, dmg);
       const stType = eff.statusApply?.type || 'bleed';
       const stPow = eff.statusApply?.power || 6;
       const stRes = tryApplyMobStatus(selectedTarget, stType, eff.statusApply?.turns || 3, stPow, eff.statusApply?.chance || 0.75);
       const slowRes = stType !== 'slow' ? tryApplyMobStatus(selectedTarget, 'slow', 2, 1, 0.55) : { applied: false };
-      const tags = [stRes.applied ? formatStatusValue(stType, stPow) : '', slowRes.applied ? 'Slow' : ''].filter(Boolean).join(' & ');
+      const tags = [
+        res.shieldBroken ? 'SHIELD BROKEN' : res.shieldAbsorbed > 0 ? `Shield -${res.shieldAbsorbed}` : '',
+        stRes.applied ? formatStatusValue(stType, stPow) : '',
+        slowRes.applied ? 'Slow' : '',
+      ].filter(Boolean).join(' & ');
       audio.hit();
       addLine(`${skill.name} Lv.${eff.level} snares ${selectedTarget.name} for ${dmg} DMG${tags ? ` (${tags})` : ''}!`, 'player');
       skillHits.push({ targetId: selectedTarget.id, amount: dmg, statusText: tags || undefined, color: skill.color });
@@ -3434,10 +3639,11 @@ export function executeBattleAction(
       const dashMult = eff.damageMult || 0.98;
       const mobDef = getEffectiveMobDef(selectedTarget, true);
       const quickDmg = Math.max(6, Math.round(d.atk * dashMult + eff.statFlatBonus - mobDef * 0.42));
-      selectedTarget.hp = Math.max(0, selectedTarget.hp - quickDmg);
+      const res = applyDamageToMob(selectedTarget, quickDmg);
       audio.step();
-      addLine(`${skill.name} Lv.${eff.level} strikes ${selectedTarget.name} for ${quickDmg} damage!`, 'player');
-      skillHits.push({ targetId: selectedTarget.id, amount: quickDmg, color: skill.color });
+      const sTag = res.shieldBroken ? 'SHIELD BROKEN!' : res.shieldAbsorbed > 0 ? `Shield -${res.shieldAbsorbed}` : undefined;
+      addLine(`${skill.name} Lv.${eff.level} strikes ${selectedTarget.name} for ${quickDmg} damage${sTag ? ` (${sTag})` : ''}!`, 'player');
+      skillHits.push({ targetId: selectedTarget.id, amount: quickDmg, statusText: sTag, color: skill.color });
       processDeaths();
     } else if (skill.special === 'summon_skeleton') {
       const skeletons = player.allies.filter((a) => a.kind === 'skeleton');
@@ -3490,28 +3696,29 @@ export function executeBattleAction(
           const critMult = isCrit ? d.critDamagePct / 100 : 1.0;
           const mobDef = getEffectiveMobDef(mob, !isPhys);
 
-          // Stat-scaled balanced skill damage formula
           const rawAttack = baseStat * mult + eff.statFlatBonus;
           const dmg = Math.max(
             5,
             Math.round((rawAttack - mobDef * 0.5) * critMult * (0.93 + Math.random() * 0.14))
           );
-          mob.hp = Math.max(0, mob.hp - dmg);
-          mob.hitFlash = 1;
+          const res = applyDamageToMob(mob, dmg);
           hitRec.amount = dmg;
           hitRec.isCrit = isCrit;
+          if (res.shieldBroken) hitRec.statusText = 'SHIELD BROKEN!';
+          else if (res.shieldAbsorbed > 0) hitRec.statusText = `Shield -${res.shieldAbsorbed}`;
 
-          if (skill.special === 'drain') totalDrained += Math.round(dmg * 0.38);
-          if (d.lifeStealPct > 0) totalDrained += Math.max(1, Math.round((dmg * d.lifeStealPct) / 100));
+          if (skill.special === 'drain' && res.hpDmg > 0) totalDrained += Math.round(res.hpDmg * 0.38);
+          if (d.lifeStealPct > 0 && res.hpDmg > 0) totalDrained += Math.max(1, Math.round((res.hpDmg * d.lifeStealPct) / 100));
           if (skill.special === 'gold_steal') {
             const stolen = 12 + mob.level * 3 + (eff.level - 1) * 4 + Math.round(d.luk * 0.5);
             player.gold += stolen;
             addLine(`Pilfered +${stolen} Gold from ${mob.name}!`, 'loot');
-            hitRec.statusText = `+${stolen}G`;
+            hitRec.statusText = hitRec.statusText ? `${hitRec.statusText} · +${stolen}G` : `+${stolen}G`;
           }
           const scaleNote = eff.statFlatBonus > 0 && eff.scalingStat ? ` (+${eff.statFlatBonus} ${eff.scalingStat.toUpperCase()})` : '';
+          const shieldLog = res.shieldBroken ? ' [SHIELD BROKEN!]' : res.shieldAbsorbed > 0 ? ' [Boss Shield]' : '';
           addLine(
-            `${skill.name} Lv.${eff.level} hits ${mob.name}${isCrit ? ' (CRIT!)' : ''} for ${dmg} DMG${scaleNote}!`,
+            `${skill.name} Lv.${eff.level} hits ${mob.name}${isCrit ? ' (CRIT!)' : ''} for ${dmg} DMG${scaleNote}${shieldLog}!`,
             'player'
           );
         }
@@ -3580,6 +3787,7 @@ export function executeBattleAction(
       return {
         ...battle,
         status: 'fled',
+        phase: 'player_turn',
         log: [...newLog, makeBattleLog('Smoke Bomb detonated! Guaranteed 100% safe escape!', 'system')].slice(-40),
       };
     }
@@ -3591,11 +3799,13 @@ export function executeBattleAction(
       const baseDmg = Math.round(tpl.throwable.damage * (hasPassive(player, 'alchemist') ? 1.2 : 1));
       const itemHits: BattleAnimHit[] = [];
       targets.forEach((m) => {
-        m.hp = Math.max(0, m.hp - baseDmg);
+        const res = applyDamageToMob(m, baseDmg);
         const stRes = tryApplyMobStatus(m, tpl.throwable!.status, 3, 7, 0.75);
         const stVal = stRes.applied ? formatStatusValue(tpl.throwable!.status, 7) : '';
-        addLine(`${tpl.name} blasts ${m.name} (-${baseDmg} HP${stVal ? ` & ${stVal}` : ''})!`, 'player');
-        itemHits.push({ targetId: m.id, amount: baseDmg, statusText: stVal || undefined });
+        const shVal = res.shieldBroken ? 'SHIELD BROKEN' : res.shieldAbsorbed > 0 ? `Shield -${res.shieldAbsorbed}` : '';
+        const combined = [shVal, stVal].filter(Boolean).join(' · ');
+        addLine(`${tpl.name} blasts ${m.name} (-${baseDmg} DMG${combined ? ` · ${combined}` : ''})!`, 'player');
+        itemHits.push({ targetId: m.id, amount: baseDmg, statusText: combined || undefined });
       });
       pushEvent({
         actorSide: 'player',
@@ -3637,6 +3847,8 @@ export function executeBattleAction(
     return {
       ...battle,
       isGuarding: false,
+      phase: 'player_turn',
+      pendingPlayerWasHardCC: false,
       status: 'victory',
       victorySummary: totalVictory,
       lastTurnEvents: turnEvents,
@@ -3644,6 +3856,76 @@ export function executeBattleAction(
       log: [...newLog, makeBattleLog('VICTORY! All enemies have been vanquished!', 'loot')].slice(-40),
     };
   }
+
+  const nextSelected = aliveEnemies.some((e) => e.id === selectedTarget.id)
+    ? selectedTarget.id
+    : aliveEnemies[0].id;
+
+  return {
+    ...battle,
+    selectedEnemyId: nextSelected,
+    isGuarding,
+    phase: 'enemy_pending',
+    pendingPlayerWasHardCC: playerWasHardCC,
+    victorySummary: totalVictory,
+    lastTurnEvents: turnEvents,
+    turnSeq: (battle.turnSeq || 0) + 1,
+    log: newLog.slice(-40),
+  };
+}
+
+export function executeBattleEnemyPhase(
+  player: PlayerState,
+  world: WorldState,
+  battle: BattleEncounter
+): BattleEncounter {
+  if (battle.status !== 'active' || battle.phase !== 'enemy_pending') return battle;
+
+  const region = world.regions[battle.regionId];
+  const newLog = [...battle.log];
+  const turnEvents: BattleAnimEvent[] = [];
+  let evtIdx = 1;
+  const pushEvent = (evt: Omit<BattleAnimEvent, 'id'>) => {
+    turnEvents.push({ ...evt, id: `bevt_${Date.now().toString(36)}_${evtIdx++}` });
+  };
+  const addLine = (text: string, tone: BattleLogLine['tone']) => {
+    newLog.push(makeBattleLog(text, tone));
+  };
+
+  let aliveEnemies = battle.enemies.filter((e) => e.hp > 0);
+  if (aliveEnemies.length === 0) {
+    return { ...battle, status: 'victory', phase: 'player_turn', log: newLog.slice(-40) };
+  }
+
+  const selectedTarget =
+    aliveEnemies.find((e) => e.id === battle.selectedEnemyId) || aliveEnemies[0];
+
+  const totalVictory = {
+    exp: battle.victorySummary?.exp || 0,
+    jobExp: battle.victorySummary?.jobExp || 0,
+    gold: battle.victorySummary?.gold || 0,
+    drops: [...(battle.victorySummary?.drops || [])],
+  };
+
+  const processDeaths = () => {
+    battle.enemies.forEach((mob) => {
+      if (mob.hp <= 0 && region.monsters.some((rm) => rm.id === mob.id)) {
+        const reward = handleMonsterDeath(player, world, region, mob);
+        totalVictory.exp += reward.exp;
+        totalVictory.jobExp += reward.jobExp;
+        totalVictory.gold += reward.gold;
+        totalVictory.drops.push(...reward.drops);
+        addLine(`${mob.name} defeated! (+${reward.exp} EXP, +${reward.gold}G)`, 'loot');
+        if (reward.drops.length > 0) {
+          addLine(`Loot dropped: ${reward.drops.join(', ')}`, 'loot');
+        }
+      }
+    });
+    aliveEnemies = battle.enemies.filter((e) => e.hp > 0);
+  };
+
+  const isGuarding = !!battle.isGuarding;
+  const playerWasHardCC = !!battle.pendingPlayerWasHardCC;
 
   // === 2. ALLY / PARTY PHASE ===
   let allyDefensiveCover = false;
@@ -3690,9 +3972,10 @@ export function executeBattleAction(
     const tgtDef = getEffectiveMobDef(tgt, false);
     const mult = tactic === 'aggressive' ? 1.1 : tactic === 'defensive' ? 0.78 : 0.88;
     const dmg = Math.max(4, Math.round(allyAtk * mult - tgtDef * 0.48 + (Math.random() * 5 - 2)));
-    tgt.hp = Math.max(0, tgt.hp - dmg);
+    const res = applyDamageToMob(tgt, dmg);
+    const shNote = res.shieldBroken ? 'SHIELD BROKEN!' : res.shieldAbsorbed > 0 ? `Shield -${res.shieldAbsorbed}` : undefined;
     addLine(
-      `${ally.name} [${tactic === 'aggressive' ? 'Aggressive' : tactic === 'defensive' ? 'Defensive' : 'Support'}] strikes ${tgt.name} (-${dmg} HP)!`,
+      `${ally.name} [${tactic === 'aggressive' ? 'Aggressive' : tactic === 'defensive' ? 'Defensive' : 'Support'}] strikes ${tgt.name} (-${dmg} DMG${shNote ? ` · ${shNote}` : ''})!`,
       'ally'
     );
     pushEvent({
@@ -3703,7 +3986,7 @@ export function executeBattleAction(
       motion: ally.range > 1 ? 'ranged' : 'lunge',
       vfx: ally.range > 1 ? 'arrow' : 'slash',
       color: '#38bdf8',
-      hits: [{ targetId: tgt.id, amount: dmg }],
+      hits: [{ targetId: tgt.id, amount: dmg, statusText: shNote }],
     });
     processDeaths();
   }
@@ -3713,6 +3996,8 @@ export function executeBattleAction(
     return {
       ...battle,
       isGuarding: false,
+      phase: 'player_turn',
+      pendingPlayerWasHardCC: false,
       status: 'victory',
       victorySummary: totalVictory,
       lastTurnEvents: turnEvents,
@@ -3795,7 +4080,6 @@ export function executeBattleAction(
     const tpl = MONSTER_TEMPLATES[mob.templateId];
     const mobSkill = pickMonsterTacticalSkill(mob, battle.round);
 
-    // Self-buff tactical skill (e.g. Pack Howl +20% ATK, Granite Fortress +28% DEF)
     if (mobSkill && mobSkill.selfBuff && mobSkill.damageMult === 0) {
       applyStatus(mob.statuses, mobSkill.selfBuff.type, mobSkill.selfBuff.turns, mobSkill.selfBuff.power);
       const valText = formatStatusValue(mobSkill.selfBuff.type, mobSkill.selfBuff.power);
@@ -3898,13 +4182,17 @@ export function executeBattleAction(
         continue;
       }
 
-      // Armor-Piercing / Defense Ignore roll (mobs sometimes bypass % + flat player DEF!)
+      const shieldSt = player.statuses.find((s) => s.type === 'shield');
+      const hasActiveShield = !!(shieldSt && shieldSt.power > 0);
+
       const basePierceChance =
         mob.tier === 'boss' ? 0.48 : mob.tier === 'elite' ? 0.38 : 0.26;
       const archetypePierceBonus =
         (mobSkill ? 0.12 : 0) +
         (mob.ai === 'ranged' || mob.ai === 'caster' || tpl?.isUndead ? 0.06 : 0);
-      const isArmorPierce = liveD.def > 0 && Math.random() < Math.min(0.75, basePierceChance + archetypePierceBonus);
+      const isArmorPierce =
+        (liveD.def > 0 || hasActiveShield) &&
+        Math.random() < Math.min(0.75, basePierceChance + archetypePierceBonus);
 
       let piercePct = 0;
       let pierceFlat = 0;
@@ -3918,35 +4206,51 @@ export function executeBattleAction(
       }
 
       let dmg = Math.max(3, Math.round(rawOff - effectiveDef * 0.46 + (Math.random() * 4 - 2)));
-      if (isGuarding) dmg = Math.max(2, Math.round(dmg * 0.75));
+      if (isGuarding) dmg = Math.max(2, Math.round(dmg * 0.65));
       if (allyDefensiveCover) dmg = Math.max(2, Math.round(dmg * 0.88));
       if (hasPassive(player, 'knight') && mob.ai !== 'caster') {
         dmg = Math.max(2, Math.round(dmg * 0.9));
       }
 
       let blockedAll = false;
-      const shieldSt = player.statuses.find((s) => s.type === 'shield');
-      if (shieldSt && shieldSt.power > 0) {
-        const absorbed = Math.min(shieldSt.power, dmg);
-        shieldSt.power -= absorbed;
-        dmg -= absorbed;
-        if (dmg <= 0) blockedAll = true;
-        if (shieldSt.power <= 0) {
-          player.statuses = player.statuses.filter((s) => s.type !== 'shield');
+      let bypassedShield = false;
+      if (hasActiveShield && shieldSt) {
+        if (isArmorPierce) {
+          // Piercing strikes ignore player Shield and hit HP directly
+          bypassedShield = true;
+        } else {
+          const absorbed = Math.min(shieldSt.power, dmg);
+          shieldSt.power -= absorbed;
+          dmg -= absorbed;
+          if (dmg <= 0) blockedAll = true;
+          if (shieldSt.power <= 0) {
+            player.statuses = player.statuses.filter((s) => s.type !== 'shield');
+          }
         }
       }
 
       const evtHits: BattleAnimHit[] = [];
       const extraTags: string[] = [];
 
-      if (isArmorPierce && totalDefIgnored > 0) {
+      if (bypassedShield && totalDefIgnored > 0) {
+        extraTags.push(`PIERCE! BYPASSED SHIELD · -${totalDefIgnored} DEF`);
+      } else if (bypassedShield) {
+        extraTags.push('PIERCE! BYPASSED SHIELD');
+      } else if (isArmorPierce && totalDefIgnored > 0) {
         extraTags.push(`PIERCE -${totalDefIgnored} DEF`);
       }
 
       if (dmg > 0) {
         player.hp = Math.max(0, player.hp - dmg);
         audio.hit();
-        if (isArmorPierce && totalDefIgnored > 0) {
+        if (bypassedShield) {
+          const defNote =
+            totalDefIgnored > 0 ? ` & -${totalDefIgnored} DEF` : '';
+          addLine(
+            `${mob.name} lands a PIERCING ${actionLabel} (bypasses Shield${defNote}) for ${dmg} direct HP damage!`,
+            'enemy'
+          );
+        } else if (isArmorPierce && totalDefIgnored > 0) {
           addLine(
             `${mob.name} lands a PIERCING ${actionLabel} (ignores ${piercePct}% + ${pierceFlat} DEF = -${totalDefIgnored} DEF) for ${dmg} damage!`,
             'enemy'
@@ -3961,10 +4265,13 @@ export function executeBattleAction(
           evtHits.push({ targetId: mob.id, amount: mHeal, isHeal: true, color: '#c084fc' });
         }
       } else {
-        addLine(`Your Shield absorbed ${mob.name}'s ${actionLabel}!`, 'player');
+        const rem = player.statuses.find((s) => s.type === 'shield')?.power || 0;
+        addLine(
+          `Your Shield absorbed ${mob.name}'s ${actionLabel}!${rem > 0 ? ` (${rem} Shield left)` : ' (Shield broke!)'}`,
+          'player'
+        );
       }
 
-      // Disruptive MP Drain from caster/boss skills
       if (mobSkill?.drainMp && player.mp > 0) {
         const drained = Math.min(player.mp, mobSkill.drainMp);
         player.mp = Math.max(0, player.mp - drained);
@@ -3972,11 +4279,9 @@ export function executeBattleAction(
         addLine(`${mob.name}'s ${mobSkill.name} drained -${drained} MP!`, 'enemy');
       }
 
-      // Disruptive Status Effect from tactical skill OR monster's basic statusOnHit
       const statusSpec = mobSkill?.statusApply || tpl?.statusOnHit;
       if (statusSpec) {
         const isHardCC = statusSpec.type === 'stun' || statusSpec.type === 'freeze';
-        // Fair anti-stunlock: never apply Stun/Freeze if player was stunned last turn or is guarding
         const canApplyCC = !isHardCC || (!playerWasHardCC && !isGuarding && !hasStatus(player.statuses, 'stun') && !hasStatus(player.statuses, 'freeze'));
         const chance = mobSkill?.statusApply ? statusSpec.chance : statusSpec.chance * 0.72;
         if (canApplyCC && Math.random() < chance) {
@@ -3997,7 +4302,7 @@ export function executeBattleAction(
           : extraTags.length > 0
             ? extraTags.join(' · ')
             : isGuarding
-              ? 'Guard -25%'
+              ? 'Guard -35%'
               : undefined,
         color: blockedAll ? '#60a5fa' : '#f87171',
       });
@@ -4075,6 +4380,8 @@ export function executeBattleAction(
       ...battle,
       round: battle.round + 1,
       isGuarding: false,
+      phase: 'player_turn',
+      pendingPlayerWasHardCC: false,
       status: 'defeat',
       lastTurnEvents: turnEvents,
       turnSeq: (battle.turnSeq || 0) + 1,
@@ -4088,6 +4395,8 @@ export function executeBattleAction(
       ...battle,
       round: battle.round + 1,
       isGuarding: false,
+      phase: 'player_turn',
+      pendingPlayerWasHardCC: false,
       status: 'victory',
       victorySummary: totalVictory,
       lastTurnEvents: turnEvents,
@@ -4104,12 +4413,27 @@ export function executeBattleAction(
     ...battle,
     selectedEnemyId: nextSelected,
     round: battle.round + 1,
-    isGuarding,
+    isGuarding: false,
+    phase: 'player_turn',
+    pendingPlayerWasHardCC: false,
     victorySummary: totalVictory,
     lastTurnEvents: turnEvents,
     turnSeq: (battle.turnSeq || 0) + 1,
     log: newLog.slice(-40),
   };
+}
+
+export function executeBattleAction(
+  player: PlayerState,
+  world: WorldState,
+  battle: BattleEncounter,
+  action: BattleAction
+): BattleEncounter {
+  const afterPlayer = executeBattlePlayerPhase(player, world, battle, action);
+  if (afterPlayer.status === 'active' && afterPlayer.phase === 'enemy_pending') {
+    return executeBattleEnemyPhase(player, world, afterPlayer);
+  }
+  return afterPlayer;
 }
 
 export function respawnPlayerInTown(player: PlayerState, world: WorldState) {

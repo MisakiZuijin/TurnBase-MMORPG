@@ -441,8 +441,8 @@ function buildPantaiKarang(): RegionState {
     tiles,
     explored: makeExplored(false),
     portals: [
-      { id: 'p_coast_gob1', x: 0, y: 14, label: 'Enter Ironfang Goblin Warren (10F Dungeon)', targetRegion: 'sarang_goblin', targetX: 19, targetY: 2 },
-      { id: 'p_coast_gob2', x: 0, y: 15, label: 'Enter Ironfang Goblin Warren (10F Dungeon)', targetRegion: 'sarang_goblin', targetX: 20, targetY: 2 },
+      { id: 'p_coast_gob1', x: 0, y: 14, label: 'Enter Ironfang Goblin Warren (Lv. 4–10 · 10F)', targetRegion: 'sarang_goblin', targetX: 19, targetY: 2 },
+      { id: 'p_coast_gob2', x: 0, y: 15, label: 'Enter Ironfang Goblin Warren (Lv. 4–10 · 10F)', targetRegion: 'sarang_goblin', targetX: 20, targetY: 2 },
       { id: 'p_coast_m1', x: 19, y: MAP_H - 1, label: 'South to Whispering Meadows', targetRegion: 'padang_rumput', targetX: 19, targetY: 2 },
       { id: 'p_coast_m2', x: 20, y: MAP_H - 1, label: 'South to Whispering Meadows', targetRegion: 'padang_rumput', targetX: 20, targetY: 2 },
       { id: 'p_coast_snow1', x: MAP_W - 1, y: 14, label: 'East to Northern Frostlands', targetRegion: 'dataran_salju', targetX: 2, targetY: 14 },
@@ -542,8 +542,8 @@ function buildHutanKegelapan(): RegionState {
       { id: 'p_f_swamp2', x: 0, y: 15, label: 'West to Cursed Mire', targetRegion: 'rawa_terkutuk', targetX: MAP_W - 3, targetY: 15 },
       { id: 'p_f_canyon1', x: MAP_W - 1, y: 14, label: 'East to Crimson Canyon', targetRegion: 'ngarai_merah', targetX: 2, targetY: 14 },
       { id: 'p_f_canyon2', x: MAP_W - 1, y: 15, label: 'East to Crimson Canyon', targetRegion: 'ngarai_merah', targetX: 2, targetY: 15 },
-      { id: 'p_f_ruins1', x: 19, y: MAP_H - 1, label: 'Enter Ancient Ruins (Floor 1)', targetRegion: 'reruntuhan_kuno', targetX: 19, targetY: 2 },
-      { id: 'p_f_ruins2', x: 20, y: MAP_H - 1, label: 'Enter Ancient Ruins (Floor 1)', targetRegion: 'reruntuhan_kuno', targetX: 20, targetY: 2 },
+      { id: 'p_f_ruins1', x: 19, y: MAP_H - 1, label: 'Enter Ancient Ruins of Valdris (Lv. 8–16 · 10F)', targetRegion: 'reruntuhan_kuno', targetX: 19, targetY: 2 },
+      { id: 'p_f_ruins2', x: 20, y: MAP_H - 1, label: 'Enter Ancient Ruins of Valdris (Lv. 8–16 · 10F)', targetRegion: 'reruntuhan_kuno', targetX: 20, targetY: 2 },
     ],
     chests: [
       makeChest('ch_forest_1', 33, 22, 'silver', true),
@@ -954,9 +954,11 @@ export function applyDungeonFloor(
     tiles[MAP_H - 2][19] = 'stone_floor'; tiles[MAP_H - 2][20] = 'stone_floor';
     tiles[MAP_H - 3][19] = 'stone_floor'; tiles[MAP_H - 3][20] = 'stone_floor';
     const nextIsBoss = (floor + 1) % 10 === 0;
-    const downLabel = nextIsBoss
-      ? `Descend to Floor ${floor + 1} [BOSS FLOOR!]`
-      : `Descend to Floor ${floor + 1} of ${maxFloors}`;
+    const downLabel = isBossFloor
+      ? `Descend to Floor ${floor + 1} [LOCKED - Defeat Boss]`
+      : nextIsBoss
+        ? `Descend to Floor ${floor + 1} [BOSS FLOOR!]`
+        : `Descend to Floor ${floor + 1} of ${maxFloors}`;
     portals.push(
       { id: `p_${cid}_dn1`, x: 19, y: MAP_H - 1, label: downLabel, targetRegion: region.id, targetX: 19, targetY: 2, floorDelta: 1 },
       { id: `p_${cid}_dn2`, x: 20, y: MAP_H - 1, label: downLabel, targetRegion: region.id, targetX: 20, targetY: 2, floorDelta: 1 }
@@ -1159,8 +1161,8 @@ function buildRawaTerkutuk(): RegionState {
       { id: 'p_sw_ash2', x: 0, y: 15, label: 'West to Ashen Wastes', targetRegion: 'lembah_abu', targetX: MAP_W - 3, targetY: 15 },
       { id: 'p_sw_f1', x: MAP_W - 1, y: 14, label: 'East to Shadowed Woods', targetRegion: 'hutan_kegelapan', targetX: 2, targetY: 14 },
       { id: 'p_sw_f2', x: MAP_W - 1, y: 15, label: 'East to Shadowed Woods', targetRegion: 'hutan_kegelapan', targetX: 2, targetY: 15 },
-      { id: 'p_sw_volc1', x: 19, y: MAP_H - 1, label: 'Enter Ignis Volcanic Cavern (20F Dungeon)', targetRegion: 'gua_vulkanik', targetX: 19, targetY: 2 },
-      { id: 'p_sw_volc2', x: 20, y: MAP_H - 1, label: 'Enter Ignis Volcanic Cavern (20F Dungeon)', targetRegion: 'gua_vulkanik', targetX: 20, targetY: 2 },
+      { id: 'p_sw_volc1', x: 19, y: MAP_H - 1, label: 'Enter Ignis Volcanic Cavern (Lv. 16–26 · 20F)', targetRegion: 'gua_vulkanik', targetX: 19, targetY: 2 },
+      { id: 'p_sw_volc2', x: 20, y: MAP_H - 1, label: 'Enter Ignis Volcanic Cavern (Lv. 16–26 · 20F)', targetRegion: 'gua_vulkanik', targetX: 20, targetY: 2 },
     ],
     chests: [
       makeChest('ch_swamp_1', 9, 7, 'gold', true),
@@ -1349,8 +1351,8 @@ function buildGurunEmas(): RegionState {
       { id: 'p_des_mist2', x: 20, y: 0, label: 'North to Silver Mist Valley', targetRegion: 'lembah_kabut', targetX: 20, targetY: MAP_H - 3 },
       { id: 'p_des_can1', x: 0, y: 14, label: 'West to Crimson Canyon', targetRegion: 'ngarai_merah', targetX: MAP_W - 3, targetY: 14 },
       { id: 'p_des_can2', x: 0, y: 15, label: 'West to Crimson Canyon', targetRegion: 'ngarai_merah', targetX: MAP_W - 3, targetY: 15 },
-      { id: 'p_des_cit1', x: 19, y: MAP_H - 1, label: 'Enter Sunken Citadel (30F Dungeon)', targetRegion: 'benteng_tenggelam', targetX: 19, targetY: 2 },
-      { id: 'p_des_cit2', x: 20, y: MAP_H - 1, label: 'Enter Sunken Citadel (30F Dungeon)', targetRegion: 'benteng_tenggelam', targetX: 20, targetY: 2 },
+      { id: 'p_des_cit1', x: 19, y: MAP_H - 1, label: 'Enter Sunken Citadel of Malakor (Lv. 20–36 · 30F)', targetRegion: 'benteng_tenggelam', targetX: 19, targetY: 2 },
+      { id: 'p_des_cit2', x: 20, y: MAP_H - 1, label: 'Enter Sunken Citadel of Malakor (Lv. 20–36 · 30F)', targetRegion: 'benteng_tenggelam', targetX: 20, targetY: 2 },
       { id: 'p_des_crys1', x: MAP_W - 1, y: 14, label: 'East to Azure Crystal Basin', targetRegion: 'danau_kristal', targetX: 2, targetY: 14 },
       { id: 'p_des_crys2', x: MAP_W - 1, y: 15, label: 'East to Azure Crystal Basin', targetRegion: 'danau_kristal', targetX: 2, targetY: 15 },
     ],
@@ -1715,7 +1717,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
         { dir: 'W', label: 'West to Sunscorched Dunes', targetRegion: 'gurun_emas', targetX: MAP_W - 3, targetY: 14 },
         { dir: 'N', label: 'North to Emerald Canopy Wilds', targetRegion: 'hutan_zamrud', targetX: 19, targetY: MAP_H - 3 },
         { dir: 'E', label: 'East to Starfall Plateau', targetRegion: 'dataran_bintang', targetX: 2, targetY: 14 },
-        { dir: 'S', label: 'Enter Prismatic Crystal Depths (20F Dungeon)', targetRegion: 'gua_kristal', targetX: 19, targetY: 2 },
+        { dir: 'S', label: 'Enter Prismatic Crystal Depths (Lv. 24–34 · 20F)', targetRegion: 'gua_kristal', targetX: 19, targetY: 2 },
       ],
       spawnTable: ['crystal_stalker', 'prism_mage'], bossId: 'crystal_leviathan_boss', eliteId: 'prism_golem',
       chestTiers: ['ancient', 'gold', 'gold', 'ancient'],
@@ -1786,7 +1788,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
       portals: [
         { dir: 'W', label: 'West to Stormpeak Highlands', targetRegion: 'pegunungan_badai', targetX: MAP_W - 3, targetY: 14 },
         { dir: 'S', label: 'South to Crimson Bloodwood', targetRegion: 'hutan_darah', targetX: 19, targetY: 2 },
-        { dir: 'E', label: 'Enter Dragonspire Obsidian Spire (40F Dungeon)', targetRegion: 'menara_naga', targetX: 19, targetY: 2 },
+        { dir: 'E', label: 'Enter Dragonspire Obsidian Spire (Lv. 30–44 · 40F)', targetRegion: 'menara_naga', targetX: 19, targetY: 2 },
       ],
       spawnTable: ['sky_wyrmling', 'elder_wyvern'], bossId: 'obsidian_wyrm_boss', eliteId: 'drake_champion',
       chestTiers: ['ancient', 'ancient', 'ancient', 'gold'],
@@ -1838,7 +1840,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
       portals: [
         { dir: 'W', label: 'West to Starfall Plateau', targetRegion: 'dataran_bintang', targetX: MAP_W - 3, targetY: 14 },
         { dir: 'N', label: 'North to Umbral Riftlands', targetRegion: 'lembah_bayangan', targetX: 19, targetY: MAP_H - 3 },
-        { dir: 'S', label: 'Enter Abyssal Labyrinth of Eternity (50F Endgame)', targetRegion: 'labirin_abadi', targetX: 19, targetY: 2 },
+        { dir: 'S', label: 'Enter Abyssal Labyrinth of Eternity (Lv. 36–50 · 50F)', targetRegion: 'labirin_abadi', targetX: 19, targetY: 2 },
       ],
       spawnTable: ['void_knight', 'chaos_archmage'], bossId: 'eternal_sovereign_boss', eliteId: 'void_behemoth',
       chestTiers: ['ancient', 'ancient', 'ancient', 'ancient'],
