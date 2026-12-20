@@ -96,7 +96,7 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
                     </div>
                   </div>
                   <p className="text-[11px] text-stone-400 leading-relaxed">
-                    Hold or tap to step steadily tile-by-tile (Arrow keys also work). Walk into a creature to start a turn-based battle.
+                    Move freely in real time with WASD or Arrow keys. Use Left-Click (LMB) to aim and perform Basic Attacks.
                   </p>
                 </div>
 
@@ -106,7 +106,7 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
                     <KeyBadge code={ow.interact} />
                   </div>
                   <p className="text-[11px] text-stone-400 leading-relaxed">
-                    Press within 1 tile around you to talk to villagers, shops, Guild Masters, open chests, or gather glowing resource nodes (otherwise passes 1 turn).
+                    Press SPACE near villagers, shops, Guild Masters, chests, or glowing ore &amp; herb nodes to interact, mine, or harvest.
                   </p>
                 </div>
 
@@ -287,11 +287,11 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
                   <Shield className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
                   <div className="space-y-0.5 flex-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-sky-200">Guard</span>
-                      <KeyBadge code={bt.guard} />
+                      <span className="text-xs font-bold text-sky-200">Block System (Passive)</span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-900/60 text-sky-200 border border-sky-700/50">BLK %</span>
                     </div>
                     <p className="text-[11px] text-stone-400">
-                      Reduces incoming enemy damage by <span className="text-sky-300 font-semibold">35%</span>, clears Stun/Freeze, and restores +10 STM &amp; +5 MP.
+                      Sub-weapons with <span className="text-sky-300 font-semibold">Block Rate</span> passively trigger a Block that reduces incoming enemy damage by <span className="text-sky-200 font-semibold">45%</span>.
                     </p>
                   </div>
                 </div>
@@ -327,16 +327,16 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
               <div className="text-xs text-stone-300 leading-relaxed flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
                 <span>
-                  Beware of <span className="text-rose-300 font-semibold">dangerous enemy attacks</span>! Reading enemy threats lets you Guard, heal, or break targets before lethal hits land.
+                  Beware of <span className="text-rose-300 font-semibold">dangerous enemy attacks</span>! Equipping Block Rate sub-weapons, shields, and potions helps you survive lethal hits.
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="p-3 rounded-xl bg-rose-950/35 border border-rose-600/50 flex items-start gap-2.5">
                   <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                   <div className="space-y-1 flex-1">
-                    <span className="text-xs font-bold text-rose-200">Piercing Strikes (PIERCE)</span>
+                    <span className="text-xs font-bold text-rose-200">Block &amp; Shield Defense</span>
                     <p className="text-[11px] text-stone-300 leading-relaxed">
-                      Ignores <span className="text-amber-300 font-semibold">25%–45% + flat DEF</span> (stronger on Elites &amp; Bosses). Against a Player Shield, only <span className="text-cyan-300 font-semibold">50%</span> is absorbed by Shield — the remaining <span className="text-rose-300 font-semibold">50% pierces directly to HP</span>! Guard (-35% DMG) still reduces total damage.
+                      Defensive sub-weapons grant <span className="text-sky-300 font-semibold">Block Rate</span> — when Block triggers, incoming damage is reduced by <span className="text-sky-200 font-semibold">45%</span> before hitting your active Shield or HP!
                     </p>
                   </div>
                 </div>
@@ -344,9 +344,9 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
                 <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-600/50 flex items-start gap-2.5">
                   <Skull className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                   <div className="space-y-1 flex-1">
-                    <span className="text-xs font-bold text-amber-200">Boss Arts &amp; Elite Arts</span>
+                    <span className="text-xs font-bold text-amber-200">Boss &amp; Elite Barrages</span>
                     <p className="text-[11px] text-stone-300 leading-relaxed">
-                      Bosses unleash signature <span className="text-rose-300 font-semibold">BOSS ARTS</span> every 2nd round and Elites strike with <span className="text-amber-300 font-semibold">ELITE ARTS</span> every 3rd round. These heavy/AoE strikes <span className="text-rose-200 font-semibold">cannot be dodged</span> — Guard or heal before those rounds!
+                      Bosses and Elites unleash high-speed multi-projectile volleys, radial novas, and heavy slams. Keep moving, use Block sub-weapons, and heal before lethal combos!
                     </p>
                   </div>
                 </div>
@@ -356,7 +356,7 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
                   <div className="space-y-1 flex-1">
                     <span className="text-xs font-bold text-sky-200">Stun, Freeze &amp; Debuffs</span>
                     <p className="text-[11px] text-stone-300 leading-relaxed">
-                      <span className="text-sky-300 font-semibold">Stun/Freeze</span> skip your turn — press <span className="text-sky-200 font-semibold">Guard</span> to block &amp; clear them. Watch out for <span className="text-amber-300 font-semibold">Armor Break</span> (-DEF), <span className="text-purple-300 font-semibold">Curse</span> (-ATK/MAG), and <span className="text-orange-300 font-semibold">Bleed / Poison / Burn</span> damage over time.
+                      Watch out for <span className="text-sky-300 font-semibold">Stun/Freeze</span>, <span className="text-amber-300 font-semibold">Armor Break</span> (-DEF), <span className="text-purple-300 font-semibold">Curse</span> (-ATK/MAG), and <span className="text-orange-300 font-semibold">Bleed / Poison / Burn</span> damage over time.
                     </p>
                   </div>
                 </div>

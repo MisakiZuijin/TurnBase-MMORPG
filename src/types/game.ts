@@ -12,25 +12,36 @@ export type JobId =
   | 'blacksmith'
   | 'bard';
 
+export type WeaponHandedness = '1H' | '2H';
+
 export type WeaponType =
   | 'sword'
+  | 'greatsword'
+  | 'hatchet'
   | 'axe'
+  | 'hand_crossbow'
   | 'bow'
   | 'dagger'
+  | 'katana'
+  | 'wand'
   | 'staff'
   | 'mace'
   | 'hammer'
   | 'grimoire'
-  | 'lute';
+  | 'scythe'
+  | 'rapier'
+  | 'lute'
+  | 'spear';
 
 export type StatKey = 'str' | 'dex' | 'int' | 'vit' | 'agi' | 'wis' | 'luk';
 
-export type LifeSkillKey = 'cooking' | 'alchemy' | 'lockpicking' | 'smithing' | 'foraging';
+export type LifeSkillKey = 'cooking' | 'alchemy' | 'lockpicking' | 'smithing' | 'foraging' | 'mining';
 
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
 
 export type ItemCategory =
   | 'weapon'
+  | 'subWeapon'
   | 'helm'
   | 'armor'
   | 'boots'
@@ -40,9 +51,23 @@ export type ItemCategory =
   | 'drink'
   | 'key'
   | 'material'
-  | 'utility';
+  | 'utility'
+  | 'bag';
 
-export type EquipSlot = 'weapon' | 'helm' | 'armor' | 'boots' | 'accessory';
+export type EquipSlot = 'weapon' | 'subWeapon' | 'helm' | 'armor' | 'boots' | 'accessory' | 'bag';
+
+export type SubWeaponKind = 'offensive' | 'light_parry' | 'medium_guard' | 'heavy_shield';
+
+export type SubWeaponSpecial =
+  | 'bleed'
+  | 'armor_shred'
+  | 'curse'
+  | 'bonus_heal'
+  | 'gold_luck'
+  | 'mp_spark'
+  | 'poison_coat'
+  | 'counter_bash'
+  | 'crit_focus';
 
 export type RegionId =
   | 'desa_awal'
@@ -92,10 +117,14 @@ export type StatusEffectType =
   | 'curse'
   | 'armor_break';
 
+export type BuffSource = 'skill' | 'potion' | 'food' | 'partyAura';
+
 export interface ActiveStatus {
   type: StatusEffectType;
   turns: number;
   power: number;
+  source?: BuffSource;
+  sourceSkillId?: string;
 }
 
 export interface Stats {
@@ -134,12 +163,16 @@ export interface SkillDef {
   dmgMultPerLevel?: number;
   damageType?: 'physical' | 'magic' | 'holy' | 'poison' | 'fire' | 'ice' | 'lightning' | 'dark';
   scalingStat?: StatKey;
+  secondaryScalingStat?: StatKey;
   scalingRatio?: number;
+  bonusCritChance?: number;
   healAmount?: number;
   healPerLevel?: number;
   powerPerLevel?: number;
   statusApply?: { type: StatusEffectType; turns: number; power: number; chance: number };
+  secondaryStatusApply?: { type: StatusEffectType; turns: number; power: number; chance: number };
   selfStatus?: { type: StatusEffectType; turns: number; power: number };
+  secondarySelfStatus?: { type: StatusEffectType; turns: number; power: number };
   special?:
     | 'knockback'
     | 'backstab'
@@ -217,6 +250,9 @@ export interface JobDef {
   preferredArmorClasses: ArmorClass[];
   baseStats: Stats;
   baseDef: number;
+  baseSpeed: number;
+  maxHungerBonus: number;
+  maxThirstBonus: number;
   growth: Partial<Stats>;
   starterWeaponId: string;
   accentColor: string;
@@ -224,6 +260,44 @@ export interface JobDef {
   skills: SkillDef[];
   passive: PassiveDef;
   selectablePassives: SelectablePassiveDef[];
+}
+
+export interface JobAdvancementBranch {
+  id: string;
+  parentJobId: JobId;
+  parentTier2Id?: string;
+  tier: 2 | 3;
+  name: string;
+  title: string;
+  description: string;
+  accentColor: string;
+  unlockLevel: number;
+  isHidden?: boolean;
+  statBonuses: Partial<Stats>;
+  passiveBonusText: string;
+  bonusSkills: SkillDef[];
+}
+
+export interface JobProfileState {
+  baseLevel: number;
+  baseExp: number;
+  baseNextExp: number;
+  jobLevel: number;
+  jobExp: number;
+  jobNextExp: number;
+  statAllocation: Stats;
+  statPoints: number;
+  skillPoints: number;
+  skillLevels: Record<string, number>;
+  equippedSkillIds: string[];
+  unlockedPassiveIds: string[];
+  passiveLevels: Record<string, number>;
+  equippedPassiveIds: string[];
+  tier2BranchId?: string;
+  tier3BranchId?: string;
+  tier2TrialPassed?: boolean;
+  tier3TrialPassed?: boolean;
+  initialized: boolean;
 }
 
 export interface MonsterSkillDef {
@@ -236,6 +310,7 @@ export interface MonsterSkillDef {
   isAoe?: boolean;
   statusApply?: { type: StatusEffectType; turns: number; power: number; chance: number };
   selfBuff?: { type: StatusEffectType; turns: number; power: number };
+  selfShieldPct?: number; // Grants an active HP-absorbing Shield (% of mob maxHp)
   drainMp?: number;
   lifestealPct?: number;
 }
@@ -266,7 +341,15 @@ export interface ItemTemplate {
   minLevel?: number; // Grade Lv required to equip
   requiredSkillLevel?: number; // Weapon Mastery Lv (weapons) or Job Lv (armor) required to unlock/equip
   armorClass?: ArmorClass; // For job armor compatibility/penalty
+  recommendedJobs?: JobId[]; // Specific Jobs this armor set is tailored for (100% stats; others get -40% armor effects)
   weaponType?: WeaponType;
+  handed?: WeaponHandedness; // '1H' (allows Sub-Weapon) or '2H' (higher power/reach, occupies both hands)
+  subWeaponKind?: SubWeaponKind;
+  allowedJobs?: JobId[];
+  guardRate?: number;        // 0% offensive, 7-9% light/parry, 11-14% medium, 18-22% heavy shield
+  followUpChance?: number;   // 0..65% chance to trigger a separate follow-up strike after main attack
+  followUpMult?: number;     // 0.30..0.60 separate damage formula multiplier
+  followUpSpecial?: SubWeaponSpecial;
   range?: number;
   atk?: number;
   mag?: number;
@@ -291,6 +374,7 @@ export interface ItemTemplate {
   };
   utilityAction?: 'smoke_bomb' | 'return_scroll' | 'lockpick';
   keyTier?: ChestTier;
+  bagSlots?: number; // Number of inventory slots granted when equipped in the Bag slot
 }
 
 export interface ItemInstance {
@@ -307,7 +391,9 @@ export interface ItemInstance {
   bonusCritDmg?: number;
   bonusMaxHp?: number;
   bonusMaxMp?: number;
-  gachaRollPct?: number; // 0..10% random bonus roll from base stats
+  gachaRollPct?: number; // Grade-scaled bonus roll % (Grade 1: 1-10%, +2% per grade)
+  rarityAllStatPct?: number; // 0/10/20/30/40% all-stat bonus from rarity
+  gearGrade?: number; // 1..10 based on Lv 1..50 bracket
   enchantLevel?: number; // 0..10 Blacksmith enchantment tier
   durability?: number;
   maxDurability?: number;
@@ -347,14 +433,40 @@ export interface ChestEntity {
   bossFloorDepth?: number; // Dungeon floor depth boosting rarity drop rates
 }
 
+export type ResourceNodeKind =
+  | 'berry'
+  | 'herb'
+  | 'swamp_herb'
+  | 'ore'
+  | 'obsidian_ore'
+  | 'ore_copper'
+  | 'ore_iron'
+  | 'ore_silver'
+  | 'ore_gold'
+  | 'ore_mithril'
+  | 'ore_adamantite'
+  | 'herb_bush'
+  | 'berry_bush'
+  | 'alch_bush'
+  | 'rare_bush';
+
 export interface ResourceNode {
   id: string;
   x: number;
   y: number;
-  kind: 'berry' | 'herb' | 'swamp_herb' | 'ore' | 'obsidian_ore';
+  kind: ResourceNodeKind;
   name: string;
   itemId: string;
   depletedTurns: number;
+  nodeCategory?: 'ore' | 'bush';
+  tier?: 1 | 2 | 3 | 4 | 5;
+  charges?: number;        // Remaining mine/harvest charges currently available (0..maxCharges)
+  maxCharges?: number;     // Maximum charges determined by node rarity/tier (2..5)
+  nextChargeAt?: number;   // Real-time Unix ms timestamp when +1 charge recovers (30s per charge)
+  regenAt?: number;        // Legacy timestamp kept for save compatibility
+  regenDurationMs?: number; // Legacy duration kept for save compatibility
+  secondaryItemId?: string; // Optional bonus material/berry drop on harvest
+  isProcedural?: boolean;  // Random per-region spawn
 }
 
 export interface TorchProp {
@@ -413,23 +525,77 @@ export interface MonsterEntity {
   ai: MonsterAI;
   hp: number;
   maxHp: number;
-  shield?: number; // Base Boss Shield (5%–15% of maxHp depending on Boss tier/level)
+  shield?: number; // Innate Base Shield (Boss/Mini-Boss base shield regenerates 5% of maxShield; opening guard)
   maxShield?: number;
+  skillShield?: number; // Active Shield granted by Shield Skills — CANNOT regenerate!
+  maxSkillShield?: number;
   atk: number;
   mag: number;
   def: number;
   agi: number;
   range: number;
   isUndead?: boolean;
+  behavior?: 'aggressive' | 'passive';
+  aggroRange?: number;
+  leashRange?: number;
   statuses: ActiveStatus[];
   alerted: boolean;
   skillCooldown: number;
+  specialSkillCd?: number;
+  attackCd?: number;
+  windupTimer?: number;
+  lungeTimer?: number;
+  lungeVx?: number;
+  lungeVy?: number;
+  lungeNoHit?: boolean;
+  castSkill?: {
+    kind: 'boss_nova' | 'boss_barrage' | 'boss_charge' | 'elite_barrage' | 'elite_slam';
+    label: string;
+    shape: 'circle' | 'fan' | 'lane';
+    castRemaining: number;
+    castTotal: number;
+    angle: number;
+    range: number;
+    spreadDeg?: number;
+    laneWidth?: number;
+    projCount?: number;
+    color: string;
+  };
+  reaggroLock?: number;
+  shieldRegenAccum?: number;
+  dotAccum?: number;
+  wanderTimer?: number;
+  wanderDx?: number;
+  wanderDy?: number;
+  returningHome?: boolean;
+  isTrainingDummy?: boolean;
+  dummyTotalDmg?: number;
+  dummyHitCount?: number;
+  dummyFirstHitAt?: number;
+  dummyLastHitAt?: number;
+  dummyTierIndex?: number;
   hitFlash: number;
   homeX: number;
   homeY: number;
+  guildTrial?: {
+    jobId: JobId;
+    tier: 2 | 3;
+    examinerName: string;
+  };
 }
 
-export type NpcRole = 'innkeeper' | 'guild_master' | 'blacksmith' | 'merchant' | 'equip_merchant' | 'adventurer' | 'quest_board';
+export type NpcRole =
+  | 'innkeeper'
+  | 'guild_master'
+  | 'blacksmith'
+  | 'merchant'
+  | 'equip_merchant'
+  | 'adventurer'
+  | 'quest_board'
+  | 'storage'
+  | 'training_dummy'
+  | 'mercenary_guild'
+  | 'tavern_keeper';
 
 export type PartyTactic = 'aggressive' | 'defensive' | 'support';
 
@@ -462,6 +628,8 @@ export interface AllyEntity {
   kind: 'party_npc' | 'skeleton';
   jobId?: JobId;
   tactic?: PartyTactic;
+  level?: number;
+  upgradeRank?: number;
   x: number;
   y: number;
   hp: number;
@@ -472,6 +640,7 @@ export interface AllyEntity {
   turnsRemaining?: number; // for summons
   statuses: ActiveStatus[];
   skillCooldowns?: Record<string, number>;
+  attackCd?: number;
   hitFlash: number;
 }
 
@@ -527,6 +696,7 @@ export interface BattleEncounter {
   id: string;
   regionId: RegionId;
   enemies: MonsterEntity[];
+  initialEnemyCount: number; // Captured at encounter start; === 1 grants Solo Initial Encounter ATK bonus
   selectedEnemyId: string;
   round: number;
   isGuarding: boolean;
@@ -538,6 +708,11 @@ export interface BattleEncounter {
   pendingEnemyQueue?: string[];
   pendingAllyDefensiveCover?: boolean;
   swiftGauge?: number; // 0..100 fills by +SPD per turn for a bonus Swift Turn
+  guildTrial?: {
+    jobId: JobId;
+    tier: 2 | 3;
+    examinerName: string;
+  };
   status: 'active' | 'victory' | 'fled' | 'defeat';
   victorySummary?: {
     exp: number;
@@ -591,8 +766,10 @@ export interface RegionState {
   traps: GroundTrap[];
   spawnTable: string[];
   bossTemplateId?: string;
+  bossRespawnAt?: number; // Unix ms timestamp when a defeated overworld map boss will respawn at a random tile
   maxMonsters: number;
   respawnTimer: number;
+  proceduralResourcesSeeded?: boolean;
 }
 
 export interface Quest {
@@ -636,14 +813,17 @@ export interface PlayerState {
   regionId: RegionId;
   activeJob: JobId;
   unlockedJobs: JobId[];
-  baseLevel: number;
+  mainLevel: number;        // Global Main Level (never reset on job switch)
+  mainExp: number;
+  mainNextExp: number;
+  baseLevel: number;        // Active Job's Base Level (stored per job in jobData)
   baseExp: number;
   baseNextExp: number;
   statPoints: number;
   skillPoints: number;
   skillLevels: Record<string, number>;
-  equippedSkillIds: string[]; // up to 6 active battle skills equipped from the 15-skill tree
-  unlockedPassiveIds: string[]; // selectable passives unlocked with SP
+  equippedSkillIds: string[]; // up to 6 active battle skills equipped from the active job's tree
+  unlockedPassiveIds: string[]; // selectable passives unlocked with SP (job-locked)
   passiveLevels: Record<string, number>; // Lv.1..10 level per unlocked selectable passive
   equippedPassiveIds: string[]; // up to 4 active selectable passives equipped
   stats: Stats;
@@ -653,23 +833,41 @@ export interface PlayerState {
   maxMp: number;
   stamina: number;
   maxStamina: number;
-  hunger: number; // 0-100
-  thirst: number; // 0-100
+  hunger: number;           // 0..maxHunger
+  maxHunger: number;
+  thirst: number;           // 0..maxThirst
+  maxThirst: number;
   gold: number;
   jobProgress: Record<JobId, JobProgress>;
-  equippedPassives: JobId[]; // max 3 cross-class signature passives
+  jobData: Record<JobId, JobProfileState>;
+  equippedPassives: JobId[]; // max 3 cross-class innate passives (50% effect when not active job)
   weaponMastery: Record<WeaponType, SkillMastery>;
   lifeSkills: Record<LifeSkillKey, SkillMastery>;
   equipment: Partial<Record<EquipSlot, ItemInstance>>;
   inventory: ItemInstance[];
+  storage: ItemInstance[];   // Town Warehouse / Storage vault
   quickSlots: (string | null)[]; // 4 quick consumable item templateIds
   cooldowns: Record<string, number>;
+  buffPostCooldowns: Record<string, number>; // Post-expiry buff recast cooldowns (1-2 turns)
   statuses: ActiveStatus[];
   allies: AllyEntity[];
   quests: Quest[];
   killsTotal: number;
   chestsOpened: number;
   hitFlash: number;
+  attackCd?: number;
+  lastCombatAt?: number; // performance.now() or Date.now() timestamp of last combat hit dealt/received
+  portalCooldownUntil?: number;
+  townIntroSeen?: boolean;
+}
+
+export interface LevelUpBannerEvent {
+  id: string;
+  kind: 'base' | 'job';
+  level: number;
+  label: string;
+  subtitle: string;
+  createdAt: number;
 }
 
 export interface LogEntry {
@@ -684,6 +882,8 @@ export interface WorldState {
   day: number;
   hour: number; // 0..23
   minute: number; // 0..59
+  second?: number; // 0..59 (advances at 6 in-game seconds per 1 real second)
+  worldSeconds?: number;
   regions: Record<RegionId, RegionState>;
   guildBoardQuests: Quest[];
   worldFeed: LogEntry[];
@@ -736,6 +936,7 @@ export interface CraftingRecipe {
   station: 'refining' | 'cooking' | 'alchemy' | 'smithing';
   requiredLifeSkill: LifeSkillKey;
   minSkillLevel: number;
+  minBaseLevel?: number;
   requiresCampfireOrTown?: boolean;
   craftTier?: 1 | 2 | 3;
   outputItemId: string;

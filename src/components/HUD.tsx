@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActiveModal,
+  LevelUpBannerEvent,
   PlayerState,
   SkillDef,
   WorldState,
@@ -9,14 +10,23 @@ import { JOBS } from '../data/jobs';
 import { ITEM_TEMPLATES } from '../data/items';
 import {
   countItem,
+  formatCountdownMmSs,
   formatStatusBadge,
+  getBaseNextExp,
   getDerivedStats,
+  getEffectiveSkill,
   getEquippedBattleSkills,
+  getInventoryMaxSlots,
+  getResourceChargeStatus,
+  getResourceRegenRemainingSec,
   getSkillLevel,
+  isResourceReady,
   MAX_EQUIPPED_SKILLS,
   MAX_PLAYER_LEVEL,
   STATUS_LABELS,
 } from '../engine/gameLogic';
+import { getPlayerRegenState } from '../engine/realtimeEngine';
+import { isOreNodeKind } from '../data/balanceConfig';
 import { renderMinimap } from '../engine/renderer';
 import { getSpriteDataUrl } from '../engine/sprites';
 import { KeybindConfig, formatKeyCode } from '../engine/keybinds';
@@ -24,21 +34,31 @@ import {
   Backpack,
   BookOpen,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Coins,
   Compass,
   Droplets,
+  Flag,
   Flame,
   Hammer,
-  Hourglass,
+  Hand,
+  HeartPulse,
   Map as MapIcon,
+  Menu,
+  Pickaxe,
+  Save,
   ScrollText,
   Settings,
-  Sparkles,
+  SlidersHorizontal,
+  Sprout,
+  Swords,
+  Trash2,
   User,
   Utensils,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 
 interface HUDProps {
@@ -46,17 +66,23 @@ interface HUDProps {
   world: WorldState;
   muted: boolean;
   keybinds: KeybindConfig;
+  levelUpBanner?: LevelUpBannerEvent | null;
   targetingSkill: SkillDef | null;
   targetingThrowableId: string | null;
   onToggleMute: () => void;
   onSave: () => void;
   onOpenModal: (m: ActiveModal) => void;
+  onBasicAttack: () => void;
   onSelectSkill: (skill: SkillDef) => void;
   onUseQuickSlot: (templateId: string) => void;
+  onAssignQuickSlot?: (slotIdx: number, templateId: string | null) => void;
+  onSwapQuickSlots?: (fromIdx: number, toIdx: number) => void;
   onCancelTarget: () => void;
   onWaitTurn: () => void;
   onRestCampfire: () => void;
 }
+
+type LogViewMode = 'closed' | 'compact' | 'expanded';
 
 function getTimeOfDayLabel(hour: number): string {
   if (hour >= 5 && hour < 10) return 'Morning';
@@ -70,64 +96,113 @@ export const HUD: React.FC<HUDProps> = ({
   world,
   muted,
   keybinds,
+  levelUpBanner,
   targetingSkill,
   targetingThrowableId,
   onToggleMute,
+  onSave,
   onOpenModal,
+  onBasicAttack,
+  onSelectSkill,
   onUseQuickSlot,
+  onAssignQuickSlot,
+  onSwapQuickSlots,
   onCancelTarget,
   onWaitTurn,
   onRestCampfire,
 }) => {
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [minimapOpen, setMinimapOpen] = useState<boolean>(true);
   const [logTab, setLogTab] = useState<'action' | 'world'>('action');
-  const [logExpanded, setLogExpanded] = useState<boolean>(true);
+  const [logMode, setLogMode] = useState<LogViewMode>('compact');
+  const [quickEditMode, setQuickEditMode] = useState<boolean>(false);
+  const [pickerSlotIdx, setPickerSlotIdx] = useState<number | null>(null);
+  const [dragSlotIdx, setDragSlotIdx] = useState<number | null>(null);
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
+
   const region = world.regions[player.regionId];
   const job = JOBS[player.activeJob];
-  const jobProg = player.jobProgress[player.activeJob];
+  const jobProg = player.jobProgress[player.activeJob] || { level: 1, exp: 0, nextExp: 80 };
   const derived = getDerivedStats(player);
   const ow = keybinds.overworld;
+  const bt = keybinds.battle;
   const quickSlotKeyCodes = [ow.quickSlot1, ow.quickSlot2, ow.quickSlot3, ow.quickSlot4];
+  const skillKeyCodes = [bt.skill1, bt.skill2, bt.skill3, bt.skill4, bt.skill5, bt.skill6];
 
   useEffect(() => {
-    if (minimapRef.current) {
+    if (minimapOpen && minimapRef.current) {
       renderMinimap(minimapRef.current, region, player);
     }
-  }, [region, player, world.turn]);
+  }, [region, player, player.x, player.y, world.turn, minimapOpen]);
 
-  const timeStr = `${String(world.hour).padStart(2, '0')}:${String(world.minute).padStart(2, '0')}`;
-  const isNearCampfire =
-    region.isSafeZone ||
-    region.torches.some((t) => t.kind === 'campfire' && Math.hypot(t.x - player.x, t.y - player.y) <= 3);
+  const timeStr = `${String(world.hour).padStart(2, '0')}:${String(world.minute).padStart(2, '0')}:${String(world.second || 0).padStart(2, '0')}`;
+  const regenState = getPlayerRegenState(player, region);
+  const isNearCampfire = regenState.nearCampfire;
 
   const isOneTileAway = (x: number, y: number) =>
-    Math.max(Math.abs(x - player.x), Math.abs(y - player.y)) <= 1;
+    Math.hypot(x - player.x, y - player.y) <= 1.75;
   const nearbyNpc = region.npcs.find((n) => isOneTileAway(n.x, n.y));
   const nearbyChest = !nearbyNpc ? region.chests.find((c) => !c.opened && isOneTileAway(c.x, c.y)) : undefined;
   const nearbyRes =
     !nearbyNpc && !nearbyChest
-      ? region.resources.find((r) => r.depletedTurns === 0 && isOneTileAway(r.x, r.y))
+      ? region.resources.find((r) => isResourceReady(r) && isOneTileAway(r.x, r.y))
       : undefined;
+  const nearbyDepletedRes =
+    !nearbyNpc && !nearbyChest && !nearbyRes
+      ? region.resources.find((r) => !isResourceReady(r) && isOneTileAway(r.x, r.y))
+      : undefined;
+  const nearbyResIsOre = nearbyRes ? nearbyRes.nodeCategory === 'ore' || isOreNodeKind(nearbyRes.kind) : false;
+  const nearbyResCharges = nearbyRes ? getResourceChargeStatus(nearbyRes) : null;
+  const nearbyDepletedCharges = nearbyDepletedRes ? getResourceChargeStatus(nearbyDepletedRes) : null;
+
   const nearbyInteractLabel = nearbyNpc
     ? 'Talk'
     : nearbyChest
       ? 'Open'
-      : nearbyRes
-        ? 'Gather'
-        : 'Wait';
+      : nearbyRes && nearbyResCharges
+        ? `SPC ${nearbyResCharges.charges}/${nearbyResCharges.maxCharges}`
+        : nearbyDepletedRes
+          ? formatCountdownMmSs(getResourceRegenRemainingSec(nearbyDepletedRes))
+          : 'Act';
+
   const nearbyInteractTitle = nearbyNpc
-    ? `Talk to ${nearbyNpc.name} (${formatKeyCode(ow.interact)})`
+    ? `Press SPACE to talk to ${nearbyNpc.name}`
     : nearbyChest
-      ? `Open Chest (${formatKeyCode(ow.interact)})`
-      : nearbyRes
-        ? `Gather ${nearbyRes.name} (${formatKeyCode(ow.interact)})`
-        : `Wait / Interact (${formatKeyCode(ow.interact)})`;
+      ? `Press SPACE to open Chest`
+      : nearbyRes && nearbyResCharges
+        ? `Press SPACE to ${nearbyResIsOre ? 'Mine' : 'Harvest'} ${nearbyRes.name} (-7.5% STM · ${nearbyResCharges.charges}/${nearbyResCharges.maxCharges}${
+            nearbyResCharges.isRecovering && nearbyResCharges.nextChargeSec > 0
+              ? ` · +1 in ${formatCountdownMmSs(nearbyResCharges.nextChargeSec)}`
+              : ''
+          })`
+        : nearbyDepletedRes && nearbyDepletedCharges
+          ? `${nearbyDepletedRes.name} depleted (0/${nearbyDepletedCharges.maxCharges} · +1 charge in ${formatCountdownMmSs(
+              nearbyDepletedCharges.nextChargeSec
+            )})`
+          : `Press SPACE to Interact (Talk to NPC, Open Chest, Mine or Harvest)`;
+
   const hasNearbyInteract = !!(nearbyNpc || nearbyChest || nearbyRes);
 
+  const activeQuests = player.quests.filter((q) => !q.claimed);
+  const claimableQuests = activeQuests.filter((q) => q.completed);
+  const trackedQuest = claimableQuests[0] || activeQuests[0] || null;
+
   const learnedSkillsCount = job.skills.filter((sk) => getSkillLevel(player, sk.id) > 0).length;
-  const equippedSkillsCount = getEquippedBattleSkills(player).length;
+  const equippedSkills = getEquippedBattleSkills(player);
+  const equippedSkillsCount = equippedSkills.length;
+  const bagMaxSlots = getInventoryMaxSlots(player);
+  const bagUsedSlots = player.inventory.length;
   const activeLogList = logTab === 'action' ? world.actionLog : world.worldFeed;
   const latestEntry = activeLogList[0];
+
+  const nextBaseExp = Math.max(1, getBaseNextExp(player.baseLevel));
+  const baseExpPct =
+    player.baseLevel >= MAX_PLAYER_LEVEL
+      ? 100
+      : Math.max(0, Math.min(100, (player.baseExp / nextBaseExp) * 100));
+
+  const nextJobExp = Math.max(1, jobProg.nextExp || 80);
+  const jobExpPct = Math.max(0, Math.min(100, (jobProg.exp / nextJobExp) * 100));
 
   const dangerColor =
     region.dangerLevel === 0
@@ -140,190 +215,152 @@ export const HUD: React.FC<HUDProps> = ({
             ? 'text-orange-400'
             : 'text-red-400';
 
+  const maxH = derived.maxHunger || player.maxHunger || 100;
+  const maxT = derived.maxThirst || player.maxThirst || 100;
+  const hPct = Math.max(0, Math.min(100, (player.hunger / maxH) * 100));
+  const tPct = Math.max(0, Math.min(100, (player.thirst / maxT) * 100));
+
+  const menuAlertCount =
+    (player.statPoints > 0 ? 1 : 0) +
+    ((player.skillPoints || 0) > 0 ? 1 : 0) +
+    (claimableQuests.length > 0 ? 1 : 0);
+
+  const handleMenuNav = (modal: ActiveModal) => {
+    setMenuOpen(false);
+    onOpenModal(modal);
+  };
+
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-2.5 sm:p-3">
-      {/* === TOP BAR: Clean, Balanced Location (Left) & Economy/Controls (Right) === */}
-      <div className="flex items-start justify-between gap-2">
-        {/* Top-Left: Tidy 2-Line Location & Time Anchor */}
-        <div className="pointer-events-auto px-3 py-1.5 bg-[#120e0b]/90 backdrop-blur-[2px] border border-[#463625] rounded shadow-md">
-          <div className="flex items-center gap-2">
-            <span className="font-display font-bold text-sm text-[#f7ebd4] leading-tight whitespace-nowrap">
-              {region.name}
-            </span>
-            {region.dungeonFloor && region.dungeonMaxFloors && (
-              <span
-                className={`text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded-sm whitespace-nowrap border ${
-                  region.dungeonFloor % 10 === 0
-                    ? 'text-rose-200 bg-rose-950/75 border-rose-600/60'
-                    : 'text-amber-300 bg-amber-950/60 border-amber-700/40'
-                }`}
-              >
-                F{region.dungeonFloor}/{region.dungeonMaxFloors}
-                {region.dungeonFloor % 10 === 0 ? ' · BOSS' : ''}
-              </span>
-            )}
-            <span className={`text-[11px] font-semibold whitespace-nowrap ${dangerColor}`}>
-              · {region.dangerLabel}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 text-[11px] font-mono-num text-[#b8a58a] mt-0.5">
-            <span>Day {world.day} · {timeStr} ({getTimeOfDayLabel(world.hour)})</span>
-            {!region.isSafeZone && player.baseLevel < region.minLevel && (
-              <span className="text-rose-400 font-sans font-bold">
-                · Danger! Rec. Lv.{region.minLevel}+
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Top-Center: Targeting Banner (only shown when aiming) */}
-        {(targetingSkill || targetingThrowableId) && (
-          <div className="pointer-events-auto flex items-center gap-3 px-4 py-1.5 bg-[#23190f]/95 border border-[#d4a24c] rounded text-xs text-[#fef3d6] shadow-lg">
-            <span>
-              Targeting:{' '}
-              <strong>
-                {targetingSkill?.name || ITEM_TEMPLATES[targetingThrowableId || '']?.name}
-              </strong>{' '}
-              — Click a tile in range
-            </span>
-            <button
-              onClick={onCancelTarget}
-              className="px-2 py-0.5 bg-[#3c2d1d] hover:bg-[#4e3b26] rounded text-[#f3e6cf] cursor-pointer"
-            >
-              Cancel (Esc)
-            </button>
-          </div>
-        )}
-
-        {/* Top-Right: Economy + Utility Controls */}
-        <div className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-1.5 bg-[#120e0b]/90 backdrop-blur-[2px] border border-[#463625] rounded shadow-md text-xs">
-          <div className="flex items-center gap-1.5 pr-1.5 font-mono-num font-bold text-[#fbbf24] whitespace-nowrap">
-            <Coins className="w-3.5 h-3.5 text-amber-400" />
-            <span>{player.gold}G</span>
-          </div>
-          <span className="w-px h-4 bg-[#3a2d1f]" />
-          <button
-            onClick={() => onOpenModal('worldmap')}
-            title={`World Map (${formatKeyCode(ow.openWorldMap)})`}
-            className="p-1.5 rounded text-[#cbbba0] hover:bg-[#261d15] hover:text-[#fbbf24] transition-colors cursor-pointer"
-          >
-            <MapIcon className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={onToggleMute}
-            title={muted ? 'Unmute Audio' : 'Mute Audio'}
-            className="p-1.5 rounded text-[#cbbba0] hover:bg-[#261d15] hover:text-[#fbbf24] transition-colors cursor-pointer"
-          >
-            {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5" />}
-          </button>
-          <button
-            onClick={() => onOpenModal('settings')}
-            title="Settings & Exit Game (Esc)"
-            className="flex items-center gap-1.5 pl-2 pr-2.5 py-1 rounded bg-[#231b13] hover:bg-[#31251a] border border-[#4c3a27] text-[#e8d9be] hover:text-[#fbbf24] transition-colors cursor-pointer"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline font-medium">Settings</span>
-          </button>
-        </div>
-      </div>
-
-      {/* === BOTTOM HUD CLUSTER: Hero Card (Left), Focused Dock (Center), Minimap & Collapsible Feed (Right) === */}
-      <div className="flex items-end justify-between gap-2.5">
-        {/* Bottom-Left: Unified Hero Portrait, Vitals, Survival & Party Card */}
-        <div className="pointer-events-auto w-56 sm:w-64 bg-[#120e0b]/92 backdrop-blur-[2px] border border-[#463625] rounded p-2.5 shadow-lg space-y-2">
-          {/* Hero Identity Header */}
-          <div className="flex items-center gap-2.5 pb-1.5 border-b border-[#2c2117]">
+    <div className="fixed inset-0 z-10 pointer-events-none select-none">
+      {/* === LEFT RAIL: Compact Hero Vitals + Hide/Show Menu + Vertical Quick Items & Actions === */}
+      <div className="fixed top-2 left-2 flex flex-col items-start gap-1.5 max-w-[216px]">
+        {/* 1. Compact Hero Vitals Card */}
+        <div className="pointer-events-auto w-[204px] bg-[#120e0b]/88 backdrop-blur-[2px] border border-[#463625] rounded px-2 py-1.5 shadow-md space-y-1">
+          {/* Single-row compact identity */}
+          <div className="flex items-center gap-1.5">
             <button
               onClick={() => onOpenModal('character')}
-              title="Open Character Stats (C)"
-              className="w-9 h-10 bg-[#1b1510] border border-[#4d3b27] hover:border-[#d4a24c] rounded flex items-center justify-center shrink-0 cursor-pointer"
+              title={`Character Stats (${formatKeyCode(ow.openCharacter)})`}
+              className="w-7 h-8 bg-[#1b1510] border border-[#4d3b27] hover:border-[#d4a24c] rounded flex items-center justify-center shrink-0 cursor-pointer"
             >
               <img
                 src={getSpriteDataUrl(`job_${player.activeJob}`)}
                 alt={player.name}
-                className="w-7 h-8 pixelated"
+                className="w-5 h-6 pixelated"
               />
             </button>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 leading-tight">
               <div className="flex items-center justify-between gap-1">
-                <span className="font-display font-bold text-xs text-[#f7ebd4] truncate">{player.name}</span>
-                <span className="font-mono-num text-[10px] font-bold text-[#e6d7bd] shrink-0">
-                  Lv.{player.baseLevel}{player.baseLevel >= MAX_PLAYER_LEVEL ? ' MAX' : ''}
+                <span className="font-display font-bold text-[11px] text-[#f7ebd4] truncate">
+                  {player.name}
+                </span>
+                <span
+                  title="Global Main Level (never resets when switching Jobs)"
+                  className="font-mono-num text-[9px] font-bold text-amber-300 shrink-0"
+                >
+                  MLv.{player.mainLevel || player.baseLevel}
                 </span>
               </div>
-              <div className="text-[11px] text-[#d4a24c] font-medium truncate">
-                {job.name} <span className="font-mono-num text-[#9e8c72]">(JLv.{jobProg.level})</span>
+              <div className="text-[10px] text-[#d4a24c] truncate">
+                {job.name}{' '}
+                <span className="font-mono-num text-[#9e8c72]">
+                  Lv.{player.baseLevel}·J{jobProg.level}
+                </span>
               </div>
             </div>
           </div>
 
-          {/* Core Vitals */}
-          <div className="space-y-1.5">
-            <VitalBar label="HP" value={player.hp} max={player.maxHp} color="bg-red-600" textColor="text-red-200" />
-            <VitalBar label="MP" value={player.mp} max={player.maxMp} color="bg-blue-600" textColor="text-blue-200" />
-            <VitalBar label="STM" value={player.stamina} max={player.maxStamina} color="bg-emerald-600" textColor="text-emerald-200" />
+          {/* Slim HP / MP / STM bars */}
+          <div className="space-y-0.5 pt-0.5 border-t border-[#292017]">
+            <SlimVitalBar label="HP" value={player.hp} max={player.maxHp} color="bg-red-600" textColor="text-red-200" />
+            <SlimVitalBar label="MP" value={player.mp} max={player.maxMp} color="bg-blue-600" textColor="text-blue-200" />
+            <SlimVitalBar label="ST" value={player.stamina} max={player.maxStamina} color="bg-emerald-600" textColor="text-emerald-200" />
           </div>
 
-          {/* Slim Survival Strip (Hunger & Thirst) */}
-          <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#292017] text-[10px] font-mono-num">
-            <div className="flex items-center gap-1.5">
-              <Utensils className={`w-3 h-3 shrink-0 ${player.hunger < 25 ? 'text-orange-400' : 'text-amber-400'}`} />
-              <div className="flex-1 h-1.5 bg-[#241c14] rounded-sm overflow-hidden">
+          {/* Compact single-line Hunger & Thirst + Live Regen Status */}
+          <div className="grid grid-cols-2 gap-1.5 pt-0.5 border-t border-[#292017] text-[9px] font-mono-num">
+            <div className="flex items-center gap-1" title={`Hunger: ${Math.round(player.hunger)} / ${maxH}`}>
+              <Utensils className={`w-2.5 h-2.5 shrink-0 ${hPct < 25 ? 'text-orange-400' : 'text-amber-400'}`} />
+              <div className="flex-1 h-1 bg-[#241c14] rounded-sm overflow-hidden">
                 <div
-                  className={`h-full ${player.hunger < 25 ? 'bg-orange-500' : 'bg-amber-600'}`}
-                  style={{ width: `${Math.max(0, Math.min(100, player.hunger))}%` }}
+                  className={`h-full ${hPct < 25 ? 'bg-orange-500' : 'bg-amber-600'}`}
+                  style={{ width: `${hPct}%` }}
                 />
               </div>
-              <span className={player.hunger < 25 ? 'text-orange-300 font-bold' : 'text-[#cbbba0]'}>
-                {Math.round(player.hunger)}%
+              <span className={hPct < 25 ? 'text-orange-300 font-bold' : 'text-[#cbbba0]'}>
+                {Math.round(player.hunger)}
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <Droplets className={`w-3 h-3 shrink-0 ${player.thirst < 25 ? 'text-rose-400' : 'text-sky-400'}`} />
-              <div className="flex-1 h-1.5 bg-[#241c14] rounded-sm overflow-hidden">
+            <div className="flex items-center gap-1" title={`Thirst: ${Math.round(player.thirst)} / ${maxT}`}>
+              <Droplets className={`w-2.5 h-2.5 shrink-0 ${tPct < 25 ? 'text-rose-400' : 'text-sky-400'}`} />
+              <div className="flex-1 h-1 bg-[#241c14] rounded-sm overflow-hidden">
                 <div
-                  className={`h-full ${player.thirst < 25 ? 'bg-rose-500' : 'bg-sky-600'}`}
-                  style={{ width: `${Math.max(0, Math.min(100, player.thirst))}%` }}
+                  className={`h-full ${tPct < 25 ? 'bg-rose-500' : 'bg-sky-600'}`}
+                  style={{ width: `${tPct}%` }}
                 />
               </div>
-              <span className={player.thirst < 25 ? 'text-rose-300 font-bold' : 'text-[#cbbba0]'}>
-                {Math.round(player.thirst)}%
+              <span className={tPct < 25 ? 'text-rose-300 font-bold' : 'text-[#cbbba0]'}>
+                {Math.round(player.thirst)}
               </span>
             </div>
           </div>
 
-          {/* Actionable Alerts & Active Statuses */}
+          {/* Live Out-of-Combat Regen / Campfire 2.5x Indicator */}
+          <div className="flex items-center justify-between pt-0.5 border-t border-[#292017] text-[9px] font-mono-num">
+            <span className="flex items-center gap-1">
+              <HeartPulse
+                className={`w-2.5 h-2.5 ${
+                  regenState.inCombat
+                    ? 'text-rose-400'
+                    : regenState.campfireBoost
+                      ? 'text-amber-300'
+                      : 'text-emerald-400'
+                }`}
+              />
+              {regenState.inCombat ? (
+                <span className="text-rose-300">
+                  In Combat · Regen {regenState.remainingSec.toFixed(1)}s
+                </span>
+              ) : regenState.campfireBoost ? (
+                <span className="text-amber-300 font-bold">Campfire Regen 2.5x</span>
+              ) : (
+                <span className="text-emerald-300">Regen Active</span>
+              )}
+            </span>
+          </div>
+
+          {/* Compact inline alerts & statuses (only shown when active) */}
           {(player.statuses.length > 0 ||
             derived.isHungry ||
             derived.isThirsty ||
             player.statPoints > 0 ||
             (player.skillPoints || 0) > 0 ||
             derived.gearPenalties.length > 0) && (
-            <div className="pt-1 border-t border-[#292017] flex flex-wrap gap-x-2 gap-y-0.5 text-[10px]">
+            <div className="pt-0.5 border-t border-[#292017] flex flex-wrap gap-x-1.5 gap-y-0.5 text-[9px]">
               {player.statPoints > 0 && (
                 <button
                   onClick={() => onOpenModal('character')}
-                  className="text-amber-300 underline cursor-pointer font-bold"
+                  className="text-amber-300 hover:underline cursor-pointer font-bold"
                 >
-                  +{player.statPoints} Stat ({formatKeyCode(ow.openCharacter)})
+                  +{player.statPoints} Stat
                 </button>
               )}
               {(player.skillPoints || 0) > 0 && (
                 <button
                   onClick={() => onOpenModal('jobs')}
-                  className="text-sky-300 underline cursor-pointer font-bold"
+                  className="text-sky-300 hover:underline cursor-pointer font-bold"
                 >
-                  +{player.skillPoints} SP ({formatKeyCode(ow.openSkills)})
+                  +{player.skillPoints} SP
                 </button>
               )}
               {derived.gearPenalties.length > 0 && (
                 <button
                   onClick={() => onOpenModal('inventory')}
                   title={derived.gearPenalties.join(' | ')}
-                  className="text-rose-400 underline cursor-pointer font-semibold"
+                  className="text-rose-400 hover:underline cursor-pointer font-semibold"
                 >
-                  Gear Penalty ({derived.gearPenalties.length})
+                  Penalty ({derived.gearPenalties.length})
                 </button>
               )}
               {derived.isHungry && <span className="text-orange-400 font-semibold">Hungry</span>}
@@ -331,7 +368,7 @@ export const HUD: React.FC<HUDProps> = ({
               {player.statuses.map((st, idx) => {
                 const meta = STATUS_LABELS[st.type];
                 return (
-                  <span key={`${st.type}_${idx}`} style={{ color: meta.color }} className="font-medium font-mono-num">
+                  <span key={`${st.type}_${idx}`} style={{ color: meta.color }} className="font-mono-num font-medium">
                     {formatStatusBadge(st)}
                   </span>
                 );
@@ -339,23 +376,19 @@ export const HUD: React.FC<HUDProps> = ({
             </div>
           )}
 
-          {/* Compact Party Strip */}
+          {/* Compact Party Strip (only if allies exist) */}
           {player.allies.length > 0 && (
             <button
               onClick={() => onOpenModal('quests')}
-              title="Click to adjust tactics or dismiss party members"
-              className="w-full text-left pt-1.5 border-t border-[#292017] space-y-0.5 hover:bg-[#1d1711] rounded-sm px-1 -mx-1 transition-colors cursor-pointer"
+              title="Manage party tactics or dismiss members"
+              className="w-full text-left pt-0.5 border-t border-[#292017] space-y-0.5 hover:bg-[#1d1711] rounded-sm transition-colors cursor-pointer"
             >
-              <div className="flex items-center justify-between text-[10px] text-[#9b886e]">
-                <span>Party ({player.allies.length})</span>
-                <span className="text-[#d4a24c]">Manage (Q)</span>
-              </div>
               {player.allies.map((al) => (
-                <div key={al.id} className="flex items-center justify-between text-[10px] text-[#d5c6ad]">
+                <div key={al.id} className="flex items-center justify-between text-[9px] text-[#d5c6ad]">
                   <span className="truncate">{al.name}</span>
-                  <span className="font-mono-num text-sky-300">
+                  <span className="font-mono-num text-sky-300 shrink-0">
                     {al.hp}/{al.maxHp}
-                    {al.turnsRemaining !== undefined ? ` (${al.turnsRemaining}t)` : ''}
+                    {al.turnsRemaining !== undefined ? `·${Math.ceil(al.turnsRemaining)}s` : ''}
                   </span>
                 </div>
               ))}
@@ -363,206 +396,767 @@ export const HUD: React.FC<HUDProps> = ({
           )}
         </div>
 
-        {/* Bottom-Center: Compact, Non-Overlapping Menu & Field Action Dock */}
-        <div className="pointer-events-auto flex flex-col items-center gap-1.5">
-          {/* Primary Menu Bar */}
-          <div className="flex items-center gap-0.5 bg-[#120e0b]/92 backdrop-blur-[2px] border border-[#463625] rounded p-1 shadow-lg text-[11px]">
-            <PanelBtn
-              icon={<User className="w-3.5 h-3.5" />}
-              label="Stats"
-              hotkey={formatKeyCode(ow.openCharacter)}
-              badge={player.statPoints > 0 ? `+${player.statPoints}` : undefined}
-              onClick={() => onOpenModal('character')}
-            />
-            <PanelBtn icon={<Backpack className="w-3.5 h-3.5" />} label="Bag" hotkey={formatKeyCode(ow.openInventory)} onClick={() => onOpenModal('inventory')} />
-            <PanelBtn
-              icon={<BookOpen className="w-3.5 h-3.5" />}
-              label="Skills"
-              hotkey={formatKeyCode(ow.openSkills)}
-              badge={(player.skillPoints || 0) > 0 ? `${player.skillPoints} SP` : undefined}
-              badgeColor="text-sky-300"
-              onClick={() => onOpenModal('jobs')}
-            />
-            <PanelBtn icon={<Hammer className="w-3.5 h-3.5" />} label="Craft" hotkey={formatKeyCode(ow.openCrafting)} onClick={() => onOpenModal('crafting')} />
-            <PanelBtn icon={<ScrollText className="w-3.5 h-3.5" />} label="Quests" hotkey={formatKeyCode(ow.openQuests)} onClick={() => onOpenModal('quests')} />
-            <PanelBtn icon={<Compass className="w-3.5 h-3.5" />} label="Map" hotkey={formatKeyCode(ow.openWorldMap)} onClick={() => onOpenModal('worldmap')} />
-          </div>
-
-          {/* Focused Field Hotbar (Quick Items + Wait + Camp + Skill Tree Shortcut) */}
-          <div className="flex items-center gap-1.5 bg-[#120e0b]/94 backdrop-blur-[2px] border border-[#4c3a27] rounded p-1.5 shadow-lg">
-            {/* Quick-Use Consumables */}
-            <div className="flex items-center gap-1">
-              {player.quickSlots.map((tplId, idx) => {
-                const tpl = tplId ? ITEM_TEMPLATES[tplId] : null;
-                const qty = tplId ? countItem(player, tplId) : 0;
-                const keyLbl = formatKeyCode(quickSlotKeyCodes[idx] || `Digit${idx + 5}`);
-                return (
-                  <button
-                    key={idx}
-                    disabled={!tpl || qty <= 0}
-                    onClick={() => tplId && onUseQuickSlot(tplId)}
-                    title={tpl ? `[${keyLbl}] ${tpl.name} — ${tpl.description}` : `[${keyLbl}] Empty Quick-Slot (assign in Bag)`}
-                    className={`relative w-11 h-11 rounded border flex flex-col items-center justify-center p-1 transition-colors cursor-pointer ${
-                      !tpl || qty <= 0
-                        ? 'bg-[#0f0c0a] border-[#282018] opacity-40 cursor-not-allowed'
-                        : 'bg-[#1c1611] border-[#4b3b29] hover:border-[#d4a24c] hover:bg-[#281f17]'
-                    }`}
-                  >
-                    <span className="absolute top-0.5 left-1 text-[9px] font-mono-num text-[#9f8d73]">
-                      {keyLbl}
-                    </span>
-                    {tpl && (
-                      <>
-                        <img
-                          src={getSpriteDataUrl(tpl.spriteKey)}
-                          alt={tpl.name}
-                          className="w-6 h-6 pixelated"
-                        />
-                        <span className="absolute bottom-0 right-1 text-[10px] font-mono-num font-bold text-[#f7ebd4]">
-                          {qty}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="w-px h-8 bg-[#3d2f20]" />
-
-            {/* Overworld Actions: Interact (1-Tile) / Wait & Camp */}
-            <button
-              onClick={onWaitTurn}
-              title={nearbyInteractTitle}
-              className={`h-11 px-2.5 rounded border flex flex-col items-center justify-center cursor-pointer transition-colors ${
-                hasNearbyInteract
-                  ? 'border-amber-400 bg-amber-950/60 hover:bg-amber-900/70 text-amber-100 shadow-[0_0_10px_rgba(245,158,11,0.35)]'
-                  : 'border-[#4b3b29] bg-[#1c1611] hover:bg-[#2a2118] hover:border-[#d4a24c] text-[#e2d3ba]'
-              }`}
-            >
-              <Hourglass className={`w-3.5 h-3.5 ${hasNearbyInteract ? 'text-amber-300' : 'text-amber-300/80'}`} />
-              <span className="text-[9px] mt-0.5 font-medium">{nearbyInteractLabel}</span>
-            </button>
-            <button
-              onClick={onRestCampfire}
-              title={isNearCampfire ? `Rest / Cook at Campfire (${formatKeyCode(ow.rest)})` : 'Move near a Campfire or Village to rest'}
-              className={`h-11 px-2.5 rounded border flex flex-col items-center justify-center cursor-pointer ${
-                isNearCampfire
-                  ? 'border-amber-600/80 bg-[#2b1d10] hover:bg-[#3a2715] text-amber-200'
-                  : 'border-[#33271b] bg-[#14100c] text-[#7a6955]'
-              }`}
-            >
-              <Flame className="w-3.5 h-3.5 text-orange-400" />
-              <span className="text-[9px] mt-0.5 font-medium">Camp</span>
-            </button>
-
-            <div className="w-px h-8 bg-[#3d2f20] hidden sm:block" />
-
-            {/* Compact Skill Tree Status Shortcut */}
-            <button
-              onClick={() => onOpenModal('jobs')}
-              title={`Open Skill Tree, Passives & Job Guild (${formatKeyCode(ow.openSkills)}) — ${equippedSkillsCount}/${MAX_EQUIPPED_SKILLS} battle slots equipped (${learnedSkillsCount}/${job.skills.length} skills unlocked)`}
-              className="hidden sm:flex flex-col items-start justify-center h-11 px-2.5 rounded border border-[#3d2f20] bg-[#18130e] hover:bg-[#241b13] hover:border-[#d4a24c] text-left cursor-pointer transition-colors"
-            >
-              <div className="flex items-center gap-1 text-[10px] font-bold text-[#f3e6cf]">
-                <Sparkles className="w-3 h-3 text-amber-400" />
-                <span>{equippedSkillsCount}/{MAX_EQUIPPED_SKILLS} Skills</span>
-              </div>
-              <span className="text-[9px] text-[#9b886e]">
-                {(player.skillPoints || 0) > 0
-                  ? `${player.skillPoints} SP ready (${formatKeyCode(ow.openSkills)})`
-                  : `${learnedSkillsCount}/${job.skills.length} Tree (${formatKeyCode(ow.openSkills)})`}
+        {/* 2. Collapsible Left-Corner Hero Menu (Hide / Show) */}
+        <div className="pointer-events-auto relative">
+          <button
+            onClick={() => setMenuOpen((v) => !v)}
+            title={menuOpen ? 'Hide Menu' : 'Show Hero Menu (Hero, Bag, Skills, Craft, Quests, Map)'}
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-semibold shadow-md transition-colors cursor-pointer whitespace-nowrap ${
+              menuOpen
+                ? 'bg-[#281e14]/95 border-[#d4a24c] text-[#fbbf24]'
+                : 'bg-[#120e0b]/88 border-[#463625] text-[#e5d5b7] hover:border-[#d4a24c] hover:text-[#fbbf24]'
+            }`}
+          >
+            {menuOpen ? <X className="w-3.5 h-3.5" /> : <Menu className="w-3.5 h-3.5" />}
+            <span>Menu</span>
+            {!menuOpen && menuAlertCount > 0 && (
+              <span className="font-mono-num text-[9px] px-1 py-px rounded bg-amber-500/25 text-amber-300 border border-amber-500/40">
+                {menuAlertCount}
               </span>
-            </button>
-          </div>
+            )}
+            <ChevronRight
+              className={`w-3 h-3 text-[#9e8c72] transition-transform duration-150 ${
+                menuOpen ? 'rotate-180 text-[#fbbf24]' : ''
+              }`}
+            />
+          </button>
+
+          {/* Expanded Menu Drawer (pops out neatly to the right so vertical quick items stay put) */}
+          {menuOpen && (
+            <div className="absolute left-full top-0 ml-1.5 w-44 bg-[#120e0b]/95 backdrop-blur-[2px] border border-[#59442d] rounded p-1 shadow-xl space-y-0.5 z-20">
+              <MenuDrawerBtn
+                icon={<User className="w-3.5 h-3.5" />}
+                label="Hero"
+                hotkey={formatKeyCode(ow.openCharacter)}
+                badge={player.statPoints > 0 ? `+${player.statPoints}` : undefined}
+                onClick={() => handleMenuNav('character')}
+              />
+              <MenuDrawerBtn
+                icon={<Backpack className="w-3.5 h-3.5" />}
+                label="Bag"
+                hotkey={formatKeyCode(ow.openInventory)}
+                badge={`${bagUsedSlots}/${bagMaxSlots}`}
+                badgeColor={bagUsedSlots >= bagMaxSlots ? 'text-rose-400' : 'text-emerald-300'}
+                onClick={() => handleMenuNav('inventory')}
+              />
+              <MenuDrawerBtn
+                icon={<BookOpen className="w-3.5 h-3.5" />}
+                label="Skills"
+                hotkey={formatKeyCode(ow.openSkills)}
+                badge={
+                  (player.skillPoints || 0) > 0
+                    ? `${player.skillPoints} SP`
+                    : `${equippedSkillsCount}/${MAX_EQUIPPED_SKILLS}`
+                }
+                badgeColor={(player.skillPoints || 0) > 0 ? 'text-sky-300' : 'text-[#9e8c72]'}
+                title={`Skills & Passives (${learnedSkillsCount}/${job.skills.length} unlocked)`}
+                onClick={() => handleMenuNav('jobs')}
+              />
+              <MenuDrawerBtn
+                icon={<Hammer className="w-3.5 h-3.5" />}
+                label="Craft"
+                hotkey={formatKeyCode(ow.openCrafting)}
+                onClick={() => handleMenuNav('crafting')}
+              />
+              <MenuDrawerBtn
+                icon={<ScrollText className="w-3.5 h-3.5" />}
+                label="Quests"
+                hotkey={formatKeyCode(ow.openQuests)}
+                badge={
+                  claimableQuests.length > 0
+                    ? `${claimableQuests.length}!`
+                    : activeQuests.length > 0
+                      ? String(activeQuests.length)
+                      : undefined
+                }
+                badgeColor={claimableQuests.length > 0 ? 'text-emerald-300' : 'text-amber-300'}
+                onClick={() => handleMenuNav('quests')}
+              />
+              <MenuDrawerBtn
+                icon={<Compass className="w-3.5 h-3.5" />}
+                label="World Map"
+                hotkey={formatKeyCode(ow.openWorldMap)}
+                onClick={() => handleMenuNav('worldmap')}
+              />
+            </div>
+          )}
         </div>
 
-        {/* Bottom-Right: Minimap + Collapsible Action Log / World News */}
-        <div className="pointer-events-auto hidden md:flex flex-col gap-1.5 w-60">
-          {/* Minimap */}
-          <div className="bg-[#120e0b]/92 backdrop-blur-[2px] border border-[#463625] rounded p-1.5 shadow-lg">
-            <div className="flex items-center justify-between text-[10px] text-[#b4a288] mb-1 px-0.5">
-              <span className="font-mono-num">({player.x},{player.y})</span>
-              <span className="font-mono-num">Turn {world.turn}</span>
+        {/* 3. Vertical Quick-Use Items + Context Actions (Left Side, Stacked Downward) */}
+        <div className="relative pointer-events-auto flex flex-col items-center gap-1 bg-[#120e0b]/86 backdrop-blur-[2px] border border-[#463625] rounded p-1 shadow-md">
+          {player.quickSlots.map((tplId, idx) => {
+            const tpl = tplId ? ITEM_TEMPLATES[tplId] : null;
+            const qty = tplId ? countItem(player, tplId) : 0;
+            const keyLbl = formatKeyCode(quickSlotKeyCodes[idx] || `Digit${idx + 5}`);
+            const isPicking = pickerSlotIdx === idx;
+            const isDragTarget = dragSlotIdx !== null && dragSlotIdx !== idx;
+            return (
+              <button
+                key={idx}
+                draggable={Boolean(onSwapQuickSlots)}
+                onDragStart={(e) => {
+                  setDragSlotIdx(idx);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragOver={(e) => {
+                  if (dragSlotIdx !== null && dragSlotIdx !== idx) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragSlotIdx !== null && dragSlotIdx !== idx) {
+                    onSwapQuickSlots?.(dragSlotIdx, idx);
+                  }
+                  setDragSlotIdx(null);
+                }}
+                onDragEnd={() => setDragSlotIdx(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setPickerSlotIdx((prev) => (prev === idx ? null : idx));
+                }}
+                onClick={() => {
+                  if (quickEditMode || !tpl || qty <= 0) {
+                    setPickerSlotIdx((prev) => (prev === idx ? null : idx));
+                    return;
+                  }
+                  if (tplId) onUseQuickSlot(tplId);
+                }}
+                title={
+                  tpl
+                    ? `[${keyLbl}] ${tpl.name} (${qty}) — Left-click: Use · Right-click or Drag: Edit/Move Slot`
+                    : `[${keyLbl}] Empty Quick-Slot — Click to place any consumable`
+                }
+                className={`relative w-9 h-9 rounded border flex items-center justify-center transition-colors cursor-pointer ${
+                  isPicking
+                    ? 'bg-[#2c2114] border-amber-400 ring-1 ring-amber-400/50'
+                    : isDragTarget
+                      ? 'bg-[#1c1611] border-amber-500/70 border-dashed'
+                      : quickEditMode
+                        ? 'bg-[#221a12] border-amber-600/70 hover:border-amber-400'
+                        : !tpl || qty <= 0
+                          ? 'bg-[#0f0c0a] border-[#2e241b] opacity-65 hover:opacity-100 hover:border-[#8a6c45]'
+                          : 'bg-[#1c1611] border-[#4b3b29] hover:border-[#d4a24c] hover:bg-[#281f17]'
+                }`}
+              >
+                <span className="absolute top-0 left-0.5 text-[8px] font-mono-num text-[#9f8d73] leading-none pt-0.5">
+                  {keyLbl}
+                </span>
+                {tpl ? (
+                  <>
+                    <img
+                      src={getSpriteDataUrl(tpl.spriteKey)}
+                      alt={tpl.name}
+                      className={`w-5 h-5 pixelated ${qty <= 0 ? 'opacity-40 grayscale' : ''}`}
+                    />
+                    <span
+                      className={`absolute bottom-0 right-0.5 text-[9px] font-mono-num font-bold leading-none pb-0.5 ${
+                        qty <= 0 ? 'text-rose-400' : 'text-[#f7ebd4]'
+                      }`}
+                    >
+                      {qty}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-[11px] font-bold text-[#6e5d49]">+</span>
+                )}
+              </button>
+            );
+          })}
+
+          {/* Toggle Quick-Slot Edit Mode */}
+          {onAssignQuickSlot && (
+            <button
+              onClick={() => {
+                setQuickEditMode((v) => {
+                  const next = !v;
+                  if (!next) setPickerSlotIdx(null);
+                  return next;
+                });
+              }}
+              title="Arrange or assign Consumables to any sidebar slot (or right-click / drag slots)"
+              className={`w-9 py-0.5 rounded border flex items-center justify-center cursor-pointer transition-colors ${
+                quickEditMode || pickerSlotIdx !== null
+                  ? 'border-amber-500 bg-amber-950/75 text-amber-200'
+                  : 'border-[#33271b] bg-[#14100c] hover:border-[#6e573b] text-[#9e8b70]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+            </button>
+          )}
+
+          {/* Quick-Slot Picker Popover (choose any consumable for this exact slot, swap order, or clear) */}
+          {pickerSlotIdx !== null && onAssignQuickSlot && (() => {
+            const slotIdx = pickerSlotIdx;
+            const currentTplId = player.quickSlots[slotIdx] ?? null;
+            const keyLbl = formatKeyCode(quickSlotKeyCodes[slotIdx] || `Digit${slotIdx + 5}`);
+            const seen = new Set<string>();
+            const usableItems = player.inventory.filter((inst) => {
+              if (seen.has(inst.templateId)) return false;
+              const t = ITEM_TEMPLATES[inst.templateId];
+              if (!t) return false;
+              const ok =
+                t.category === 'potion' ||
+                t.category === 'food' ||
+                t.category === 'drink' ||
+                t.category === 'utility';
+              if (ok) seen.add(inst.templateId);
+              return ok;
+            });
+            return (
+              <div className="absolute left-full top-0 ml-1.5 z-40 w-56 bg-[#14100c]/96 backdrop-blur-sm border border-[#5a452d] rounded-md shadow-2xl p-2 text-left">
+                <div className="flex items-center justify-between gap-1 pb-1.5 mb-1.5 border-b border-[#34281b]">
+                  <span className="text-[11px] font-bold text-[#f4e4c7]">
+                    Slot [{keyLbl}]
+                  </span>
+                  <div className="flex items-center gap-0.5">
+                    {onSwapQuickSlots && slotIdx > 0 && (
+                      <button
+                        onClick={() => {
+                          onSwapQuickSlots(slotIdx, slotIdx - 1);
+                          setPickerSlotIdx(slotIdx - 1);
+                        }}
+                        title="Move Up"
+                        className="p-0.5 rounded bg-[#221a12] hover:bg-[#33271b] text-[#cbb89a] cursor-pointer"
+                      >
+                        <ChevronUp className="w-3 h-3" />
+                      </button>
+                    )}
+                    {onSwapQuickSlots && slotIdx < player.quickSlots.length - 1 && (
+                      <button
+                        onClick={() => {
+                          onSwapQuickSlots(slotIdx, slotIdx + 1);
+                          setPickerSlotIdx(slotIdx + 1);
+                        }}
+                        title="Move Down"
+                        className="p-0.5 rounded bg-[#221a12] hover:bg-[#33271b] text-[#cbb89a] cursor-pointer"
+                      >
+                        <ChevronDown className="w-3 h-3" />
+                      </button>
+                    )}
+                    {currentTplId && (
+                      <button
+                        onClick={() => {
+                          onAssignQuickSlot(slotIdx, null);
+                          setPickerSlotIdx(null);
+                        }}
+                        title="Clear this slot"
+                        className="p-0.5 rounded bg-rose-950/60 hover:bg-rose-900/70 text-rose-300 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setPickerSlotIdx(null)}
+                      title="Close"
+                      className="p-0.5 rounded hover:bg-[#2a2016] text-[#9c896d] cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-48 overflow-y-auto space-y-1 pr-0.5">
+                  {usableItems.length === 0 ? (
+                    <div className="text-[10px] text-[#8d7b63] py-3 text-center">
+                      No consumables in your bag.
+                    </div>
+                  ) : (
+                    usableItems.map((inst) => {
+                      const t = ITEM_TEMPLATES[inst.templateId];
+                      if (!t) return null;
+                      const qty = countItem(player, inst.templateId);
+                      const assignedIdx = player.quickSlots.indexOf(inst.templateId);
+                      const isHere = assignedIdx === slotIdx;
+                      return (
+                        <button
+                          key={inst.templateId}
+                          onClick={() => {
+                            onAssignQuickSlot(slotIdx, inst.templateId);
+                            setPickerSlotIdx(null);
+                          }}
+                          className={`w-full flex items-center gap-2 px-1.5 py-1 rounded border text-left transition-colors cursor-pointer ${
+                            isHere
+                              ? 'bg-amber-950/50 border-amber-600/70 text-amber-100'
+                              : 'bg-[#1b1510] border-[#2e241a] hover:border-[#b98a42] text-[#e6d7bc]'
+                          }`}
+                        >
+                          <img
+                            src={getSpriteDataUrl(t.spriteKey)}
+                            alt={t.name}
+                            className="w-5 h-5 pixelated shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11px] font-semibold truncate">{t.name}</div>
+                            <div className="text-[9px] text-[#9b896f] font-mono-num">
+                              x{qty}
+                              {assignedIdx >= 0
+                                ? ` · In [${formatKeyCode(quickSlotKeyCodes[assignedIdx] || `Digit${assignedIdx + 5}`)}]`
+                                : ''}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+                <div className="mt-1.5 pt-1 border-t border-[#2c2217] text-[9px] text-[#8b7a63]">
+                  Tip: Drag slots to reorder, or right-click any slot.
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="w-6 h-px bg-[#382b1d] my-0.5" />
+
+          {/* Context-Aware Interact (Talk / Open Chest / Mine / Harvest) */}
+          <button
+            onClick={onWaitTurn}
+            title={nearbyInteractTitle}
+            className={`w-9 py-1 rounded border flex flex-col items-center justify-center cursor-pointer transition-colors ${
+              hasNearbyInteract
+                ? 'border-amber-400 bg-amber-950/80 hover:bg-amber-900/85 text-amber-100 shadow-[0_0_10px_rgba(245,158,11,0.3)]'
+                : 'border-[#4b3b29] bg-[#1c1611] hover:bg-[#2a2118] hover:border-[#d4a24c] text-[#e2d3ba]'
+            }`}
+          >
+            {nearbyRes ? (
+              nearbyResIsOre ? (
+                <Pickaxe className="w-3.5 h-3.5 text-amber-300" />
+              ) : (
+                <Sprout className="w-3.5 h-3.5 text-emerald-300" />
+              )
+            ) : (
+              <Hand className={`w-3.5 h-3.5 ${hasNearbyInteract ? 'text-amber-300' : 'text-amber-300/75'}`} />
+            )}
+            <span className="text-[8px] font-bold leading-none mt-0.5 truncate max-w-[32px]">
+              {nearbyInteractLabel}
+            </span>
+          </button>
+
+          {/* Camp / Rest */}
+          <button
+            onClick={onRestCampfire}
+            title={
+              isNearCampfire
+                ? `Rest / Cook at Campfire (${formatKeyCode(ow.rest)})`
+                : 'Move near a Campfire or Village to rest'
+            }
+            className={`w-9 py-1 rounded border flex flex-col items-center justify-center cursor-pointer transition-colors ${
+              isNearCampfire
+                ? 'border-amber-600/80 bg-[#2b1d10] hover:bg-[#3a2715] text-amber-200'
+                : 'border-[#33271b] bg-[#14100c] text-[#7a6955]'
+            }`}
+          >
+            <Flame className="w-3.5 h-3.5 text-orange-400" />
+            <span className="text-[8px] font-medium leading-none mt-0.5">Camp</span>
+          </button>
+        </div>
+      </div>
+
+      {/* === TOP-CENTER: Slim Region Header / Level-Up Banner / Targeting Prompt === */}
+      <div className="fixed top-2 left-1/2 -translate-x-1/2 flex flex-col items-center max-w-[min(420px,calc(100vw-460px))] w-full px-1">
+        {levelUpBanner ? (
+          <div className="pointer-events-none flex flex-col items-center animate-bounce">
+            <div
+              className={`px-5 py-1.5 rounded border-2 shadow-2xl backdrop-blur-sm ${
+                levelUpBanner.kind === 'job'
+                  ? 'bg-sky-950/92 border-cyan-300 text-cyan-100 shadow-cyan-500/40'
+                  : 'bg-amber-950/92 border-amber-300 text-amber-100 shadow-amber-500/40'
+              }`}
+            >
+              <div className="font-display text-sm sm:text-base font-extrabold tracking-wider text-center">
+                {levelUpBanner.label}
+              </div>
+              <div className="text-[10px] font-mono-num text-center opacity-90">
+                {levelUpBanner.subtitle}
+              </div>
             </div>
-            <canvas
-              ref={minimapRef}
-              width={240}
-              height={96}
-              className="w-full h-[96px] rounded-sm border border-[#2d2319] pixelated"
-            />
+          </div>
+        ) : targetingSkill || targetingThrowableId ? (
+          <div className="pointer-events-auto flex items-center gap-2.5 px-3 py-1 bg-[#23190f]/95 border border-[#d4a24c] rounded text-xs text-[#fef3d6] shadow-lg">
+            <span>
+              Targeting:{' '}
+              <strong>
+                {targetingSkill?.name || ITEM_TEMPLATES[targetingThrowableId || '']?.name}
+              </strong>{' '}
+              — Click a tile
+            </span>
+            <button
+              onClick={onCancelTarget}
+              className="px-2 py-0.5 bg-[#3c2d1d] hover:bg-[#4e3b26] rounded text-[#f3e6cf] cursor-pointer whitespace-nowrap"
+            >
+              Cancel (Esc)
+            </button>
+          </div>
+        ) : (
+          <div className="pointer-events-auto bg-[#120e0b]/84 backdrop-blur-[2px] border border-[#463625] rounded px-3 py-1 shadow-md text-center">
+            <div className="flex items-center justify-center gap-1.5 flex-wrap text-[11px] leading-tight">
+              <span className="font-display font-bold text-xs text-[#f7ebd4]">
+                {region.name}
+              </span>
+              {region.dungeonFloor && region.dungeonMaxFloors && (
+                <span
+                  className={`text-[10px] font-mono-num font-bold ${
+                    region.dungeonFloor % 10 === 0 ? 'text-rose-300' : 'text-amber-300'
+                  }`}
+                >
+                  · F{region.dungeonFloor}/{region.dungeonMaxFloors}
+                  {region.dungeonFloor % 10 === 0 ? ' BOSS' : ''}
+                </span>
+              )}
+              <span className={`text-[10px] font-semibold ${dangerColor}`}>
+                · {region.dangerLabel}
+              </span>
+              <span className="text-[10px] font-mono-num text-[#b8a58a]">
+                · D{world.day} {timeStr} ({getTimeOfDayLabel(world.hour)})
+              </span>
+              {!region.isSafeZone && player.baseLevel < region.minLevel && (
+                <span className="text-[10px] text-rose-400 font-bold">
+                  · Rec. Lv.{region.minLevel}+
+                </span>
+              )}
+            </div>
+
+            {trackedQuest && (
+              <button
+                onClick={() => onOpenModal('quests')}
+                title="Open Quest Journal (Q)"
+                className="mt-0.5 pt-0.5 border-t border-[#2c2117] w-full flex items-center justify-center gap-1 text-[10px] hover:text-amber-200 transition-colors cursor-pointer"
+              >
+                <Flag
+                  className={`w-2.5 h-2.5 shrink-0 ${
+                    trackedQuest.completed ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                />
+                <span
+                  className={`truncate font-semibold ${
+                    trackedQuest.completed ? 'text-emerald-300' : 'text-[#e5d5b7]'
+                  }`}
+                >
+                  {trackedQuest.completed ? 'Turn In: ' : ''}
+                  {trackedQuest.title}
+                </span>
+                <span className="font-mono-num text-amber-300 shrink-0">
+                  ({trackedQuest.progress}/{trackedQuest.required})
+                </span>
+                {activeQuests.length > 1 && (
+                  <span className="font-mono-num text-[#8e7c64] shrink-0">
+                    +{activeQuests.length - 1}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* === RIGHT RAIL: Consolidated Gold + Tools + Minimap + Minimizable Action Log === */}
+      <div className="fixed top-2 right-2 flex flex-col items-end gap-1.5">
+        {/* Consolidated Gold, Utility & Panel Toggles */}
+        <div className="pointer-events-auto flex items-center gap-1 px-2 py-1 bg-[#120e0b]/90 backdrop-blur-[2px] border border-[#463625] rounded shadow-md text-[11px]">
+          <div className="flex items-center gap-1 pr-1 font-mono-num font-bold text-[#fbbf24] whitespace-nowrap">
+            <Coins className="w-3.5 h-3.5 text-amber-400" />
+            <span>{player.gold}G</span>
+          </div>
+          <span className="w-px h-3.5 bg-[#3a2d1f]" />
+          <button
+            onClick={onSave}
+            title="Quick Save Progress"
+            className="p-1 rounded text-[#cbbba0] hover:bg-[#261d15] hover:text-emerald-300 transition-colors cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={onToggleMute}
+            title={muted ? 'Unmute Audio' : 'Mute Audio'}
+            className="p-1 rounded text-[#cbbba0] hover:bg-[#261d15] hover:text-[#fbbf24] transition-colors cursor-pointer"
+          >
+            {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            onClick={() => setMinimapOpen((v) => !v)}
+            title={minimapOpen ? 'Hide Minimap' : 'Show Minimap'}
+            className={`hidden md:flex p-1 rounded transition-colors cursor-pointer ${
+              minimapOpen
+                ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
+                : 'text-[#9e8c72] hover:bg-[#261d15] hover:text-[#e5d5b7]'
+            }`}
+          >
+            <MapIcon className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => setLogMode((m) => (m === 'closed' ? 'expanded' : 'closed'))}
+            title={logMode === 'closed' ? 'Open Action Log' : 'Close Action Log'}
+            className={`hidden md:flex p-1 rounded transition-colors cursor-pointer ${
+              logMode !== 'closed'
+                ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
+                : 'text-[#9e8c72] hover:bg-[#261d15] hover:text-[#e5d5b7]'
+            }`}
+          >
+            <ScrollText className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => onOpenModal('settings')}
+            title="Settings & Audio (Esc)"
+            className="flex items-center gap-1 pl-1.5 pr-2 py-0.5 rounded bg-[#231b13] hover:bg-[#31251a] border border-[#4c3a27] text-[#e8d9be] hover:text-[#fbbf24] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Settings className="w-3 h-3" />
+            <span className="hidden sm:inline font-medium text-[10px]">Settings</span>
+          </button>
+        </div>
+
+        {/* Compact Collapsible Minimap */}
+        {minimapOpen && (
+          <div className="pointer-events-auto hidden md:block w-52 bg-[#120e0b]/88 backdrop-blur-[2px] border border-[#463625] rounded p-1.5 shadow-md">
+            <div className="flex items-center justify-between text-[9px] text-[#b4a288] mb-1 px-0.5">
+              <span className="font-mono-num">
+                ({Math.floor(player.x)},{Math.floor(player.y)}) · 12x
+              </span>
+              <button
+                onClick={() => onOpenModal('worldmap')}
+                title={`Open World Map (${formatKeyCode(ow.openWorldMap)})`}
+                className="flex items-center gap-1 text-amber-300 hover:text-amber-200 font-semibold cursor-pointer"
+              >
+                <Compass className="w-2.5 h-2.5" />
+                <span>World ({formatKeyCode(ow.openWorldMap)})</span>
+              </button>
+            </div>
+            <div
+              onClick={() => onOpenModal('worldmap')}
+              title="Click to open World Map"
+              className="cursor-pointer group"
+            >
+              <canvas
+                ref={minimapRef}
+                width={240}
+                height={84}
+                className="w-full h-[80px] rounded-sm border border-[#2d2319] group-hover:border-[#d4a24c] transition-colors pixelated"
+              />
+            </div>
+            <div className="flex items-center justify-between text-[8px] text-[#8f7d64] mt-1 px-0.5">
+              <span className="flex items-center gap-0.5"><span className="w-1.5 h-1.5 rounded-full bg-white inline-block" />You</span>
+              <span className="flex items-center gap-0.5"><span className="w-1.5 h-1.5 rounded-full bg-sky-400 inline-block" />NPC</span>
+              <span className="flex items-center gap-0.5"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block" />Res</span>
+              <span className="flex items-center gap-0.5"><span className="w-1.5 h-1.5 rounded-full bg-purple-400 inline-block" />Gate</span>
+              <span className="flex items-center gap-0.5"><span className="w-1.5 h-1.5 rounded-full bg-red-500 inline-block" />Foe</span>
+            </div>
+          </div>
+        )}
+
+        {/* Merged & Minimizable Action Log / World News */}
+        <div className="pointer-events-auto hidden md:flex justify-end">
+          {logMode === 'closed' ? (
+            <button
+              onClick={() => setLogMode('expanded')}
+              title="Open Action Log & World News"
+              className="flex items-center gap-1.5 px-2 py-1 bg-[#120e0b]/88 hover:bg-[#1f1812] border border-[#463625] hover:border-[#d4a24c] rounded text-[10px] font-semibold text-[#cfc0a8] hover:text-[#fbbf24] shadow-md transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <ScrollText className="w-3 h-3 text-amber-400" />
+              <span>Log</span>
+            </button>
+          ) : (
+            <div className="w-52 bg-[#120e0b]/88 backdrop-blur-[2px] border border-[#463625] rounded overflow-hidden shadow-md">
+              <div className="flex items-center border-b border-[#30251a] text-[10px]">
+                <button
+                  onClick={() => {
+                    setLogTab('action');
+                    setLogMode('expanded');
+                  }}
+                  className={`flex-1 py-1 font-semibold cursor-pointer transition-colors ${
+                    logTab === 'action' ? 'bg-[#261e16] text-[#f5e7ce]' : 'text-[#9a8870] hover:text-[#d8c8ae]'
+                  }`}
+                >
+                  Action
+                </button>
+                <button
+                  onClick={() => {
+                    setLogTab('world');
+                    setLogMode('expanded');
+                  }}
+                  className={`flex-1 py-1 font-semibold cursor-pointer transition-colors ${
+                    logTab === 'world' ? 'bg-[#261e16] text-[#fbbf24]' : 'text-[#9a8870] hover:text-[#d8c8ae]'
+                  }`}
+                >
+                  World
+                </button>
+                <button
+                  onClick={() => setLogMode((m) => (m === 'expanded' ? 'compact' : 'expanded'))}
+                  title={logMode === 'expanded' ? 'Compact Preview' : 'Expand Log'}
+                  className="px-1.5 py-1 text-[#9a8870] hover:text-[#f5e7ce] hover:bg-[#231b13] cursor-pointer"
+                >
+                  {logMode === 'expanded' ? (
+                    <ChevronUp className="w-3 h-3" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3" />
+                  )}
+                </button>
+                <button
+                  onClick={() => setLogMode('closed')}
+                  title="Minimize Log to Small Button"
+                  className="px-1.5 py-1 text-[#9a8870] hover:text-rose-300 hover:bg-[#231b13] cursor-pointer border-l border-[#30251a]"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+
+              {logMode === 'expanded' ? (
+                <div className="h-28 overflow-y-auto p-1.5 space-y-1 text-[10px] leading-snug">
+                  {activeLogList.slice(0, 16).map((entry) => (
+                    <div
+                      key={entry.id}
+                      className={
+                        entry.category === 'combat'
+                          ? 'text-rose-200'
+                          : entry.category === 'loot'
+                            ? 'text-amber-300'
+                            : entry.category === 'survival'
+                              ? 'text-emerald-300'
+                              : entry.category === 'quest'
+                                ? 'text-sky-300'
+                                : entry.category === 'world'
+                                  ? 'text-[#f3d48c]'
+                                  : 'text-[#cfc0a8]'
+                      }
+                    >
+                      <span className="font-mono-num text-[#7c6b54] mr-1">[{entry.turn}]</span>
+                      {entry.text}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                latestEntry && (
+                  <div
+                    onClick={() => setLogMode('expanded')}
+                    className="px-2 py-1 text-[10px] text-[#cfc0a8] truncate cursor-pointer hover:bg-[#1c1610]"
+                    title={`${latestEntry.text} (Click to expand)`}
+                  >
+                    <span className="font-mono-num text-[#7c6b54] mr-1">[{latestEntry.turn}]</span>
+                    {latestEntry.text}
+                  </div>
+                )
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* === COMPACT REAL-TIME SKILL BAR (Centered cleanly above Dual EXP Bar, never blocking portal plaques) === */}
+      <div className="fixed bottom-9 sm:bottom-8 left-1/2 -translate-x-1/2 pointer-events-auto z-10">
+        <div className="flex items-center gap-1 px-1.5 py-1 bg-[#120e0b]/90 backdrop-blur-[2px] border border-[#463625] rounded shadow-lg">
+          {/* Basic Attack Button */}
+          <button
+            onClick={onBasicAttack}
+            title="Basic Attack (Left-Click on Map)"
+            className="relative w-10 h-9 rounded border border-amber-500/60 bg-[#241a10] hover:bg-[#322416] hover:border-amber-300 flex flex-col items-center justify-center cursor-pointer transition-colors shrink-0"
+          >
+            <span className="absolute top-0 left-0.5 text-[7px] font-mono-num text-amber-300/90 leading-none pt-0.5">
+              LMB
+            </span>
+            <Swords className="w-3.5 h-3.5 text-amber-300 mt-1" />
+            <span className="text-[7px] font-bold text-[#f3e6cf] leading-none">ATK</span>
+          </button>
+
+          <div className="w-px h-6 bg-[#3a2d1f] mx-0.5" />
+
+          {/* 1-6 Equipped Real-Time Skills */}
+          {Array.from({ length: MAX_EQUIPPED_SKILLS }).map((_, idx) => {
+            const sk = equippedSkills[idx];
+            const keyLbl = formatKeyCode(skillKeyCodes[idx] || `Digit${idx + 1}`);
+            if (!sk) {
+              return (
+                <button
+                  key={idx}
+                  onClick={() => onOpenModal('jobs')}
+                  title={`Slot ${keyLbl}: Empty — Open Skills (${formatKeyCode(ow.openSkills)}) to equip`}
+                  className="relative w-10 h-9 rounded border border-[#2a2118] bg-[#0f0c0a]/80 hover:border-[#4b3b29] flex items-center justify-center cursor-pointer opacity-55"
+                >
+                  <span className="absolute top-0 left-0.5 text-[7px] font-mono-num text-[#7c6b54] leading-none pt-0.5">
+                    {keyLbl}
+                  </span>
+                  <span className="text-[9px] text-[#5e503f]">—</span>
+                </button>
+              );
+            }
+            const skLv = getSkillLevel(player, sk.id);
+            const eff = getEffectiveSkill(sk, Math.max(1, skLv), player);
+            const cd = player.cooldowns[sk.id] || 0;
+            const onCd = cd > 0.05;
+            const lowRes = player.mp < eff.mpCost || player.stamina < eff.staminaCost;
+            const disabled = onCd || lowRes;
+            return (
+              <button
+                key={sk.id}
+                onClick={() => onSelectSkill(sk)}
+                title={`[${keyLbl}] ${sk.name} (Lv.${skLv}) — ${eff.mpCost > 0 ? `${eff.mpCost} MP ` : ''}${eff.staminaCost > 0 ? `${eff.staminaCost} STM ` : ''}· ${sk.description}`}
+                className={`relative w-11 h-9 rounded border flex flex-col items-center justify-center px-0.5 transition-colors cursor-pointer overflow-hidden ${
+                  disabled
+                    ? 'bg-[#120e0b] border-[#2e241b] opacity-60'
+                    : 'bg-[#1c1611] border-[#4d3b27] hover:border-[#d4a24c] hover:bg-[#2a2016]'
+                }`}
+              >
+                <span className="absolute top-0 left-0.5 text-[7px] font-mono-num text-[#a89578] leading-none pt-0.5">
+                  {keyLbl}
+                </span>
+                <span
+                  className="w-2 h-2 rounded-full mt-1 shrink-0"
+                  style={{ backgroundColor: sk.color || '#38bdf8' }}
+                />
+                <span className="text-[7.5px] font-semibold text-[#f3e6cf] leading-tight truncate max-w-[38px] mt-0.5">
+                  {sk.name.split(' ')[0]}
+                </span>
+                <span className="text-[6.5px] font-mono-num leading-none text-[#94a3b8]">
+                  {eff.mpCost > 0 ? `${eff.mpCost}M` : `${eff.staminaCost}S`}
+                </span>
+                {onCd && (
+                  <div className="absolute inset-0 bg-black/72 flex items-center justify-center font-mono-num text-[10px] font-bold text-amber-300">
+                    {cd.toFixed(1)}s
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* === VERY BOTTOM EDGE: Dedicated Dual EXP Strip (Base EXP + Job EXP Separated) === */}
+      <div className="fixed bottom-1 left-2 right-2 pointer-events-auto">
+        <div className="bg-[#120e0b]/88 backdrop-blur-[2px] border border-[#463625] rounded px-2.5 py-1 shadow-md grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+          {/* Base EXP Bar */}
+          <div
+            className="flex items-center gap-2 text-[10px]"
+            title={`Base EXP: ${player.baseExp} / ${nextBaseExp} (Base Lv.${player.baseLevel})`}
+          >
+            <span className="font-mono-num font-bold text-amber-300 whitespace-nowrap shrink-0">
+              BASE Lv.{player.baseLevel}
+              {player.baseLevel >= MAX_PLAYER_LEVEL ? ' MAX' : ''}
+            </span>
+            <div className="flex-1 h-1.5 bg-[#251d15] rounded-sm overflow-hidden">
+              <div
+                className="h-full bg-amber-400 transition-all duration-150"
+                style={{ width: `${baseExpPct}%` }}
+              />
+            </div>
+            <span className="font-mono-num text-[#d8c8ae] whitespace-nowrap shrink-0">
+              {player.baseLevel >= MAX_PLAYER_LEVEL
+                ? 'MAX'
+                : `${player.baseExp}/${nextBaseExp} (${Math.floor(baseExpPct)}%)`}
+            </span>
           </div>
 
-          {/* Collapsible Action Log / World Feed */}
-          <div className="bg-[#120e0b]/92 backdrop-blur-[2px] border border-[#463625] rounded overflow-hidden shadow-lg">
-            <div className="flex items-center border-b border-[#30251a] text-[11px]">
-              <button
-                onClick={() => {
-                  setLogTab('action');
-                  setLogExpanded(true);
-                }}
-                className={`flex-1 py-1 font-semibold cursor-pointer ${
-                  logTab === 'action' ? 'bg-[#261e16] text-[#f5e7ce]' : 'text-[#9a8870] hover:text-[#d8c8ae]'
-                }`}
-              >
-                Log
-              </button>
-              <button
-                onClick={() => {
-                  setLogTab('world');
-                  setLogExpanded(true);
-                }}
-                className={`flex-1 py-1 font-semibold cursor-pointer ${
-                  logTab === 'world' ? 'bg-[#261e16] text-[#fbbf24]' : 'text-[#9a8870] hover:text-[#d8c8ae]'
-                }`}
-              >
-                World News
-              </button>
-              <button
-                onClick={() => setLogExpanded((v) => !v)}
-                title={logExpanded ? 'Minimize Log' : 'Expand Log'}
-                className="px-2 py-1 text-[#9a8870] hover:text-[#f5e7ce] hover:bg-[#231b13] cursor-pointer"
-              >
-                {logExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-              </button>
+          {/* Job EXP Bar */}
+          <div
+            className="flex items-center gap-2 text-[10px]"
+            title={`Job EXP (${job.name}): ${jobProg.exp} / ${nextJobExp} (Job Lv.${jobProg.level})`}
+          >
+            <span className="font-mono-num font-bold text-sky-300 whitespace-nowrap shrink-0">
+              JOB {job.name} JLv.{jobProg.level}
+            </span>
+            <div className="flex-1 h-1.5 bg-[#251d15] rounded-sm overflow-hidden">
+              <div
+                className="h-full bg-sky-400 transition-all duration-150"
+                style={{ width: `${jobExpPct}%` }}
+              />
             </div>
-
-            {logExpanded ? (
-              <div className="h-24 overflow-y-auto p-2 space-y-1 text-[11px] leading-snug">
-                {activeLogList.slice(0, 14).map((entry) => (
-                  <div
-                    key={entry.id}
-                    className={
-                      entry.category === 'combat'
-                        ? 'text-rose-200'
-                        : entry.category === 'loot'
-                          ? 'text-amber-300'
-                          : entry.category === 'survival'
-                            ? 'text-emerald-300'
-                            : entry.category === 'quest'
-                              ? 'text-sky-300'
-                              : entry.category === 'world'
-                                ? 'text-[#f3d48c]'
-                                : 'text-[#cfc0a8]'
-                    }
-                  >
-                    <span className="font-mono-num text-[#7c6b54] mr-1">[{entry.turn}]</span>
-                    {entry.text}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              latestEntry && (
-                <div
-                  onClick={() => setLogExpanded(true)}
-                  className="px-2 py-1.5 text-[10px] text-[#cfc0a8] truncate cursor-pointer hover:bg-[#1c1610]"
-                  title={latestEntry.text}
-                >
-                  <span className="font-mono-num text-[#7c6b54] mr-1">[{latestEntry.turn}]</span>
-                  {latestEntry.text}
-                </div>
-              )
-            )}
+            <span className="font-mono-num text-[#cbe5f7] whitespace-nowrap shrink-0">
+              {jobProg.exp}/{nextJobExp} ({Math.floor(jobExpPct)}%)
+            </span>
           </div>
         </div>
       </div>
@@ -570,7 +1164,7 @@ export const HUD: React.FC<HUDProps> = ({
   );
 };
 
-const VitalBar: React.FC<{
+const SlimVitalBar: React.FC<{
   label: string;
   value: number;
   max: number;
@@ -579,39 +1173,42 @@ const VitalBar: React.FC<{
 }> = ({ label, value, max, color, textColor }) => {
   const pct = Math.max(0, Math.min(100, (value / Math.max(1, max)) * 100));
   return (
-    <div className="flex items-center gap-2 text-[10px]">
-      <span className="w-6 text-[#bfb097] font-semibold shrink-0">{label}</span>
-      <div className="flex-1 h-2 bg-[#251d15] rounded-sm overflow-hidden">
+    <div className="flex items-center gap-1.5 text-[9px] leading-tight">
+      <span className="w-4 text-[#bfb097] font-semibold shrink-0">{label}</span>
+      <div className="flex-1 h-1.5 bg-[#251d15] rounded-sm overflow-hidden">
         <div
           className={`h-full ${color} transition-all duration-150`}
           style={{ width: `${pct}%` }}
         />
       </div>
-      <span className={`w-12 text-right font-mono-num font-semibold shrink-0 ${textColor}`}>
+      <span className={`w-11 text-right font-mono-num font-semibold shrink-0 ${textColor}`}>
         {value}/{max}
       </span>
     </div>
   );
 };
 
-const PanelBtn: React.FC<{
+const MenuDrawerBtn: React.FC<{
   icon: React.ReactNode;
   label: string;
   hotkey: string;
   badge?: string;
   badgeColor?: string;
+  title?: string;
   onClick: () => void;
-}> = ({ icon, label, hotkey, badge, badgeColor = 'text-amber-300', onClick }) => (
+}> = ({ icon, label, hotkey, badge, badgeColor = 'text-amber-300', title, onClick }) => (
   <button
     onClick={onClick}
-    className="flex items-center gap-1 px-2 py-1 rounded text-[#d8c8ae] hover:bg-[#2a2016] hover:text-[#fbbf24] transition-colors cursor-pointer whitespace-nowrap"
+    title={title || `${label} (${hotkey})`}
+    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-[11px] text-[#d8c8ae] hover:bg-[#2a2016] hover:text-[#fbbf24] transition-colors cursor-pointer whitespace-nowrap"
   >
-    {icon}
-    <span className="hidden sm:inline font-medium">{label}</span>
-    {badge ? (
-      <span className={`font-mono-num text-[10px] font-bold ${badgeColor}`}>{badge}</span>
-    ) : (
-      <span className="font-mono-num text-[10px] text-[#8d7b63]">({hotkey})</span>
-    )}
+    <span className="flex items-center gap-2">
+      {icon}
+      <span className="font-medium">{label}</span>
+    </span>
+    <span className="flex items-center gap-1.5">
+      {badge && <span className={`font-mono-num text-[10px] font-bold ${badgeColor}`}>{badge}</span>}
+      <span className="font-mono-num text-[9px] text-[#8d7b63]">({hotkey})</span>
+    </span>
   </button>
 );

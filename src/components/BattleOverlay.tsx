@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BattleEncounter,
+  LevelUpBannerEvent,
   PlayerState,
   SkillDef,
   WorldState,
 } from '../types/game';
 import { JOBS } from '../data/jobs';
 import { ITEM_TEMPLATES } from '../data/items';
+import { SHIELD_BEARER_MOB_PROFILES } from '../data/balanceConfig';
 import {
   BattleAction,
   formatStatusBadge,
   formatStatusValue,
+  getBuffSkillLockState,
   getDerivedStats,
   getEffectiveSkill,
   getEquippedBattleSkills,
@@ -44,6 +47,7 @@ interface BattleOverlayProps {
   player: PlayerState;
   world: WorldState;
   keybinds: KeybindConfig;
+  levelUpBanner?: LevelUpBannerEvent | null;
   tutorialActive?: boolean;
   onShowTutorial?: () => void;
   onSelectEnemy: (enemyId: string) => void;
@@ -56,6 +60,7 @@ export const BattleOverlay: React.FC<BattleOverlayProps> = ({
   player,
   world,
   keybinds,
+  levelUpBanner,
   tutorialActive,
   onShowTutorial,
   onSelectEnemy,
@@ -272,7 +277,7 @@ export const BattleOverlay: React.FC<BattleOverlayProps> = ({
             <span className="font-bold">Round #{battle.round}</span>
             <span
               className="text-[11px] text-cyan-300 font-semibold hidden sm:inline"
-              title={`Speed ${derived.speed} (Base 10 + 1 per 10 AGI). Gains +${derived.speed} Swift Gauge per turn — at 100 grants a free bonus Swift Turn!`}
+              title={`Speed ${derived.speed} (Job Base ${job.baseSpeed} + 1 per 2 AGI + gear). Gains +${derived.speed} Swift Gauge per turn — at 100 grants a free bonus Swift Turn!`}
             >
               SPD {derived.speed} · Swift {battle.swiftGauge || 0}/100
             </span>
@@ -355,6 +360,25 @@ export const BattleOverlay: React.FC<BattleOverlayProps> = ({
               </div>
             </div>
           )}
+          {/* LEVEL-UP CELEBRATORY FLOATING BANNER IN BATTLE */}
+          {levelUpBanner && (
+            <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center animate-bounce">
+              <div
+                className={`px-6 py-2 rounded border-2 shadow-2xl backdrop-blur-sm ${
+                  levelUpBanner.kind === 'job'
+                    ? 'bg-sky-950/90 border-cyan-300 text-cyan-100 shadow-cyan-500/40'
+                    : 'bg-amber-950/90 border-amber-300 text-amber-100 shadow-amber-500/40'
+                }`}
+              >
+                <div className="font-display text-lg font-extrabold tracking-wider text-center">
+                  {levelUpBanner.label}
+                </div>
+                <div className="text-[11px] font-mono-num text-center opacity-90">
+                  {levelUpBanner.subtitle}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* ZONE 3: COMPACT VITALS & ENEMY TARGET ROW (~74px, zero scroll) */}
@@ -370,6 +394,8 @@ export const BattleOverlay: React.FC<BattleOverlayProps> = ({
               </div>
               <span className="text-[10px] font-mono-num text-[#9f8c70] shrink-0">
                 ATK {derived.atk} · MAG {derived.mag} · DEF {derived.def}
+                {derived.subWeaponGuardRate > 0 ? ` · BLK ${derived.subWeaponGuardRate}%` : ''}
+                {derived.subWeaponFollowUpChance > 0 ? ` · SUB ${derived.subWeaponFollowUpChance}%` : ''}
               </span>
             </div>
 
@@ -474,6 +500,14 @@ export const BattleOverlay: React.FC<BattleOverlayProps> = ({
                         />
                       )}
                       <span className="text-[11px] font-bold text-[#f7ebd4] truncate">{mob.name}</span>
+                      {!isDead && SHIELD_BEARER_MOB_PROFILES[mob.templateId] && (
+                        <span
+                          className="shrink-0 text-cyan-300"
+                          title={`Shield Bearer — Can activate ${SHIELD_BEARER_MOB_PROFILES[mob.templateId].skillName}`}
+                        >
+                          <Shield className="w-3 h-3" />
+                        </span>
+                      )}
                     </div>
                     <span className={`text-[9px] font-mono-num font-bold shrink-0 ${tierColor}`}>
                       {tierLabel} Lv.{mob.level}
@@ -688,8 +722,9 @@ export const BattleOverlay: React.FC<BattleOverlayProps> = ({
                       const rank = Math.max(1, getSkillLevel(player, sk.id));
                       const eff = getEffectiveSkill(sk, rank, player);
                       const cd = player.cooldowns[sk.id] || 0;
+                      const buffLock = getBuffSkillLockState(player, sk);
                       const notEnoughRes = player.mp < eff.mpCost || player.stamina < eff.staminaCost;
-                      const disabled = controlsLocked || cd > 0 || notEnoughRes;
+                      const disabled = controlsLocked || cd > 0 || buffLock.locked || notEnoughRes;
 
                       const previewParts: string[] = [];
                       if (eff.damageMult && (eff.estimatedPower || 0) > 0) {
@@ -713,8 +748,20 @@ export const BattleOverlay: React.FC<BattleOverlayProps> = ({
                         previewParts.push('Purify');
                       }
 
+                      const buffBadge =
+                        buffLock.reason === 'active'
+                          ? `Active ${buffLock.turnsLeft}t`
+                          : `Buff CD ${buffLock.turnsLeft}t`;
+                      const buffReasonText =
+                        buffLock.reason === 'active'
+                          ? `Buff already active (${buffLock.turnsLeft}t left)`
+                          : `Buff recovery cooldown (${buffLock.turnsLeft}t left)`;
                       const previewText =
-                        previewParts.length > 0 ? previewParts.slice(0, 2).join(' · ') : sk.description;
+                        buffLock.locked
+                          ? buffReasonText
+                          : previewParts.length > 0
+                            ? previewParts.slice(0, 2).join(' · ')
+                            : sk.description;
                       const scalingHint = sk.scalingStat
                         ? ` · Scales w/ ${sk.scalingStat.toUpperCase()} +${eff.statFlatBonus}`
                         : '';
@@ -739,7 +786,11 @@ export const BattleOverlay: React.FC<BattleOverlayProps> = ({
                               />
                               [{formatKeyCode(skillKeyCodes[idx])}] {sk.name}
                             </span>
-                            {cd > 0 ? (
+                            {buffLock.locked ? (
+                              <span className="text-[9px] text-cyan-300 font-mono-num font-bold shrink-0">
+                                {buffBadge}
+                              </span>
+                            ) : cd > 0 ? (
                               <span className="text-[10px] text-amber-400 font-mono-num font-bold shrink-0">
                                 CD {cd}
                               </span>

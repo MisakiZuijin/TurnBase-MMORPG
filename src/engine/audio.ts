@@ -448,25 +448,133 @@ export function getRegionBgmTrack(regionId: RegionId, biome: RegionState['biome'
   }
 }
 
+export interface AudioVolumeSettings {
+  master: number; // 0..1
+  bgm: number; // 0..1
+  sfx: number; // 0..1
+  muted: boolean;
+}
+
+const AUDIO_SETTINGS_STORAGE_KEY = 'valdris_audio_settings_v1';
+const BASE_GAIN_BOOST = 1.5; // +50% base gain boost safely protected by DynamicsCompressorNode
+
+function clamp01(v: number): number {
+  if (Number.isNaN(v)) return 0.8;
+  return Math.max(0, Math.min(1, v));
+}
+
+function loadSavedAudioSettings(): AudioVolumeSettings {
+  if (typeof window === 'undefined') {
+    return { master: 0.85, bgm: 0.8, sfx: 0.9, muted: false };
+  }
+  try {
+    const raw = window.localStorage.getItem(AUDIO_SETTINGS_STORAGE_KEY);
+    if (!raw) return { master: 0.85, bgm: 0.8, sfx: 0.9, muted: false };
+    const parsed = JSON.parse(raw) as Partial<AudioVolumeSettings>;
+    return {
+      master: clamp01(typeof parsed.master === 'number' ? parsed.master : 0.85),
+      bgm: clamp01(typeof parsed.bgm === 'number' ? parsed.bgm : 0.8),
+      sfx: clamp01(typeof parsed.sfx === 'number' ? parsed.sfx : 0.9),
+      muted: !!parsed.muted,
+    };
+  } catch {
+    return { master: 0.85, bgm: 0.8, sfx: 0.9, muted: false };
+  }
+}
+
 class RetroAudio {
   private ctx: AudioContext | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private masterGain: GainNode | null = null;
   private bgmGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
   private bgmFilter: BiquadFilterNode | null = null;
   private bgmTimer: number | null = null;
   private currentTrack: BgmTrackId | null = null;
   private bgmStep = 0;
   private unlockBound = false;
-  public muted = false;
+  private settings: AudioVolumeSettings = loadSavedAudioSettings();
+  private listeners: Set<(s: AudioVolumeSettings) => void> = new Set();
+
+  public get muted(): boolean {
+    return this.settings.muted;
+  }
+
+  public set muted(flag: boolean) {
+    this.setMuted(flag);
+  }
 
   constructor() {
     this.bindGestureUnlock();
+  }
+
+  private persistSettings() {
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(AUDIO_SETTINGS_STORAGE_KEY, JSON.stringify(this.settings));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+    const snapshot = { ...this.settings };
+    this.listeners.forEach((fn) => fn(snapshot));
+  }
+
+  public subscribe(listener: (s: AudioVolumeSettings) => void): () => void {
+    this.listeners.add(listener);
+    listener({ ...this.settings });
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  public getSettings(): AudioVolumeSettings {
+    return { ...this.settings };
+  }
+
+  private applyGains() {
+    if (!this.ctx || !this.masterGain || !this.bgmGain || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const masterTarget = this.settings.muted ? 0.0001 : Math.max(0.0001, this.settings.master);
+    const bgmTarget = Math.max(0.0001, Math.min(1.45, 0.65 * BASE_GAIN_BOOST * this.settings.bgm));
+    const sfxTarget = Math.max(0.0001, Math.min(1.65, 1.0 * BASE_GAIN_BOOST * this.settings.sfx));
+    this.masterGain.gain.setTargetAtTime(masterTarget, now, 0.03);
+    this.bgmGain.gain.setTargetAtTime(bgmTarget, now, 0.03);
+    this.sfxGain.gain.setTargetAtTime(sfxTarget, now, 0.03);
+  }
+
+  public setMasterVolume(v: number) {
+    this.settings.master = clamp01(v);
+    if (this.settings.master > 0 && this.settings.muted) {
+      this.settings.muted = false;
+      if (this.currentTrack && this.bgmTimer === null) this.startBgmLoop();
+    }
+    this.applyGains();
+    this.persistSettings();
+  }
+
+  public setBgmVolume(v: number) {
+    this.settings.bgm = clamp01(v);
+    this.applyGains();
+    this.persistSettings();
+  }
+
+  public setSfxVolume(v: number) {
+    this.settings.sfx = clamp01(v);
+    this.applyGains();
+    this.persistSettings();
+  }
+
+  public toggleMute(): boolean {
+    this.setMuted(!this.settings.muted);
+    return this.settings.muted;
   }
 
   private bindGestureUnlock() {
     if (typeof window === 'undefined' || this.unlockBound) return;
     this.unlockBound = true;
     const unlock = () => {
-      if (this.muted) return;
+      if (this.settings.muted) return;
       const ctx = this.ensureContext();
       if (ctx && ctx.state === 'suspended') {
         ctx.resume().catch(() => {});
@@ -480,7 +588,7 @@ class RetroAudio {
   }
 
   private ensureContext(): AudioContext | null {
-    if (this.muted) return null;
+    if (this.settings.muted) return null;
     if (!this.ctx && typeof window !== 'undefined') {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
@@ -490,41 +598,56 @@ class RetroAudio {
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
-    if (this.ctx && !this.bgmGain) {
+    if (this.ctx && !this.masterGain) {
+      // DynamicsCompressor protects the +50% boosted mix from clipping/distortion
+      this.compressor = this.ctx.createDynamicsCompressor();
+      this.compressor.threshold.value = -14;
+      this.compressor.knee.value = 18;
+      this.compressor.ratio.value = 6;
+      this.compressor.attack.value = 0.004;
+      this.compressor.release.value = 0.14;
+      this.compressor.connect(this.ctx.destination);
+
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = Math.max(0.0001, this.settings.master);
+      this.masterGain.connect(this.compressor);
+
       this.bgmFilter = this.ctx.createBiquadFilter();
       this.bgmFilter.type = 'lowpass';
       this.bgmFilter.frequency.value = 3000;
 
       this.bgmGain = this.ctx.createGain();
-      this.bgmGain.gain.value = 0.65;
-
+      this.bgmGain.gain.value = Math.max(0.0001, Math.min(1.45, 0.65 * BASE_GAIN_BOOST * this.settings.bgm));
       this.bgmFilter.connect(this.bgmGain);
-      this.bgmGain.connect(this.ctx.destination);
+      this.bgmGain.connect(this.masterGain);
+
+      this.sfxGain = this.ctx.createGain();
+      this.sfxGain.gain.value = Math.max(0.0001, Math.min(1.65, 1.0 * BASE_GAIN_BOOST * this.settings.sfx));
+      this.sfxGain.connect(this.masterGain);
     }
     return this.ctx;
   }
 
   public setMuted(flag: boolean) {
-    this.muted = flag;
+    this.settings.muted = flag;
     if (flag) {
       this.stopBgmTimer();
-      if (this.bgmGain && this.ctx) {
-        this.bgmGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.04);
-      }
+      this.applyGains();
     } else {
       const ctx = this.ensureContext();
-      if (this.bgmGain && ctx) {
-        this.bgmGain.gain.setTargetAtTime(0.65, ctx.currentTime, 0.05);
+      if (ctx) {
+        this.applyGains();
       }
       if (this.currentTrack) {
         this.startBgmLoop();
       }
     }
+    this.persistSettings();
   }
 
   public setBgmTrack(track: BgmTrackId | null) {
     if (track === this.currentTrack) {
-      if (track && !this.muted && this.bgmTimer === null) {
+      if (track && !this.settings.muted && this.bgmTimer === null) {
         this.startBgmLoop();
       }
       return;
@@ -532,7 +655,7 @@ class RetroAudio {
     this.currentTrack = track;
     this.bgmStep = 0;
     this.stopBgmTimer();
-    if (track && !this.muted) {
+    if (track && !this.settings.muted) {
       this.startBgmLoop();
     }
   }
@@ -550,7 +673,7 @@ class RetroAudio {
   }
 
   private startBgmLoop() {
-    if (typeof window === 'undefined' || !this.currentTrack || this.muted) return;
+    if (typeof window === 'undefined' || !this.currentTrack || this.settings.muted) return;
     this.stopBgmTimer();
     const spec = BGM_TRACKS[this.currentTrack];
     if (!spec) return;
@@ -623,7 +746,7 @@ class RetroAudio {
   }
 
   private playBgmStep() {
-    if (this.muted || !this.currentTrack) return;
+    if (this.settings.muted || !this.currentTrack || this.settings.bgm <= 0.001) return;
     const ctx = this.ensureContext();
     if (!ctx || ctx.state !== 'running') return;
 
@@ -666,8 +789,9 @@ class RetroAudio {
     gainPeak = 0.08,
     delay = 0
   ) {
+    if (this.settings.sfx <= 0.001) return;
     const ctx = this.ensureContext();
-    if (!ctx) return;
+    if (!ctx || !this.sfxGain) return;
 
     const now = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
@@ -683,14 +807,15 @@ class RetroAudio {
     gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + duration + 0.02);
   }
 
   private playNoise(duration: number, gainPeak = 0.07, highpass = 600, delay = 0) {
+    if (this.settings.sfx <= 0.001) return;
     const ctx = this.ensureContext();
-    if (!ctx) return;
+    if (!ctx || !this.sfxGain) return;
 
     const now = ctx.currentTime + delay;
     const bufferSize = Math.floor(ctx.sampleRate * duration);
@@ -713,7 +838,7 @@ class RetroAudio {
 
     noise.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.sfxGain);
     noise.start(now);
     noise.stop(now + duration + 0.01);
   }
@@ -736,6 +861,14 @@ class RetroAudio {
   hit() {
     this.playTone(150, 55, 0.11, 'sawtooth', 0.08);
     this.playNoise(0.06, 0.07, 300);
+  }
+
+  guardClang() {
+    // Crisp metallic shield parry / block deflection clang
+    this.playNoise(0.07, 0.1, 2200, 0);
+    this.playTone(940, 620, 0.14, 'triangle', 0.095, 0);
+    this.playTone(1420, 1180, 0.18, 'sine', 0.065, 0.015);
+    this.playTone(460, 290, 0.11, 'square', 0.045, 0);
   }
 
   magic() {
@@ -776,12 +909,30 @@ class RetroAudio {
     this.playTone(330, 880, 0.28, 'triangle', 0.05, 0.06);
   }
 
-  levelUp() {
-    const notes = [523.25, 659.25, 783.99, 1046.5];
+  baseLevelUp() {
+    // Golden triumphant ascending brass/chime fanfare
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
     notes.forEach((n, i) => {
-      this.playTone(n, n, i === 3 ? 0.34 : 0.11, 'triangle', 0.08, i * 0.09);
-      this.playTone(n * 0.5, n * 0.5, i === 3 ? 0.34 : 0.11, 'square', 0.035, i * 0.09);
+      const dur = i === notes.length - 1 ? 0.42 : 0.11;
+      const delay = i * 0.08;
+      this.playTone(n, n, dur, 'triangle', 0.09, delay);
+      this.playTone(n * 0.5, n * 0.5, dur, 'square', 0.038, delay);
     });
+  }
+
+  jobLevelUp() {
+    // Crystalline cyan harmonic mastery arpeggio
+    const notes = [587.33, 739.99, 880.0, 1174.66];
+    notes.forEach((n, i) => {
+      const dur = i === notes.length - 1 ? 0.38 : 0.1;
+      const delay = i * 0.075;
+      this.playTone(n, n * 1.005, dur, 'sine', 0.085, delay);
+      this.playTone(n * 1.5, n * 1.5, dur * 0.8, 'triangle', 0.04, delay + 0.02);
+    });
+  }
+
+  levelUp() {
+    this.baseLevelUp();
   }
 
   uiClick() {
@@ -795,6 +946,21 @@ class RetroAudio {
   campfire() {
     this.playNoise(0.18, 0.05, 900);
     this.playTone(330, 440, 0.18, 'sine', 0.05, 0.05);
+  }
+
+  minePick() {
+    // Crisp metallic pickaxe strike + stone shatter crunch
+    this.playTone(1180, 620, 0.09, 'triangle', 0.09, 0);
+    this.playTone(1760, 1240, 0.07, 'square', 0.04, 0.01);
+    this.playNoise(0.11, 0.07, 1900, 0.02);
+    this.playTone(1480, 1980, 0.1, 'triangle', 0.05, 0.09);
+  }
+
+  harvestBush() {
+    // Soft leafy rustle + gentle botanical chime
+    this.playNoise(0.12, 0.045, 2400, 0);
+    this.playTone(660, 880, 0.09, 'sine', 0.05, 0.04);
+    this.playTone(880, 1175, 0.12, 'triangle', 0.05, 0.09);
   }
 }
 

@@ -6,10 +6,22 @@ import {
   Quest,
   RegionId,
   RegionState,
+  ResourceNode,
   TileType,
   TorchProp,
 } from '../types/game';
 import { MONSTER_TEMPLATES } from './monsters';
+import {
+  calcBoostedEnemyDef,
+  calcBoostedEnemyMaxHp,
+  calcMobInnateBaseShield,
+  calcScaledEnemyAttack,
+  getMobBehavior,
+  getResourceMaxChargesByTier,
+  isOreNodeKind,
+  pickRandomRegionalBush,
+  pickRandomRegionalOre,
+} from './balanceConfig';
 
 export const MAP_W = 40;
 export const MAP_H = 30;
@@ -72,13 +84,144 @@ export function isTileWalkable(tile: TileType): boolean {
   );
 }
 
+/**
+ * Populates a non-safe region with randomized per-region Mining Ore Veins
+ * (with region-scaled random ore tiers) and wild Herb/Berry/Alchemy Bushes.
+ */
+export function seedProceduralRegionResources(region: RegionState, forceReset = false): void {
+  if (region.isSafeZone) {
+    region.proceduralResourcesSeeded = true;
+    return;
+  }
+
+  region.resources.forEach((r) => {
+    if (!r.nodeCategory) {
+      r.nodeCategory = isOreNodeKind(r.kind) ? 'ore' : 'bush';
+    }
+    if (!r.tier) {
+      r.tier = Math.max(1, Math.min(5, Math.ceil(region.dangerLevel / 2))) as 1 | 2 | 3 | 4 | 5;
+    }
+  });
+
+  if (region.proceduralResourcesSeeded && !forceReset) return;
+  if (forceReset) {
+    region.resources = region.resources.filter((r) => !r.isProcedural);
+  }
+
+  const occupied = new Set<string>();
+  const mark = (x: number, y: number, pad = 0) => {
+    for (let dy = -pad; dy <= pad; dy++) {
+      for (let dx = -pad; dx <= pad; dx++) {
+        occupied.add(`${x + dx},${y + dy}`);
+      }
+    }
+  };
+
+  region.portals.forEach((p) => mark(p.x, p.y, 2));
+  region.npcs.forEach((n) => mark(n.x, n.y, 1));
+  region.chests.forEach((c) => mark(c.x, c.y, 1));
+  region.torches.forEach((t) => mark(t.x, t.y, 1));
+  region.resources.forEach((r) => mark(r.x, r.y, 2));
+
+  const candidates: { x: number; y: number }[] = [];
+  for (let y = 3; y < region.height - 3; y++) {
+    for (let x = 3; x < region.width - 3; x++) {
+      const tile = region.tiles[y]?.[x];
+      if (!tile || tile === 'portal' || tile === 'trap_spike' || !isTileWalkable(tile)) continue;
+      if (occupied.has(`${x},${y}`)) continue;
+      candidates.push({ x, y });
+    }
+  }
+
+  // Fisher-Yates shuffle for genuine per-region / per-floor random placement
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = candidates[i];
+    candidates[i] = candidates[j];
+    candidates[j] = tmp;
+  }
+
+  const isDungeon = !!region.dungeonMaxFloors;
+  const effectiveDanger = isDungeon
+    ? Math.max(1, Math.min(10, Math.ceil((region.maxLevel || region.dangerLevel * 5) / 5)))
+    : region.dangerLevel;
+
+  const targetOres = isDungeon ? 3 + Math.floor(Math.random() * 3) : 4 + Math.floor(Math.random() * 3);
+  const targetBushes = isDungeon ? 2 + Math.floor(Math.random() * 2) : 4 + Math.floor(Math.random() * 3);
+
+  const placedCoords: { x: number; y: number }[] = region.resources.map((r) => ({ x: r.x, y: r.y }));
+
+  const takeSpot = (): { x: number; y: number } | null => {
+    for (let i = 0; i < candidates.length; i++) {
+      const pt = candidates[i];
+      const tooClose = placedCoords.some((p) => Math.abs(p.x - pt.x) + Math.abs(p.y - pt.y) < 4);
+      if (tooClose) continue;
+      candidates.splice(i, 1);
+      placedCoords.push(pt);
+      return pt;
+    }
+    return null;
+  };
+
+  let idx = 1;
+  for (let i = 0; i < targetOres; i++) {
+    const spot = takeSpot();
+    if (!spot) break;
+    const spec = pickRandomRegionalOre(effectiveDanger, region.biome);
+    const maxCharges = getResourceMaxChargesByTier(spec.tier);
+    const node: ResourceNode = {
+      id: `proc_ore_${region.id}_${region.dungeonFloor || 0}_${idx++}_${Math.random().toString(36).slice(2, 6)}`,
+      x: spot.x,
+      y: spot.y,
+      kind: spec.kind,
+      nodeCategory: 'ore',
+      tier: spec.tier,
+      charges: maxCharges,
+      maxCharges,
+      name: spec.name,
+      itemId: spec.itemId,
+      secondaryItemId: spec.secondaryItemId,
+      depletedTurns: 0,
+      isProcedural: true,
+    };
+    region.resources.push(node);
+  }
+
+  for (let i = 0; i < targetBushes; i++) {
+    const spot = takeSpot();
+    if (!spot) break;
+    const spec = pickRandomRegionalBush(effectiveDanger, region.biome);
+    const maxCharges = getResourceMaxChargesByTier(spec.tier);
+    const node: ResourceNode = {
+      id: `proc_bush_${region.id}_${region.dungeonFloor || 0}_${idx++}_${Math.random().toString(36).slice(2, 6)}`,
+      x: spot.x,
+      y: spot.y,
+      kind: spec.kind,
+      nodeCategory: 'bush',
+      tier: spec.tier,
+      charges: maxCharges,
+      maxCharges,
+      name: spec.name,
+      itemId: spec.itemId,
+      secondaryItemId: spec.secondaryItemId,
+      depletedTurns: 0,
+      isProcedural: true,
+    };
+    region.resources.push(node);
+  }
+
+  region.proceduralResourcesSeeded = true;
+}
+
 let mobUid = 1;
 export function spawnMonsterInstance(templateId: string, x: number, y: number, overrideLevel?: number): MonsterEntity {
   const tpl = MONSTER_TEMPLATES[templateId];
   const targetLv = overrideLevel ? Math.max(1, Math.min(50, Math.round(overrideLevel))) : tpl.level;
   const lvScale = overrideLevel ? Math.max(0.65, targetLv / Math.max(1, tpl.level)) : 1;
   const hpScale = overrideLevel ? Math.pow(lvScale, 1.12) : 1;
-  const scaledMaxHp = Math.max(18, Math.round(tpl.maxHp * hpScale));
+  const scaledMaxHp = calcBoostedEnemyMaxHp(Math.max(18, Math.round(tpl.maxHp * hpScale)), tpl.tier);
+  const innateShield = calcMobInnateBaseShield(scaledMaxHp, tpl.tier, targetLv, templateId);
+  const behavior = getMobBehavior(templateId, tpl.tier);
   return {
     id: `mob_${templateId}_${mobUid++}_${Math.floor(Math.random() * 999)}`,
     templateId,
@@ -93,15 +236,30 @@ export function spawnMonsterInstance(templateId: string, x: number, y: number, o
     ai: tpl.ai,
     hp: scaledMaxHp,
     maxHp: scaledMaxHp,
-    atk: Math.max(6, Math.round(tpl.atk * lvScale)),
-    mag: tpl.mag > 0 ? Math.max(6, Math.round(tpl.mag * lvScale)) : 0,
-    def: Math.max(1, Math.round(tpl.def * lvScale)),
+    shield: innateShield > 0 ? innateShield : undefined,
+    maxShield: innateShield > 0 ? innateShield : undefined,
+    skillShield: 0,
+    maxSkillShield: 0,
+    atk: calcScaledEnemyAttack(Math.max(6, Math.round(tpl.atk * lvScale)), targetLv, tpl.tier),
+    mag: tpl.mag > 0 ? calcScaledEnemyAttack(Math.max(6, Math.round(tpl.mag * lvScale)), targetLv, tpl.tier) : 0,
+    def: calcBoostedEnemyDef(Math.max(1, Math.round(tpl.def * lvScale)), targetLv, tpl.tier),
     agi: Math.max(3, Math.round(tpl.agi * Math.pow(lvScale, 0.7))),
     range: tpl.range,
     isUndead: tpl.isUndead,
+    behavior,
+    aggroRange: tpl.tier === 'boss' ? 7.5 : tpl.tier === 'elite' ? 6.8 : tpl.range > 1 ? 6.2 : 5.6,
+    leashRange: tpl.tier === 'boss' ? 14.0 : tpl.tier === 'elite' ? 12.0 : 999,
     statuses: [],
     alerted: false,
-    skillCooldown: 0,
+    skillCooldown: 1.5 + Math.random() * 2.5,
+    specialSkillCd: 2.0 + Math.random() * 2.6,
+    attackCd: 0.35 + Math.random() * 0.45,
+    windupTimer: 0,
+    shieldRegenAccum: 0,
+    dotAccum: 0,
+    wanderTimer: 1 + Math.random() * 3,
+    wanderDx: 0,
+    wanderDy: 0,
     hitFlash: 0,
     homeX: x,
     homeY: y,
@@ -181,11 +339,22 @@ function buildDesaAwal(): RegionState {
   drawRoom(tiles, 4, 21, 11, 7, 'wall_stone', 'stone_floor', 9, 21); // Blacksmith Forge (SW)
   drawRoom(tiles, 25, 21, 11, 7, 'wall_wood', 'wood_floor', 30, 21); // Apothecary & Market (SE)
 
-  // Scenic pond, orchard trees & stone courtyard accents
+  // Dedicated Golden Hearth Tavern Pavilion (west of central plaza) & Armory Stall pad
+  fillRect(tiles, 9, 10, 5, 3, 'wood_floor');
+  tiles[10][9] = 'wall_wood';
+  tiles[10][10] = 'wall_wood';
+  tiles[10][11] = 'wall_wood';
+  tiles[10][12] = 'wall_wood';
+  tiles[10][13] = 'wall_wood';
+  // Dedicated Armory Stall & Mercenary Post stone extensions
+  fillRect(tiles, 22, 10, 4, 2, 'wood_floor');
+  fillRect(tiles, 23, 17, 4, 3, 'stone_floor');
+
+  // Scenic pond, orchard trees & stone courtyard accents (placed cleanly away from all NPC posts!)
   fillRect(tiles, 15, 22, 3, 3, 'water');
   fillRect(tiles, 22, 3, 2, 3, 'water');
   const townTrees: [number, number][] = [
-    [2, 11], [2, 18], [16, 4], [17, 6], [23, 23], [24, 25], [37, 11], [37, 18], [13, 12], [26, 17],
+    [2, 11], [2, 18], [16, 4], [17, 6], [23, 23], [24, 25], [37, 11], [37, 18], [36, 4], [36, 25],
   ];
   townTrees.forEach(([x, y]) => { tiles[y][x] = 'tree'; });
 
@@ -209,7 +378,7 @@ function buildDesaAwal(): RegionState {
     {
       id: 'npc_guild', name: 'Commander Eldrin', title: 'Adventurers Guild Master', role: 'guild_master',
       spriteKey: 'npc_guild', x: 30, y: 5, level: 20, hp: 300, maxHp: 300, atk: 30, def: 20, range: 1,
-      dialogue: ['Welcome to the Valdris Guild! Train new Jobs and Passive Skills with me — and check the Quest Board in the central plaza for level-scaled bounties!'],
+      dialogue: ['Welcome to the Valdris Guild Hall! Speak with me here whenever you wish to switch Jobs or undertake official Tier 2 and Tier 3 Advancement Trials.'],
     },
     {
       id: 'npc_smith', name: 'Master Torin', title: 'Valdris Blacksmith', role: 'blacksmith',
@@ -222,9 +391,24 @@ function buildDesaAwal(): RegionState {
       dialogue: ['Never venture far without spring water, warm bread, antidotes, and spare lockpicks!'],
     },
     {
-      id: 'npc_equip_merch', name: 'Merchant Garen', title: 'Armory & Gear Outfitter', role: 'equip_merchant',
+      id: 'npc_equip_merch', name: 'Merchant Garen', title: 'Armory & Sub-Weapon Outfitter', role: 'equip_merchant',
       spriteKey: 'npc_merchant', x: 23, y: 12, level: 12, hp: 160, maxHp: 160, atk: 14, def: 12, range: 1,
-      dialogue: ['Welcome to the Armory Stall! I buy and sell weapons, armor, helms, boots, and accessories tailored to your Grade Level and Job.'],
+      dialogue: ['Welcome to the Armory Stall! I stock weapons, armor, and all 30 class-specific Sub-Weapons from Lv. 1 up to Lv. 50.'],
+    },
+    {
+      id: 'npc_storage', name: 'Vault Keeper Bram', title: 'Valdris Warehouse & Storage', role: 'storage',
+      spriteKey: 'prop_storage', x: 16, y: 12, level: 10, hp: 200, maxHp: 200, atk: 10, def: 20, range: 1,
+      dialogue: ['Store your spare gear, dungeon keys, crafting materials, and travel rations safely in the Valdris Vault — free of charge!'],
+    },
+    {
+      id: 'npc_merc_guild', name: 'Captain Vance', title: 'Mercenary Guildmaster', role: 'mercenary_guild',
+      spriteKey: 'npc_merc_guild', x: 24, y: 18, level: 25, hp: 320, maxHp: 320, atk: 34, def: 24, range: 1,
+      dialogue: ['Need steel at your back? Our mercenaries scale to your Main Level and can be upgraded right here at the Guild!'],
+    },
+    {
+      id: 'npc_tavern', name: 'Barkeep Rowan', title: 'Golden Hearth Tavern Keeper', role: 'tavern_keeper',
+      spriteKey: 'npc_tavern', x: 11, y: 11, level: 12, hp: 150, maxHp: 150, atk: 12, def: 12, range: 1,
+      dialogue: ['Pull up a stool, traveler! Hearty roasts, spiced ales, and traveler gossip to keep your Hunger and Thirst topped off.'],
     },
     {
       id: 'adv_alden', name: 'Alden', title: 'Wandering Paladin (Lv. 3)', role: 'adventurer', jobId: 'knight',
@@ -251,9 +435,11 @@ function buildDesaAwal(): RegionState {
     { x: 15, y: 11, kind: 'torch' },
     { x: 24, y: 11, kind: 'torch' },
     { x: 15, y: 18, kind: 'torch' },
-    { x: 24, y: 18, kind: 'torch' },
+    { x: 25, y: 18, kind: 'torch' },
     { x: 9, y: 9, kind: 'torch' },
     { x: 30, y: 9, kind: 'torch' },
+    { x: 9, y: 12, kind: 'torch' },
+    { x: 13, y: 12, kind: 'torch' },
   ];
 
   return {
@@ -285,7 +471,39 @@ function buildDesaAwal(): RegionState {
       { id: 'res_desa_herb2', x: 3, y: 18, kind: 'herb', name: 'Meadowsweet Bush', itemId: 'mat_herb', depletedTurns: 0 },
     ],
     torches,
-    monsters: [],
+    monsters: [
+      {
+        id: 'mob_training_dummy',
+        templateId: 'training_dummy',
+        name: 'Training Dummy',
+        spriteKey: 'prop_dummy',
+        x: 16,
+        y: 18,
+        vx: 0,
+        vy: 0,
+        level: 1,
+        tier: 'normal',
+        ai: 'melee',
+        hp: 99999,
+        maxHp: 99999,
+        atk: 0,
+        mag: 0,
+        def: 12,
+        agi: 0,
+        range: 1,
+        behavior: 'passive',
+        statuses: [],
+        alerted: false,
+        skillCooldown: 999,
+        hitFlash: 0,
+        homeX: 16,
+        homeY: 18,
+        isTrainingDummy: true,
+        dummyTierIndex: 1,
+        dummyTotalDmg: 0,
+        dummyHitCount: 0,
+      },
+    ],
     npcs,
     traps: [],
     spawnTable: [],
@@ -380,13 +598,13 @@ function buildPadangRumput(): RegionState {
     monsters: [spawnMonsterInstance('slime_king', 34, 22)],
     npcs: [],
     traps: [],
-    spawnTable: ['slime_green', 'wild_wolf', 'goblin_scout'],
+    spawnTable: ['slime_green', 'wild_wolf', 'goblin_scout', 'meadow_boar', 'spore_cap'],
     bossTemplateId: 'slime_king',
-    maxMonsters: 11,
+    maxMonsters: 19,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 9);
+  populateRegionMonsters(region, 16);
   return region;
 }
 
@@ -481,13 +699,13 @@ function buildPantaiKarang(): RegionState {
       },
     ],
     traps: [],
-    spawnTable: ['coral_crab', 'coast_corsair', 'wild_wolf'],
+    spawnTable: ['coral_crab', 'coast_corsair', 'reef_jelly', 'harbor_brigand', 'wild_wolf'],
     bossTemplateId: 'tide_serpent',
-    maxMonsters: 11,
+    maxMonsters: 19,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 9);
+  populateRegionMonsters(region, 16);
   return region;
 }
 
@@ -572,13 +790,13 @@ function buildHutanKegelapan(): RegionState {
     monsters: [spawnMonsterInstance('bandit_chief', 31, 22)],
     npcs: [],
     traps: [],
-    spawnTable: ['forest_bandit', 'bandit_archer', 'giant_spider', 'wild_wolf'],
+    spawnTable: ['forest_bandit', 'bandit_archer', 'giant_spider', 'briar_treant', 'dusk_bat', 'wild_wolf'],
     bossTemplateId: 'bandit_chief',
-    maxMonsters: 12,
+    maxMonsters: 21,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 10);
+  populateRegionMonsters(region, 18);
   return region;
 }
 
@@ -668,12 +886,12 @@ function buildLembahKabut(): RegionState {
     ],
     npcs: [],
     traps: [],
-    spawnTable: ['mist_stalker', 'mist_wraith', 'bandit_archer'],
-    maxMonsters: 11,
+    spawnTable: ['mist_stalker', 'mist_wraith', 'mist_wisp', 'dusk_bat', 'bandit_archer'],
+    maxMonsters: 19,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 9);
+  populateRegionMonsters(region, 16);
   return region;
 }
 
@@ -758,13 +976,13 @@ function buildNgaraiMerah(): RegionState {
     monsters: [spawnMonsterInstance('minotaur_chief', 31, 25)],
     npcs: [],
     traps: [],
-    spawnTable: ['canyon_raider', 'canyon_wyvern', 'bandit_archer'],
+    spawnTable: ['canyon_raider', 'canyon_wyvern', 'canyon_harpy', 'minotaur_brawler', 'orc_marauder'],
     bossTemplateId: 'minotaur_chief',
-    maxMonsters: 12,
+    maxMonsters: 21,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 10);
+  populateRegionMonsters(region, 18);
   return region;
 }
 
@@ -998,6 +1216,7 @@ export function applyDungeonFloor(
   region.torches = torches;
   region.traps = [];
   region.monsters = [];
+  seedProceduralRegionResources(region, true);
 
   let bossName: string | undefined;
   let miniBossName: string | undefined;
@@ -1015,7 +1234,7 @@ export function applyDungeonFloor(
     region.bossTemplateId = bossId;
     bossName = bossMob.name;
     // Populate ONLY normal guards (excludeElites: true guarantees zero mini-bosses on boss floor)
-    populateRegionMonsters(region, 6, { overrideLevelRange: [floorMinLv, floorMaxLv], excludeElites: true });
+    populateRegionMonsters(region, 10, { overrideLevelRange: [floorMinLv, floorMaxLv], excludeElites: true });
   } else {
     // Non-Boss floor: NO Dungeon Boss; random Mini-Boss (45% chance)
     const miniPool = region.dungeonMiniBossPool || [];
@@ -1026,7 +1245,7 @@ export function applyDungeonFloor(
       hasMiniBoss = true;
       miniBossName = miniMob.name;
     }
-    populateRegionMonsters(region, 9, { overrideLevelRange: [floorMinLv, floorMaxLv], excludeElites: true });
+    populateRegionMonsters(region, 14, { overrideLevelRange: [floorMinLv, floorMaxLv], excludeElites: true });
   }
 
   return { isBossFloor, hasMiniBoss, bossName, miniBossName };
@@ -1083,7 +1302,7 @@ function createDungeonRegion(config: {
     traps: [],
     spawnTable: config.spawnTable,
     bossTemplateId: config.bossPool[0],
-    maxMonsters: 10,
+    maxMonsters: 16,
     respawnTimer: 0,
   };
   applyDungeonFloor(region, 1);
@@ -1106,9 +1325,9 @@ function buildReruntuhanKuno(): RegionState {
     exitRegion: 'hutan_kegelapan',
     exitX: 19,
     exitY: MAP_H - 3,
-    spawnTable: ['skeleton_warrior', 'ancient_lich'],
+    spawnTable: ['skeleton_warrior', 'ancient_lich', 'ruin_gargoyle', 'dusk_bat'],
     bossPool: ['cursed_knight_boss'],
-    miniBossPool: ['stone_guardian', 'crypt_sentinel'],
+    miniBossPool: ['stone_guardian', 'crypt_sentinel', 'tomb_mimic'],
   });
 }
 
@@ -1190,13 +1409,13 @@ function buildRawaTerkutuk(): RegionState {
     monsters: [spawnMonsterInstance('mire_queen', 10, 8)],
     npcs: [],
     traps: [],
-    spawnTable: ['swamp_ghoul', 'swamp_witch', 'giant_spider'],
+    spawnTable: ['swamp_ghoul', 'swamp_witch', 'mire_myconid', 'marsh_leech_bat', 'giant_spider'],
     bossTemplateId: 'mire_queen',
-    maxMonsters: 12,
+    maxMonsters: 21,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 10);
+  populateRegionMonsters(region, 18);
   return region;
 }
 
@@ -1283,13 +1502,13 @@ function buildDataranSalju(): RegionState {
     ],
     npcs: [],
     traps: [],
-    spawnTable: ['frost_wraith', 'frost_golem'],
+    spawnTable: ['frost_wraith', 'frost_wisp', 'snow_harpy', 'frost_golem'],
     bossTemplateId: 'frost_king',
-    maxMonsters: 11,
+    maxMonsters: 20,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 9);
+  populateRegionMonsters(region, 17);
   return region;
 }
 
@@ -1383,13 +1602,13 @@ function buildGurunEmas(): RegionState {
     monsters: [spawnMonsterInstance('pharaoh_sentinel', 31, 21)],
     npcs: [],
     traps: [],
-    spawnTable: ['dune_scorpion', 'sand_revenant', 'canyon_wyvern'],
+    spawnTable: ['dune_scorpion', 'sand_revenant', 'sand_gargoyle', 'dune_wyvern', 'canyon_wyvern'],
     bossTemplateId: 'pharaoh_sentinel',
-    maxMonsters: 12,
+    maxMonsters: 21,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 10);
+  populateRegionMonsters(region, 18);
   return region;
 }
 
@@ -1539,11 +1758,11 @@ function buildOpenWorldRegion(cfg: {
     traps: [],
     spawnTable: cfg.spawnTable,
     bossTemplateId: cfg.bossId,
-    maxMonsters: 12,
+    maxMonsters: 22,
     respawnTimer: 0,
   };
 
-  populateRegionMonsters(region, 10);
+  populateRegionMonsters(region, 18);
   return region;
 }
 
@@ -1563,7 +1782,7 @@ function buildSarangGoblin(): RegionState {
     exitRegion: 'pantai_karang',
     exitX: 2,
     exitY: 14,
-    spawnTable: ['goblin_scout', 'goblin_shaman', 'wild_wolf'],
+    spawnTable: ['goblin_scout', 'goblin_shaman', 'goblin_sapper', 'orc_marauder', 'dusk_bat'],
     bossPool: ['goblin_warlord'],
     miniBossPool: ['goblin_bruiser', 'bandit_chief'],
   });
@@ -1582,7 +1801,7 @@ function buildGuaVulkanik(): RegionState {
     exitRegion: 'rawa_terkutuk',
     exitX: 19,
     exitY: MAP_H - 3,
-    spawnTable: ['fire_salamander', 'ash_stalker'],
+    spawnTable: ['fire_salamander', 'ash_stalker', 'sand_gargoyle', 'dune_wyvern'],
     bossPool: ['obsidian_dragon', 'forge_colossus_boss'],
     miniBossPool: ['magma_golem', 'brimstone_drake'],
   });
@@ -1601,7 +1820,7 @@ function buildGuaKristal(): RegionState {
     exitRegion: 'danau_kristal',
     exitX: 19,
     exitY: MAP_H - 3,
-    spawnTable: ['crystal_stalker', 'prism_mage'],
+    spawnTable: ['crystal_stalker', 'prism_mage', 'crystal_gargoyle', 'storm_wisp'],
     bossPool: ['pharaoh_sentinel', 'crystal_leviathan_boss'],
     miniBossPool: ['prism_golem', 'storm_giant'],
   });
@@ -1620,7 +1839,7 @@ function buildBentengTenggelam(): RegionState {
     exitRegion: 'gurun_emas',
     exitX: 19,
     exitY: MAP_H - 3,
-    spawnTable: ['sand_revenant', 'cinder_knight', 'blood_reaper'],
+    spawnTable: ['sand_revenant', 'cinder_knight', 'blood_reaper', 'ruin_gargoyle', 'blood_bat'],
     bossPool: ['abyssal_sovereign', 'cinder_overlord_boss', 'sanguine_count_boss'],
     miniBossPool: ['citadel_warden', 'dread_treant'],
   });
@@ -1639,7 +1858,7 @@ function buildMenaraNaga(): RegionState {
     exitRegion: 'puncak_naga',
     exitX: MAP_W - 3,
     exitY: 14,
-    spawnTable: ['sky_wyrmling', 'elder_wyvern', 'pyre_warlock'],
+    spawnTable: ['sky_wyrmling', 'elder_wyvern', 'pyre_warlock', 'cinder_knight', 'crystal_gargoyle'],
     bossPool: ['obsidian_dragon', 'forge_colossus_boss', 'obsidian_wyrm_boss', 'umbral_archon_boss'],
     miniBossPool: ['caldera_titan', 'drake_champion', 'shadow_executioner'],
   });
@@ -1658,14 +1877,14 @@ function buildLabirinAbadi(): RegionState {
     exitRegion: 'gerbang_kehampaan',
     exitX: 19,
     exitY: MAP_H - 3,
-    spawnTable: ['astral_sentinel', 'starfall_caster', 'void_knight', 'chaos_archmage'],
+    spawnTable: ['astral_sentinel', 'starfall_caster', 'void_knight', 'chaos_archmage', 'void_mimic', 'blood_bat'],
     bossPool: ['sanguine_count_boss', 'obsidian_wyrm_boss', 'umbral_archon_boss', 'star_emperor_boss', 'eternal_sovereign_boss'],
     miniBossPool: ['drake_champion', 'shadow_executioner', 'celestial_golem', 'void_behemoth'],
   });
 }
 
 export function createInitialRegions(): Record<RegionId, RegionState> {
-  return {
+  const allRegions: Record<RegionId, RegionState> = {
     desa_awal: buildDesaAwal(),
     padang_rumput: buildPadangRumput(),
     pantai_karang: buildPantaiKarang(),
@@ -1687,7 +1906,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
         { dir: 'S', label: 'South to Azure Crystal Basin', targetRegion: 'danau_kristal', targetX: 19, targetY: 2 },
         { dir: 'E', label: 'East to Crimson Bloodwood', targetRegion: 'hutan_darah', targetX: 2, targetY: 14 },
       ],
-      spawnTable: ['thorn_boar', 'canopy_druid'], bossId: 'emerald_warden_boss', eliteId: 'moss_titan',
+      spawnTable: ['thorn_boar', 'canopy_druid', 'canopy_myconid', 'briar_treant'], bossId: 'emerald_warden_boss', eliteId: 'moss_titan',
       chestTiers: ['gold', 'silver', 'gold', 'ancient'],
       resources: [
         { name: 'Emerald Wild Hive', kind: 'berry', itemId: 'mat_honey', x: 14, y: 11 },
@@ -1705,7 +1924,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
         { dir: 'S', label: 'South to Emerald Canopy Wilds', targetRegion: 'hutan_zamrud', targetX: 19, targetY: 2 },
         { dir: 'E', label: 'East to Dragonspine Summit', targetRegion: 'puncak_naga', targetX: 2, targetY: 14 },
       ],
-      spawnTable: ['storm_harpy', 'tempest_wolf'], bossId: 'thunder_lord_boss', eliteId: 'storm_giant',
+      spawnTable: ['storm_harpy', 'tempest_wolf', 'storm_wisp', 'snow_harpy'], bossId: 'thunder_lord_boss', eliteId: 'storm_giant',
       chestTiers: ['ancient', 'gold', 'gold', 'silver'],
       resources: [
         { name: 'Storm-Charged Crystal', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 23, y: 11 },
@@ -1724,7 +1943,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
         { dir: 'E', label: 'East to Starfall Plateau', targetRegion: 'dataran_bintang', targetX: 2, targetY: 14 },
         { dir: 'S', label: 'Enter Prismatic Crystal Depths (Lv. 24–34 · 20F)', targetRegion: 'gua_kristal', targetX: 19, targetY: 2 },
       ],
-      spawnTable: ['crystal_stalker', 'prism_mage'], bossId: 'crystal_leviathan_boss', eliteId: 'prism_golem',
+      spawnTable: ['crystal_stalker', 'prism_mage', 'crystal_gargoyle', 'storm_wisp'], bossId: 'crystal_leviathan_boss', eliteId: 'prism_golem',
       chestTiers: ['ancient', 'gold', 'gold', 'ancient'],
       resources: [
         { name: 'Azure Prism Cluster', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 22, y: 10 },
@@ -1742,7 +1961,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
         { dir: 'E', label: 'East to Cursed Mire', targetRegion: 'rawa_terkutuk', targetX: 2, targetY: 14 },
         { dir: 'S', label: "South to Titan's Caldera", targetRegion: 'kawah_titan', targetX: 19, targetY: 2 },
       ],
-      spawnTable: ['ash_stalker', 'cinder_knight'], bossId: 'cinder_overlord_boss', eliteId: 'brimstone_drake',
+      spawnTable: ['ash_stalker', 'cinder_knight', 'dune_wyvern', 'sand_gargoyle'], bossId: 'cinder_overlord_boss', eliteId: 'brimstone_drake',
       chestTiers: ['ancient', 'gold', 'ancient', 'gold'],
       resources: [
         { name: 'Charred Obsidian Vein', kind: 'ore', itemId: 'mat_obsidian', x: 16, y: 11 },
@@ -1761,7 +1980,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
         { dir: 'S', label: 'South to Starfall Plateau', targetRegion: 'dataran_bintang', targetX: 19, targetY: 2 },
         { dir: 'E', label: 'East to Umbral Riftlands', targetRegion: 'lembah_bayangan', targetX: 2, targetY: 14 },
       ],
-      spawnTable: ['blood_reaper', 'crimson_vampire'], bossId: 'sanguine_count_boss', eliteId: 'dread_treant',
+      spawnTable: ['blood_reaper', 'crimson_vampire', 'blood_bat', 'marsh_leech_bat'], bossId: 'sanguine_count_boss', eliteId: 'dread_treant',
       chestTiers: ['ancient', 'ancient', 'gold', 'ancient'],
       resources: [
         { name: 'Bloodcap Shroom', kind: 'swamp_herb', itemId: 'mat_swamp_shroom', x: 16, y: 11 },
@@ -1778,7 +1997,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
         { dir: 'N', label: 'North to Ashen Wastes', targetRegion: 'lembah_abu', targetX: 19, targetY: MAP_H - 3 },
         { dir: 'E', label: 'East to Starfall Plateau', targetRegion: 'dataran_bintang', targetX: 19, targetY: MAP_H - 3 },
       ],
-      spawnTable: ['molten_stalker', 'pyre_warlock'], bossId: 'forge_colossus_boss', eliteId: 'caldera_titan',
+      spawnTable: ['molten_stalker', 'pyre_warlock', 'cinder_knight', 'fire_salamander'], bossId: 'forge_colossus_boss', eliteId: 'caldera_titan',
       chestTiers: ['ancient', 'ancient', 'gold', 'ancient'],
       resources: [
         { name: 'Titan Obsidian Seam', kind: 'ore', itemId: 'mat_obsidian', x: 22, y: 11 },
@@ -1795,7 +2014,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
         { dir: 'S', label: 'South to Crimson Bloodwood', targetRegion: 'hutan_darah', targetX: 19, targetY: 2 },
         { dir: 'E', label: 'Enter Dragonspire Obsidian Spire (Lv. 30–44 · 40F)', targetRegion: 'menara_naga', targetX: 19, targetY: 2 },
       ],
-      spawnTable: ['sky_wyrmling', 'elder_wyvern'], bossId: 'obsidian_wyrm_boss', eliteId: 'drake_champion',
+      spawnTable: ['sky_wyrmling', 'elder_wyvern', 'dune_wyvern', 'storm_harpy'], bossId: 'obsidian_wyrm_boss', eliteId: 'drake_champion',
       chestTiers: ['ancient', 'ancient', 'ancient', 'gold'],
       resources: [
         { name: 'Dragonscale Obsidian', kind: 'ore', itemId: 'mat_obsidian', x: 16, y: 11 },
@@ -1811,7 +2030,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
         { dir: 'W', label: 'West to Crimson Bloodwood', targetRegion: 'hutan_darah', targetX: MAP_W - 3, targetY: 14 },
         { dir: 'S', label: 'South to Threshold of the Void', targetRegion: 'gerbang_kehampaan', targetX: 19, targetY: 2 },
       ],
-      spawnTable: ['umbral_assassin', 'rift_necromancer'], bossId: 'umbral_archon_boss', eliteId: 'shadow_executioner',
+      spawnTable: ['umbral_assassin', 'rift_necromancer', 'blood_bat', 'crimson_vampire'], bossId: 'umbral_archon_boss', eliteId: 'shadow_executioner',
       chestTiers: ['ancient', 'ancient', 'ancient', 'gold'],
       resources: [
         { name: 'Umbral Soul Crystal', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 16, y: 11 },
@@ -1829,7 +2048,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
         { dir: 'S', label: "South to Titan's Caldera", targetRegion: 'kawah_titan', targetX: MAP_W - 3, targetY: 14 },
         { dir: 'E', label: 'East to Threshold of the Void', targetRegion: 'gerbang_kehampaan', targetX: 2, targetY: 14 },
       ],
-      spawnTable: ['astral_sentinel', 'starfall_caster'], bossId: 'star_emperor_boss', eliteId: 'celestial_golem',
+      spawnTable: ['astral_sentinel', 'starfall_caster', 'crystal_gargoyle', 'storm_wisp'], bossId: 'star_emperor_boss', eliteId: 'celestial_golem',
       chestTiers: ['ancient', 'ancient', 'ancient', 'ancient'],
       resources: [
         { name: 'Starfall Aether Node', kind: 'obsidian_ore', itemId: 'mat_mana_crystal', x: 16, y: 11 },
@@ -1847,7 +2066,7 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
         { dir: 'N', label: 'North to Umbral Riftlands', targetRegion: 'lembah_bayangan', targetX: 19, targetY: MAP_H - 3 },
         { dir: 'S', label: 'Enter Abyssal Labyrinth of Eternity (Lv. 36–50 · 50F)', targetRegion: 'labirin_abadi', targetX: 19, targetY: 2 },
       ],
-      spawnTable: ['void_knight', 'chaos_archmage'], bossId: 'eternal_sovereign_boss', eliteId: 'void_behemoth',
+      spawnTable: ['void_knight', 'chaos_archmage', 'void_mimic', 'astral_sentinel'], bossId: 'eternal_sovereign_boss', eliteId: 'void_behemoth',
       chestTiers: ['ancient', 'ancient', 'ancient', 'ancient'],
       resources: [
         { name: 'Void-Tempered Obsidian', kind: 'ore', itemId: 'mat_obsidian', x: 16, y: 11 },
@@ -1865,6 +2084,68 @@ export function createInitialRegions(): Record<RegionId, RegionState> {
     menara_naga: buildMenaraNaga(),
     labirin_abadi: buildLabirinAbadi(),
   };
+
+  Object.values(allRegions).forEach((reg) => {
+    seedProceduralRegionResources(reg, false);
+  });
+
+  // Guarantee every NPC across all regions stands on a clean, tree-free dedicated post
+  for (const reg of Object.values(allRegions)) {
+    ensureDedicatedNpcPosts(reg);
+  }
+
+  return allRegions;
+}
+
+function ensureDedicatedNpcPosts(region: RegionState): void {
+  if (!region.npcs || region.npcs.length === 0) return;
+  const h = region.height;
+  const w = region.width;
+
+  for (const npc of region.npcs) {
+    const nx = Math.round(npc.x);
+    const ny = Math.round(npc.y);
+
+    // Clear all trees & rocks around every NPC (including 2 tiles south where tall canopies overlap sprites!)
+    for (let dy = -1; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const tx = nx + dx;
+        const ty = ny + dy;
+        if (tx <= 0 || tx >= w - 1 || ty <= 0 || ty >= h - 1) continue;
+        const t = region.tiles[ty]?.[tx];
+        if (t === 'tree' || t === 'tree_dark' || t === 'rock') {
+          region.tiles[ty][tx] = region.biome === 'coast' ? 'dirt' : 'grass';
+        }
+      }
+    }
+
+    // Give stationary outdoor NPCs a dedicated wooden or stone post floor pad + warm lantern
+    if (!npc.roams && nx > 1 && nx < w - 2 && ny > 1 && ny < h - 2) {
+      const centerTile = region.tiles[ny]?.[nx];
+      if (centerTile !== 'wood_floor' && centerTile !== 'stone_floor') {
+        const postTile: TileType =
+          npc.role === 'tavern_keeper' || npc.role === 'adventurer' || region.biome === 'coast'
+            ? 'wood_floor'
+            : 'stone_floor';
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const tx = nx + dx;
+            const ty = ny + dy;
+            const cur = region.tiles[ty]?.[tx];
+            if (cur === 'grass' || cur === 'dirt') {
+              region.tiles[ty][tx] = postTile;
+            }
+          }
+        }
+      }
+      const hasNearbyLight = region.torches.some((t) => Math.hypot(t.x - nx, t.y - ny) <= 2.6);
+      if (!hasNearbyLight) {
+        const lx = Math.max(1, Math.min(w - 2, nx - 1));
+        const ly = Math.max(1, Math.min(h - 2, ny - 1));
+        region.torches.push({ x: lx, y: ly, kind: 'torch' });
+      }
+    }
+  }
 }
 
 export function createGuildBoardQuests(): Quest[] {

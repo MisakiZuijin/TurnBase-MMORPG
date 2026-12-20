@@ -1,35 +1,46 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActiveModal,
-  BattleEncounter,
   ChestEntity,
   JobId,
-  MonsterEntity,
+  LevelUpBannerEvent,
   NpcEntity,
+  ResourceNode,
   ScreenMode,
   SkillDef,
 } from './types/game';
+import { JOBS } from './data/jobs';
 import { ITEM_TEMPLATES } from './data/items';
+import { isOreNodeKind, LEVEL_UP_SKILL_POINTS, LEVEL_UP_STAT_POINTS } from './data/balanceConfig';
 import {
-  advanceWorldTurn,
-  BattleAction,
   clearSavedGame,
-  createBattleEncounter,
   createNewGame,
-  executeBattleEnemyPhase,
-  executeBattlePlayerPhase,
-  findPath,
+  formatCountdownMmSs,
   FxSink,
   GameBundle,
+  gatherResource,
+  getEquippedBattleSkills,
+  getGatherStaminaCost,
+  getResourceChargeStatus,
   hasSavedGame,
   interactNearby,
+  isResourceReady,
   loadGame,
-  movePlayerStep,
   pushLog,
   respawnPlayerInTown,
   saveGame,
   useConsumableItem,
 } from './engine/gameLogic';
+import {
+  castRealtimeSkill,
+  createRealtimeState,
+  cycleTrainingDummyArmor,
+  performRealtimeBasicAttack,
+  RealtimeState,
+  spawnRealtimeGuildTrial,
+  tickRealtimeWorld,
+  tryTriggerRealtimePortal,
+} from './engine/realtimeEngine';
 import {
   getTutorialFlags,
   KeybindConfig,
@@ -39,17 +50,19 @@ import {
   saveKeybinds,
 } from './engine/keybinds';
 import {
+  CameraFocusTarget,
   createRenderState,
   RenderContextState,
   renderHD2DWorld,
   screenToTile,
+  screenToWorldPos,
 } from './engine/renderer';
 import { audio, getRegionBgmTrack } from './engine/audio';
 import { TitleScreen } from './components/TitleScreen';
 import { HUD } from './components/HUD';
 import { GameModals } from './components/GameModals';
-import { BattleOverlay } from './components/BattleOverlay';
 import { TutorialOverlay } from './components/TutorialOverlay';
+import { TownIntroOverlay } from './components/TownIntroOverlay';
 
 export default function App() {
   const [screen, setScreen] = useState<ScreenMode>('TITLE');
@@ -57,47 +70,120 @@ export default function App() {
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [activeChest, setActiveChest] = useState<ChestEntity | null>(null);
   const [activeNpc, setActiveNpc] = useState<NpcEntity | null>(null);
-  const [battle, setBattle] = useState<BattleEncounter | null>(null);
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState<boolean>(() => audio.getSettings().muted);
   const [keybinds, setKeybinds] = useState<KeybindConfig>(() => loadKeybinds());
   const [tutorialMode, setTutorialMode] = useState<'overworld' | 'battle' | null>(null);
+  const [townIntroActive, setTownIntroActive] = useState(false);
+  const [levelUpBanner, setLevelUpBanner] = useState<LevelUpBannerEvent | null>(null);
   const [isRebindingKey, setIsRebindingKey] = useState(false);
   const [targetingSkill, setTargetingSkill] = useState<SkillDef | null>(null);
   const [targetingThrowableId, setTargetingThrowableId] = useState<string | null>(null);
+  const [gatheringAction, setGatheringAction] = useState<{
+    node: ResourceNode;
+    isOre: boolean;
+    startedAt: number;
+    durationMs: number;
+    progress: number;
+    remainingSec: number;
+  } | null>(null);
   const [, setHudVersion] = useState(0);
 
-  // Core simulation lives in refs so the 60fps Canvas loop stays completely isolated from React renders
+  // Core simulation lives in refs so the 60fps real-time loop stays isolated from React renders
   const gameRef = useRef<GameBundle>(createNewGame('Kaelen', 'knight'));
   const renderStateRef = useRef<RenderContextState>(createRenderState());
+  const rtStateRef = useRef<RealtimeState>(createRealtimeState());
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const walkQueueRef = useRef<{ x: number; y: number }[]>([]);
-  const walkTimerRef = useRef<number | null>(null);
-  const heldDirsRef = useRef<('up' | 'down' | 'left' | 'right')[]>([]);
-  const holdTimerRef = useRef<number | null>(null);
-  const lastStepTimeRef = useRef<number>(0);
+  const heldKeysRef = useRef<Set<string>>(new Set());
+  const mouseWorldRef = useRef<{ x: number; y: number } | null>(null);
+  const keybindsRef = useRef<KeybindConfig>(keybinds);
+  keybindsRef.current = keybinds;
+
   const screenRef = useRef<ScreenMode>(screen);
   screenRef.current = screen;
-  const battleRef = useRef<BattleEncounter | null>(battle);
-  battleRef.current = battle;
+  const activeModalRef = useRef<ActiveModal>(activeModal);
+  activeModalRef.current = activeModal;
+  const tutorialModeRef = useRef<'overworld' | 'battle' | null>(tutorialMode);
+  tutorialModeRef.current = tutorialMode;
+  const townIntroRef = useRef<boolean>(townIntroActive);
+  townIntroRef.current = townIntroActive;
+  const gatheringRef = useRef<typeof gatheringAction>(gatheringAction);
+  gatheringRef.current = gatheringAction;
+  const levelUpTimerRef = useRef<number | null>(null);
+  const lastKnownLevelsRef = useRef<{ jobId: JobId; baseLevel: number; jobLevel: number }>({
+    jobId: gameRef.current.player.activeJob,
+    baseLevel: gameRef.current.player.baseLevel,
+    jobLevel: gameRef.current.player.jobProgress[gameRef.current.player.activeJob]?.level ?? 1,
+  });
+
+  useEffect(() => {
+    return audio.subscribe((s) => setMuted(s.muted));
+  }, []);
+
+  const triggerLevelUpCelebration = useCallback(
+    (kind: 'base' | 'job', level: number, label: string, subtitle: string) => {
+      renderStateRef.current.levelUpVfx = {
+        kind,
+        startedAt: performance.now(),
+      };
+      const banner: LevelUpBannerEvent = {
+        id: `lvup_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind,
+        level,
+        label,
+        subtitle,
+        createdAt: performance.now(),
+      };
+      setLevelUpBanner(banner);
+      if (levelUpTimerRef.current !== null) {
+        window.clearTimeout(levelUpTimerRef.current);
+      }
+      levelUpTimerRef.current = window.setTimeout(() => {
+        setLevelUpBanner((curr) => (curr?.id === banner.id ? null : curr));
+        levelUpTimerRef.current = null;
+      }, 2700);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (levelUpTimerRef.current !== null) {
+        window.clearTimeout(levelUpTimerRef.current);
+      }
+    };
+  }, []);
 
   const syncHud = useCallback(() => {
+    const p = gameRef.current.player;
+    const curJobLv = p.jobProgress[p.activeJob]?.level ?? 1;
+    const prev = lastKnownLevelsRef.current;
+    if (prev.jobId === p.activeJob) {
+      if (p.baseLevel > prev.baseLevel) {
+        triggerLevelUpCelebration(
+          'base',
+          p.baseLevel,
+          'BASE LEVEL UP!',
+          `Level ${p.baseLevel} reached · +${LEVEL_UP_STAT_POINTS} Stat Points, +${LEVEL_UP_SKILL_POINTS} Skill Points`
+        );
+      } else if (curJobLv > prev.jobLevel) {
+        triggerLevelUpCelebration(
+          'job',
+          curJobLv,
+          'JOB LEVEL UP!',
+          `${JOBS[p.activeJob].name} Job Lv.${curJobLv} mastered`
+        );
+      }
+    }
+    lastKnownLevelsRef.current = {
+      jobId: p.activeJob,
+      baseLevel: p.baseLevel,
+      jobLevel: curJobLv,
+    };
     setHudVersion((v) => v + 1);
-  }, []);
+  }, [triggerLevelUpCelebration]);
 
   const clearHeldMovement = useCallback(() => {
-    heldDirsRef.current = [];
-    if (holdTimerRef.current !== null) {
-      window.clearInterval(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-  }, []);
-
-  const stopAutoWalk = useCallback(() => {
-    walkQueueRef.current = [];
-    if (walkTimerRef.current !== null) {
-      window.clearTimeout(walkTimerRef.current);
-      walkTimerRef.current = null;
-    }
+    heldKeysRef.current.clear();
   }, []);
 
   const fxSink = useCallback((): FxSink => {
@@ -128,8 +214,17 @@ export default function App() {
       shake: (intensity) => {
         rc.shake = Math.max(rc.shake, intensity);
       },
+      onLevelUp: (kind, level, label, subtitle) => {
+        const p = gameRef.current.player;
+        lastKnownLevelsRef.current = {
+          jobId: p.activeJob,
+          baseLevel: p.baseLevel,
+          jobLevel: p.jobProgress[p.activeJob]?.level ?? 1,
+        };
+        triggerLevelUpCelebration(kind, level, label, subtitle);
+      },
     };
-  }, []);
+  }, [triggerLevelUpCelebration]);
 
   const clearTargeting = useCallback(() => {
     setTargetingSkill(null);
@@ -138,45 +233,72 @@ export default function App() {
     renderStateRef.current.targetingThrowable = null;
   }, []);
 
-  const checkPlayerAlive = useCallback(() => {
-    if (gameRef.current.player.hp <= 0) {
-      stopAutoWalk();
-      setBattle(null);
-      setActiveModal(null);
-      clearTargeting();
-      setScreen('GAME_OVER');
-    }
-  }, [clearTargeting, stopAutoWalk]);
+  const getAimPoint = useCallback(() => {
+    const p = gameRef.current.player;
+    if (mouseWorldRef.current) return mouseWorldRef.current;
+    return {
+      x: p.x + (p.facing === 'left' ? -2 : 2),
+      y: p.y,
+    };
+  }, []);
 
-  const startBattle = useCallback(
-    (leadMob: MonsterEntity) => {
-      stopAutoWalk();
+  const handleBasicAttack = useCallback(
+    (overrideAim?: { x: number; y: number }) => {
+      if (
+        screenRef.current !== 'PLAYING' ||
+        activeModalRef.current ||
+        tutorialModeRef.current ||
+        townIntroRef.current ||
+        gatheringRef.current
+      ) {
+        return;
+      }
+      const { player, world } = gameRef.current;
+      const aim = overrideAim || getAimPoint();
+      const fired = performRealtimeBasicAttack(player, world, aim.x, aim.y, fxSink(), rtStateRef.current);
+      if (fired) syncHud();
+    },
+    [fxSink, getAimPoint, syncHud]
+  );
+
+  const handleCastSkill = useCallback(
+    (skill: SkillDef, overrideAim?: { x: number; y: number }) => {
+      if (
+        screenRef.current !== 'PLAYING' ||
+        activeModalRef.current ||
+        tutorialModeRef.current ||
+        townIntroRef.current ||
+        gatheringRef.current
+      ) {
+        return;
+      }
+      const { player, world } = gameRef.current;
+      const aim = overrideAim || getAimPoint();
+      const ok = castRealtimeSkill(player, world, skill.id, aim.x, aim.y, fxSink(), rtStateRef.current);
+      if (ok) syncHud();
+    },
+    [fxSink, getAimPoint, syncHud]
+  );
+
+  const handleStartGuildTrial = useCallback(
+    (tier: 2 | 3) => {
       clearHeldMovement();
       clearTargeting();
+      const { player, world } = gameRef.current;
+      const res = spawnRealtimeGuildTrial(player, world, tier, fxSink());
+      if (!res.ok) {
+        audio.error();
+        pushLog(world, res.msg, 'system');
+        syncHud();
+        return;
+      }
       setActiveModal(null);
       setActiveChest(null);
       setActiveNpc(null);
-      const { player, world } = gameRef.current;
-      const enc = createBattleEncounter(player, world, leadMob);
-      setBattle(enc);
-      if (!getTutorialFlags().battleSeen) {
-        setTutorialMode('battle');
-      }
       syncHud();
     },
-    [clearHeldMovement, clearTargeting, stopAutoWalk, syncHud]
+    [clearHeldMovement, clearTargeting, fxSink, syncHud]
   );
-
-  const commitTurnEnd = useCallback(() => {
-    const { player, world } = gameRef.current;
-    const { triggeredBattleMob } = advanceWorldTurn(player, world, fxSink());
-    checkPlayerAlive();
-    if (triggeredBattleMob && player.hp > 0) {
-      startBattle(triggeredBattleMob);
-      return;
-    }
-    syncHud();
-  }, [checkPlayerAlive, fxSink, startBattle, syncHud]);
 
   // Silent Auto-Save every 10 seconds while playing
   useEffect(() => {
@@ -190,28 +312,12 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [screen]);
 
-  // Sync targeting state into renderStateRef
-  useEffect(() => {
-    renderStateRef.current.targetingSkill = targetingSkill;
-    if (targetingThrowableId) {
-      const tpl = ITEM_TEMPLATES[targetingThrowableId];
-      renderStateRef.current.targetingThrowable = tpl?.throwable
-        ? {
-            templateId: targetingThrowableId,
-            range: tpl.throwable.range,
-            aoeRadius: tpl.throwable.aoeRadius,
-            color: tpl.throwable.damageType === 'fire' ? '#f97316' : '#4ade80',
-          }
-        : null;
-    } else {
-      renderStateRef.current.targetingThrowable = null;
-    }
-  }, [targetingSkill, targetingThrowableId]);
-
-  // Isolated 60fps HD-2D Canvas render loop
+  // Isolated 60fps Real-Time Simulation & HD-2D Canvas Render Loop
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
+    let hudSyncAccum = 0;
+    let pendingHudDirty = false;
 
     const resize = () => {
       const canvas = canvasRef.current;
@@ -232,6 +338,60 @@ export default function App() {
       const rawDt = (now - lastTime) / 1000;
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
       lastTime = now;
+
+      const isPlayingActive =
+        screenRef.current === 'PLAYING' &&
+        !activeModalRef.current &&
+        !tutorialModeRef.current &&
+        !townIntroRef.current;
+
+      if (isPlayingActive) {
+        const isGathering = !!gatheringRef.current;
+        const ow = keybindsRef.current.overworld;
+        const keys = heldKeysRef.current;
+        let mx = 0;
+        let my = 0;
+        if (!isGathering) {
+          if (keys.has(ow.moveUp) || keys.has('ArrowUp')) my -= 1;
+          if (keys.has(ow.moveDown) || keys.has('ArrowDown')) my += 1;
+          if (keys.has(ow.moveLeft) || keys.has('ArrowLeft')) mx -= 1;
+          if (keys.has(ow.moveRight) || keys.has('ArrowRight')) mx += 1;
+        }
+
+        const tick = tickRealtimeWorld(
+          gameRef.current.player,
+          gameRef.current.world,
+          dt,
+          { x: mx, y: my },
+          fxSink(),
+          rtStateRef.current
+        );
+
+        renderStateRef.current.rtProjectiles = rtStateRef.current.projectiles;
+        renderStateRef.current.rtSlashArcs = rtStateRef.current.slashArcs;
+        renderStateRef.current.rtHazardZones = rtStateRef.current.hazardZones;
+
+        if (tick.playerDied) {
+          clearHeldMovement();
+          if (gatheringRef.current) {
+            gatheringRef.current = null;
+            renderStateRef.current.gatheringAnim = null;
+            setGatheringAction(null);
+          }
+          setActiveModal(null);
+          setScreen('GAME_OVER');
+        } else {
+          if (tick.dirtyHud || tick.inCombat || gameRef.current.player.statuses.length > 0 || Object.keys(gameRef.current.player.cooldowns).length > 0) {
+            pendingHudDirty = true;
+          }
+          hudSyncAccum += dt;
+          if (pendingHudDirty && hudSyncAccum >= 0.12) {
+            hudSyncAccum = 0;
+            pendingHudDirty = false;
+            syncHud();
+          }
+        }
+      }
 
       const canvas = canvasRef.current;
       if (canvas) {
@@ -259,171 +419,210 @@ export default function App() {
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
     };
+  }, [clearHeldMovement, fxSink, syncHud]);
+
+  const clearGathering = useCallback(() => {
+    gatheringRef.current = null;
+    renderStateRef.current.gatheringAnim = null;
+    setGatheringAction(null);
   }, []);
 
-  const handleStep = useCallback(
-    (dx: number, dy: number) => {
-      if (screenRef.current !== 'PLAYING' || activeModal || battleRef.current) return false;
+  const startGathering = useCallback(
+    (node: ResourceNode) => {
+      if (gatheringRef.current || !isResourceReady(node)) return;
       const { player, world } = gameRef.current;
-      const res = movePlayerStep(player, world, dx, dy, fxSink());
-      if (res.battleMob) {
-        startBattle(res.battleMob);
-        return false;
-      }
-      if (res.openedChest) {
-        stopAutoWalk();
-        setActiveChest(res.openedChest);
-        setActiveModal('chest');
+      const stmCost = getGatherStaminaCost(player);
+      if (player.stamina < stmCost) {
+        audio.error();
+        fxSink().floatText(player.x, player.y - 0.5, `Need ${stmCost} STM (7.5%)`, '#fb923c');
+        pushLog(
+          world,
+          `Not enough Stamina to gather from ${node.name} (requires ${stmCost} STM · 7.5% Max STM).`,
+          'survival'
+        );
         syncHud();
-        return false;
+        return;
       }
-      if (res.talkedNpc) {
-        stopAutoWalk();
-        setActiveNpc(res.talkedNpc);
-        setActiveModal('npc');
-        syncHud();
-        return false;
-      }
-      if (res.acted) {
-        commitTurnEnd();
-        return true;
-      }
-      return false;
+
+      clearHeldMovement();
+      clearTargeting();
+
+      if (node.x < player.x) player.facing = 'left';
+      else if (node.x > player.x) player.facing = 'right';
+
+      const isOre = node.nodeCategory === 'ore' || isOreNodeKind(node.kind);
+      const startedAt = performance.now();
+      const durationMs = 3000;
+      const action = {
+        node,
+        isOre,
+        startedAt,
+        durationMs,
+        progress: 0,
+        remainingSec: 3.0,
+      };
+      gatheringRef.current = action;
+      renderStateRef.current.gatheringAnim = {
+        nodeX: node.x,
+        nodeY: node.y,
+        isOre,
+        nodeName: node.name,
+        startedAt,
+        durationMs,
+      };
+      setGatheringAction(action);
+      // Audio strikes are fired inside the loop at exact visual impact timestamps (no 0ms desync sound).
+      syncHud();
     },
-    [activeModal, commitTurnEnd, fxSink, startBattle, stopAutoWalk, syncHud]
+    [clearHeldMovement, clearTargeting, fxSink, syncHud]
   );
 
-  const handleInteractOrWait = useCallback(() => {
-    if (screenRef.current !== 'PLAYING' || activeModal || battleRef.current) return;
-    stopAutoWalk();
+  // Unskippable 3-second Mining & Harvesting loop with millisecond-synced impact SFX & VFX
+  useEffect(() => {
+    if (!gatheringAction) return;
+    const { node, isOre, startedAt, durationMs } = gatheringAction;
+    // Renderer cycle is 750ms:
+    // - Pickaxe strikes rock & sparks erupt at cycle = 0.56 (420ms into each 750ms cycle)
+    // - Sickle sweeps across bush at cycle = 0.25 (188ms into each 750ms cycle)
+    const impactOffsetMs = isOre ? 420 : 188;
+    const strikeTimestamps = [0, 1, 2, 3].map((i) => i * 750 + impactOffsetMs);
+    let nextStrikeIdx = 0;
+    let lastHudUpdate = 0;
+
+    const timer = window.setInterval(() => {
+      if (screenRef.current !== 'PLAYING' || !gatheringRef.current) {
+        window.clearInterval(timer);
+        return;
+      }
+      const now = performance.now();
+      const elapsed = now - startedAt;
+
+      while (nextStrikeIdx < strikeTimestamps.length && elapsed >= strikeTimestamps[nextStrikeIdx]) {
+        nextStrikeIdx++;
+        if (isOre) {
+          audio.minePick();
+          fxSink().shake(2.4);
+          fxSink().vfx(node.x, node.y, 'slash', '#fde047', 0.65);
+        } else {
+          audio.harvestBush();
+          fxSink().vfx(node.x, node.y, 'heal', '#4ade80', 0.65);
+        }
+      }
+
+      if (elapsed >= durationMs) {
+        window.clearInterval(timer);
+        gatheringRef.current = null;
+        renderStateRef.current.gatheringAnim = null;
+        setGatheringAction(null);
+        const { player, world } = gameRef.current;
+        gatherResource(player, world, node, fxSink());
+        syncHud();
+        return;
+      }
+
+      if (now - lastHudUpdate >= 50) {
+        lastHudUpdate = now;
+        const progress = Math.min(1, elapsed / durationMs);
+        const remainingSec = Math.max(0, (durationMs - elapsed) / 1000);
+        setGatheringAction((prev) =>
+          prev && prev.startedAt === startedAt ? { ...prev, progress, remainingSec } : prev
+        );
+      }
+    }, 16);
+
+    return () => window.clearInterval(timer);
+  }, [gatheringAction?.startedAt, fxSink, syncHud]);
+
+  const handleInteractNearby = useCallback(() => {
+    if (
+      screenRef.current !== 'PLAYING' ||
+      activeModalRef.current ||
+      townIntroRef.current ||
+      gatheringRef.current
+    ) {
+      return;
+    }
     const { player, world } = gameRef.current;
     const res = interactNearby(player, world, fxSink());
     if (res.talkedNpc) {
+      clearHeldMovement();
       setActiveNpc(res.talkedNpc);
       setActiveModal('npc');
       syncHud();
       return;
     }
     if (res.openedChest) {
+      clearHeldMovement();
       setActiveChest(res.openedChest);
       setActiveModal('chest');
       syncHud();
       return;
     }
-    if (res.acted || res.nothingNearby) {
-      commitTurnEnd();
-    } else {
-      syncHud();
-    }
-  }, [activeModal, commitTurnEnd, fxSink, stopAutoWalk, syncHud]);
 
-  const handleSelectSkill = useCallback(
-    (_skill: SkillDef) => {
-      stopAutoWalk();
+    // Check nearby resource nodes for Mining / Harvesting
+    const region = world.regions[player.regionId];
+    const nearNodes = region.resources
+      .filter((r) => Math.hypot(r.x - player.x, r.y - player.y) <= 1.95)
+      .sort((a, b) => {
+        const ra = isResourceReady(a) ? 0 : 1;
+        const rb = isResourceReady(b) ? 0 : 1;
+        if (ra !== rb) return ra - rb;
+        return Math.hypot(a.x - player.x, a.y - player.y) - Math.hypot(b.x - player.x, b.y - player.y);
+      });
+
+    if (nearNodes.length > 0) {
+      const node = nearNodes[0];
+      if (isResourceReady(node)) {
+        startGathering(node);
+        return;
+      }
+      const st = getResourceChargeStatus(node);
+      const label = st.nextChargeSec > 0 ? formatCountdownMmSs(st.nextChargeSec) : '0:30';
       audio.error();
-      pushLog(
-        gameRef.current.world,
-        'Combat skills are active during Battle encounters! Collide with a monster on the map to begin battle.',
-        'combat'
-      );
+      fxSink().floatText(node.x, node.y - 0.5, `0/${st.maxCharges} · +1 in ${label}`, '#94a3b8');
+      pushLog(world, `${node.name} is depleted (0/${st.maxCharges} · +1 charge in ${label}).`, 'survival');
       syncHud();
-    },
-    [stopAutoWalk, syncHud]
-  );
+      return;
+    }
+
+    // Cycle live real-time Training Dummy armor DEF when pressing Space beside it
+    if (cycleTrainingDummyArmor(player, world, fxSink())) {
+      syncHud();
+      return;
+    }
+
+    // Also allow pressing Space/Interact right beside a portal for instant transition
+    const portalRes = tryTriggerRealtimePortal(player, world, fxSink(), rtStateRef.current, 1.85, true);
+    if (portalRes.transitioned && portalRes.nextRegion) {
+      audio.setBgmTrack(getRegionBgmTrack(portalRes.nextRegion.id, portalRes.nextRegion.biome));
+      syncHud();
+      return;
+    }
+
+    syncHud();
+  }, [clearHeldMovement, fxSink, startGathering, syncHud]);
 
   const handleUseItemTemplate = useCallback(
     (templateId: string) => {
-      stopAutoWalk();
+      if (gatheringRef.current) return;
       const tpl = ITEM_TEMPLATES[templateId];
       if (!tpl) return;
-      if (tpl.throwable) {
-        audio.error();
-        pushLog(
-          gameRef.current.world,
-          `${tpl.name} can only be thrown during a Battle encounter!`,
-          'combat'
-        );
-        syncHud();
-        return;
-      }
       const { player, world } = gameRef.current;
-      const ok = useConsumableItem(player, world, templateId, undefined, undefined, fxSink());
-      if (ok) {
-        commitTurnEnd();
-      } else {
-        syncHud();
-      }
+      const aim = getAimPoint();
+      const ok = useConsumableItem(player, world, templateId, Math.round(aim.x), Math.round(aim.y), fxSink());
+      if (ok) syncHud();
     },
-    [commitTurnEnd, fxSink, stopAutoWalk, syncHud]
+    [fxSink, getAimPoint, syncHud]
   );
-
-  // Phase 1: Execute Player Action immediately; Phase 2 (Allies + Enemies) runs after a crisp 1-second delay
-  const handleBattleAction = useCallback(
-    (action: BattleAction) => {
-      setBattle((prev) => {
-        if (!prev || prev.status !== 'active' || prev.phase === 'enemy_pending') return prev;
-        const { player, world } = gameRef.current;
-        const next = executeBattlePlayerPhase(player, world, prev, action);
-        if (next.status === 'fled') {
-          saveGame(gameRef.current);
-          setSaveExists(true);
-          syncHud();
-          return null;
-        }
-        if (next.status === 'victory') {
-          saveGame(gameRef.current);
-          setSaveExists(true);
-        }
-        if (next.status === 'defeat') {
-          setScreen('GAME_OVER');
-          syncHud();
-          return null;
-        }
-        syncHud();
-        return next;
-      });
-    },
-    [syncHud]
-  );
-
-  // Phase 2: 1-second (1000ms) pause after player attack/skill before allies & enemies retaliate
-  useEffect(() => {
-    if (!battle || battle.status !== 'active' || battle.phase !== 'enemy_pending') return;
-    const timer = window.setTimeout(() => {
-      setBattle((prev) => {
-        if (!prev || prev.status !== 'active' || prev.phase !== 'enemy_pending') return prev;
-        const { player, world } = gameRef.current;
-        const next = executeBattleEnemyPhase(player, world, prev);
-        if (next.status === 'victory') {
-          saveGame(gameRef.current);
-          setSaveExists(true);
-        }
-        if (next.status === 'defeat') {
-          setScreen('GAME_OVER');
-          syncHud();
-          return null;
-        }
-        syncHud();
-        return next;
-      });
-    }, 1000);
-    return () => window.clearTimeout(timer);
-  }, [battle?.id, battle?.phase, battle?.turnSeq, syncHud]);
-
-  const handleCloseBattleVictory = useCallback(() => {
-    setBattle(null);
-    saveGame(gameRef.current);
-    setSaveExists(true);
-    syncHud();
-  }, [syncHud]);
 
   const handleRestCampfire = useCallback(() => {
-    stopAutoWalk();
+    if (gatheringRef.current) return;
+    clearHeldMovement();
     const { player, world } = gameRef.current;
     const region = world.regions[player.regionId];
     const nearFire =
       region.isSafeZone ||
-      region.torches.some((t) => t.kind === 'campfire' && Math.hypot(t.x - player.x, t.y - player.y) <= 3);
+      region.torches.some((t) => t.kind === 'campfire' && Math.hypot(t.x - player.x, t.y - player.y) <= 3.2);
     if (!nearFire) {
       audio.error();
       pushLog(world, 'Move near a Campfire or return to Valdris Village to rest.', 'survival');
@@ -432,69 +631,57 @@ export default function App() {
     }
     audio.uiClick();
     setActiveModal('campfire');
-  }, [stopAutoWalk, syncHud]);
+  }, [clearHeldMovement, syncHud]);
 
-  // Clear held movement whenever a modal opens, tutorial shows, or battle begins
   useEffect(() => {
-    if (activeModal || battle || tutorialMode || screen !== 'PLAYING') {
+    if (activeModal || tutorialMode || townIntroActive || gatheringAction || screen !== 'PLAYING') {
       clearHeldMovement();
     }
-  }, [activeModal, battle, clearHeldMovement, screen, tutorialMode]);
+  }, [activeModal, clearHeldMovement, gatheringAction, screen, townIntroActive, tutorialMode]);
 
-  // Keyboard Controls (Customizable Overworld Keybinds + Steady 1-tile-at-a-time held movement)
+  // Real-Time Action-RPG Keyboard Controls (Continuous WASD/Arrows + Space/J Attack + 1-6 Skills + F Interact + 7-0 Quick Items)
   useEffect(() => {
-    const STEP_INTERVAL_MS = 175;
     const ow = keybinds.overworld;
-    const boundOverworldCodes = new Set(Object.values(ow));
-
-    const codeToDir = (code: string): 'up' | 'down' | 'left' | 'right' | null => {
-      if (code === ow.moveUp || (code === 'ArrowUp' && !boundOverworldCodes.has('ArrowUp'))) return 'up';
-      if (code === ow.moveDown || (code === 'ArrowDown' && !boundOverworldCodes.has('ArrowDown'))) return 'down';
-      if (code === ow.moveLeft || (code === 'ArrowLeft' && !boundOverworldCodes.has('ArrowLeft'))) return 'left';
-      if (code === ow.moveRight || (code === 'ArrowRight' && !boundOverworldCodes.has('ArrowRight'))) return 'right';
-      return null;
-    };
-
-    const stepDir = (dir: 'up' | 'down' | 'left' | 'right') => {
-      const now = performance.now();
-      if (now - lastStepTimeRef.current < 155) return;
-      lastStepTimeRef.current = now;
-      stopAutoWalk();
-      clearTargeting();
-      if (dir === 'up') handleStep(0, -1);
-      else if (dir === 'down') handleStep(0, 1);
-      else if (dir === 'left') handleStep(-1, 0);
-      else handleStep(1, 0);
-    };
-
-    const ensureHoldPump = () => {
-      if (holdTimerRef.current !== null) return;
-      holdTimerRef.current = window.setInterval(() => {
-        if (screenRef.current !== 'PLAYING' || battleRef.current || activeModal || tutorialMode || heldDirsRef.current.length === 0) {
-          clearHeldMovement();
-          return;
-        }
-        const activeDir = heldDirsRef.current[heldDirsRef.current.length - 1];
-        stepDir(activeDir);
-      }, STEP_INTERVAL_MS);
-    };
+    const bt = keybinds.battle;
+    const skillCodes = [bt.skill1, bt.skill2, bt.skill3, bt.skill4, bt.skill5, bt.skill6];
+    const quickCodes = [ow.quickSlot1, ow.quickSlot2, ow.quickSlot3, ow.quickSlot4];
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (screenRef.current !== 'PLAYING' || battleRef.current || tutorialMode || isRebindingKey) return;
+      if (
+        screenRef.current !== 'PLAYING' ||
+        tutorialMode ||
+        townIntroRef.current ||
+        isRebindingKey
+      ) {
+        return;
+      }
+      if (gatheringRef.current) {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          clearGathering();
+          fxSink().floatText(gameRef.current.player.x, gameRef.current.player.y - 0.5, 'Cancelled', '#94a3b8');
+        }
+        return;
+      }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
       const code = e.code;
-      const dir = codeToDir(code);
 
-      if (dir) {
-        if (activeModal) return;
-        e.preventDefault();
-        if (e.repeat) return;
-        if (!heldDirsRef.current.includes(dir)) {
-          heldDirsRef.current = [...heldDirsRef.current, dir];
+      // Continuous movement tracking
+      if (
+        code === ow.moveUp ||
+        code === ow.moveDown ||
+        code === ow.moveLeft ||
+        code === ow.moveRight ||
+        code === 'ArrowUp' ||
+        code === 'ArrowDown' ||
+        code === 'ArrowLeft' ||
+        code === 'ArrowRight'
+      ) {
+        if (!activeModal) {
+          e.preventDefault();
+          heldKeysRef.current.add(code);
         }
-        stepDir(dir);
-        ensureHoldPump();
         return;
       }
 
@@ -510,7 +697,6 @@ export default function App() {
           audio.uiClick();
           setActiveModal('settings');
         }
-        stopAutoWalk();
         return;
       }
 
@@ -552,30 +738,36 @@ export default function App() {
 
       if (activeModal) return;
 
-      if (code === ow.interact) {
+      // SPACE (or bound interact key): EXCLUSIVELY for Interaction (NPC / Chest / Mine / Harvest)
+      if (code === 'Space' || code === ow.interact) {
         e.preventDefault();
-        handleInteractOrWait();
-      } else {
-        const quickCodes = [ow.quickSlot1, ow.quickSlot2, ow.quickSlot3, ow.quickSlot4];
-        const qIdx = quickCodes.indexOf(code);
-        if (qIdx >= 0) {
-          const tplId = gameRef.current.player.quickSlots[qIdx];
-          if (tplId) handleUseItemTemplate(tplId);
-        }
+        handleInteractNearby();
+        return;
+      }
+
+      // 1-6 Active Skills
+      const skIdx = skillCodes.indexOf(code);
+      if (skIdx >= 0) {
+        e.preventDefault();
+        const equipped = getEquippedBattleSkills(gameRef.current.player);
+        const sk = equipped[skIdx];
+        if (sk) handleCastSkill(sk);
+        return;
+      }
+
+      // Quick-Use Item Slots (7-0)
+      const qIdx = quickCodes.indexOf(code);
+      if (qIdx >= 0) {
+        const tplId = gameRef.current.player.quickSlots[qIdx];
+        if (tplId) handleUseItemTemplate(tplId);
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      const dir = codeToDir(e.code);
-      if (!dir) return;
-      heldDirsRef.current = heldDirsRef.current.filter((d) => d !== dir);
-      if (heldDirsRef.current.length === 0) {
-        clearHeldMovement();
-      }
+      heldKeysRef.current.delete(e.code);
     };
 
     const onBlur = () => {
-      stopAutoWalk();
       clearHeldMovement();
     };
 
@@ -590,102 +782,81 @@ export default function App() {
     };
   }, [
     activeModal,
+    clearGathering,
     clearHeldMovement,
     clearTargeting,
-    commitTurnEnd,
-    handleInteractOrWait,
+    handleBasicAttack,
+    handleCastSkill,
+    handleInteractNearby,
     handleRestCampfire,
-    handleStep,
     handleUseItemTemplate,
     isRebindingKey,
     keybinds,
-    stopAutoWalk,
+    startGathering,
+    syncHud,
+    fxSink,
     targetingSkill,
     targetingThrowableId,
     tutorialMode,
   ]);
 
-  // Step-by-step A* walk pump
-  const pumpWalkQueue = useCallback(() => {
-    if (screenRef.current !== 'PLAYING' || battleRef.current || walkQueueRef.current.length === 0) {
-      stopAutoWalk();
-      return;
-    }
-    const next = walkQueueRef.current.shift()!;
-    const { player } = gameRef.current;
-    const dx = next.x - player.x;
-    const dy = next.y - player.y;
-    if (Math.abs(dx) + Math.abs(dy) !== 1) {
-      stopAutoWalk();
-      return;
-    }
-    const prevRegion = player.regionId;
-    const moved = handleStep(dx, dy);
-    if (!moved || battleRef.current || player.regionId !== prevRegion || player.hp <= 0) {
-      stopAutoWalk();
-      return;
-    }
-    if (walkQueueRef.current.length > 0) {
-      walkTimerRef.current = window.setTimeout(pumpWalkQueue, 165);
-    }
-  }, [handleStep, stopAutoWalk]);
-
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (screen !== 'PLAYING' || activeModal || battle) return;
+    if (screen !== 'PLAYING' || activeModal || townIntroActive || gatheringAction) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const { player, world } = gameRef.current;
     const region = world.regions[player.regionId];
-    const tile = screenToTile(e.clientX, e.clientY, rect, renderStateRef.current, region);
-    renderStateRef.current.hoverTile = tile;
-
-    if (tile && region.explored[tile.y]?.[tile.x]) {
-      renderStateRef.current.previewPath = findPath(region, player.x, player.y, tile.x, tile.y, true).slice(0, 14);
-    } else {
-      renderStateRef.current.previewPath = [];
-    }
+    const worldPos = screenToWorldPos(e.clientX, e.clientY, rect, renderStateRef.current);
+    mouseWorldRef.current = worldPos;
+    renderStateRef.current.hoverTile = screenToTile(e.clientX, e.clientY, rect, renderStateRef.current, region);
+    renderStateRef.current.previewPath = [];
   };
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (screen !== 'PLAYING' || activeModal || battle) return;
+    if (e.button !== 0) return;
+    if (screen !== 'PLAYING' || activeModal || townIntroActive || gatheringAction) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const { player, world } = gameRef.current;
-    const region = world.regions[player.regionId];
-    const tile = screenToTile(e.clientX, e.clientY, rect, renderStateRef.current, region);
-    if (!tile) return;
+    const worldPos = screenToWorldPos(e.clientX, e.clientY, rect, renderStateRef.current);
+    mouseWorldRef.current = worldPos;
 
-    stopAutoWalk();
-
-    // 1. Click adjacent Monster -> Trigger Event Pertempuran directly!
-    const clickedMob = region.monsters.find((m) => m.x === tile.x && m.y === tile.y);
-    const dist = Math.abs(player.x - tile.x) + Math.abs(player.y - tile.y);
-    if (clickedMob && dist === 1) {
-      startBattle(clickedMob);
-      return;
-    }
-
-    // 2. Click adjacent NPC, Chest, or tile
-    if (dist === 1) {
-      handleStep(tile.x - player.x, tile.y - player.y);
-      return;
-    }
-
-    // 3. Pathfinding walk (walking into a monster collides & starts Battle Event)
-    const path = findPath(region, player.x, player.y, tile.x, tile.y, true);
-    if (path.length > 0) {
-      walkQueueRef.current = path;
-      pumpWalkQueue();
-    }
+    // Left-Click is EXCLUSIVELY for Basic Attack aimed directly at the cursor! (SPACE handles all interactions)
+    handleBasicAttack(worldPos);
   };
 
+  const handleTownIntroFocusChange = useCallback((focus: CameraFocusTarget | null) => {
+    renderStateRef.current.cameraFocus = focus;
+  }, []);
+
+  const handleTownIntroComplete = useCallback(() => {
+    renderStateRef.current.cameraFocus = null;
+    gameRef.current.player.townIntroSeen = true;
+    setTownIntroActive(false);
+    saveGame(gameRef.current);
+    setSaveExists(true);
+    pushLog(
+      gameRef.current.world,
+      'Valdris Village orientation complete! Visit the Quest Board to accept your first bounty.',
+      'system'
+    );
+    syncHud();
+  }, [syncHud]);
+
   const startNewGame = (name: string, jobId: JobId) => {
-    stopAutoWalk();
+    clearHeldMovement();
     clearTargeting();
-    setBattle(null);
+    clearGathering();
+    setLevelUpBanner(null);
     gameRef.current = createNewGame(name, jobId);
+    rtStateRef.current = createRealtimeState();
+    const p = gameRef.current.player;
+    lastKnownLevelsRef.current = {
+      jobId: p.activeJob,
+      baseLevel: p.baseLevel,
+      jobLevel: p.jobProgress[p.activeJob]?.level ?? 1,
+    };
     renderStateRef.current = createRenderState();
     saveGame(gameRef.current);
     setSaveExists(true);
@@ -693,6 +864,11 @@ export default function App() {
     setScreen('PLAYING');
     if (!getTutorialFlags().overworldSeen) {
       setTutorialMode('overworld');
+      setTownIntroActive(false);
+    } else if (p.regionId === 'desa_awal' && !p.townIntroSeen) {
+      setTownIntroActive(true);
+    } else {
+      setTownIntroActive(false);
     }
     syncHud();
   };
@@ -700,13 +876,26 @@ export default function App() {
   const continueSavedGame = () => {
     const loaded = loadGame();
     if (!loaded) return;
-    stopAutoWalk();
+    clearHeldMovement();
     clearTargeting();
-    setBattle(null);
+    clearGathering();
+    setLevelUpBanner(null);
     gameRef.current = loaded;
+    rtStateRef.current = createRealtimeState();
+    const p = loaded.player;
+    lastKnownLevelsRef.current = {
+      jobId: p.activeJob,
+      baseLevel: p.baseLevel,
+      jobLevel: p.jobProgress[p.activeJob]?.level ?? 1,
+    };
     renderStateRef.current = createRenderState();
     setActiveModal(null);
     setScreen('PLAYING');
+    if (p.regionId === 'desa_awal' && !p.townIntroSeen) {
+      setTownIntroActive(true);
+    } else {
+      setTownIntroActive(false);
+    }
     syncHud();
   };
 
@@ -723,27 +912,15 @@ export default function App() {
   };
 
   const toggleMute = () => {
-    const next = !muted;
-    audio.setMuted(next);
-    setMuted(next);
+    audio.toggleMute();
   };
 
   const { player, world } = gameRef.current;
   const activeRegion = world.regions[player.regionId];
-  const battleTierKey =
-    battle && battle.status === 'active'
-      ? battle.enemies.some((e) => e.tier === 'boss')
-        ? 'boss'
-        : battle.enemies.some((e) => e.tier === 'elite')
-          ? 'elite'
-          : 'normal'
-      : null;
+  const alertedBoss = activeRegion?.monsters.some((m) => m.alerted && m.tier === 'boss');
+  const alertedElite = activeRegion?.monsters.some((m) => m.alerted && m.tier === 'elite');
 
   useEffect(() => {
-    if (muted) {
-      audio.setMuted(true);
-      return;
-    }
     if (screen === 'GAME_OVER') {
       audio.setBgmTrack(null);
       return;
@@ -752,16 +929,14 @@ export default function App() {
       audio.setBgmTrack('title');
       return;
     }
-    if (battleTierKey === 'boss') {
+    if (alertedBoss) {
       audio.setBgmTrack('battle_boss');
-    } else if (battleTierKey === 'elite') {
+    } else if (alertedElite) {
       audio.setBgmTrack('battle_elite');
-    } else if (battleTierKey === 'normal') {
-      audio.setBgmTrack('battle_normal');
     } else if (activeRegion) {
       audio.setBgmTrack(getRegionBgmTrack(activeRegion.id, activeRegion.biome));
     }
-  }, [screen, battleTierKey, activeRegion?.id, activeRegion?.biome, muted]);
+  }, [screen, alertedBoss, alertedElite, activeRegion?.id, activeRegion?.biome, muted]);
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#0d0b09]">
@@ -799,23 +974,91 @@ export default function App() {
             keybinds={keybinds}
             targetingSkill={targetingSkill}
             targetingThrowableId={targetingThrowableId}
+            levelUpBanner={levelUpBanner}
             onToggleMute={toggleMute}
             onSave={handleManualSave}
             onOpenModal={(m) => {
-              stopAutoWalk();
+              if (townIntroActive || gatheringRef.current) return;
+              clearHeldMovement();
               clearTargeting();
               audio.uiClick();
               setActiveModal(m);
             }}
-            onSelectSkill={handleSelectSkill}
+            onBasicAttack={() => handleBasicAttack()}
+            onSelectSkill={(sk) => handleCastSkill(sk)}
             onUseQuickSlot={handleUseItemTemplate}
+            onAssignQuickSlot={(slotIdx, templateId) => {
+              const slots = gameRef.current.player.quickSlots;
+              if (templateId) {
+                const existingIdx = slots.indexOf(templateId);
+                if (existingIdx !== -1 && existingIdx !== slotIdx) {
+                  slots[existingIdx] = slots[slotIdx] ?? null;
+                }
+              }
+              slots[slotIdx] = templateId;
+              audio.uiClick();
+              syncHud();
+            }}
+            onSwapQuickSlots={(fromIdx, toIdx) => {
+              if (fromIdx === toIdx) return;
+              const slots = gameRef.current.player.quickSlots;
+              const tmp = slots[fromIdx] ?? null;
+              slots[fromIdx] = slots[toIdx] ?? null;
+              slots[toIdx] = tmp;
+              audio.uiClick();
+              syncHud();
+            }}
             onCancelTarget={clearTargeting}
-            onWaitTurn={handleInteractOrWait}
+            onWaitTurn={handleInteractNearby}
             onRestCampfire={handleRestCampfire}
           />
 
+          {/* Unskippable 3-Second Mining / Harvesting Progress Cast Bar */}
+          {gatheringAction && (
+            <div className="fixed inset-x-0 bottom-20 z-30 flex justify-center pointer-events-none px-4">
+              <div
+                className={`w-full max-w-xs px-3.5 py-2.5 rounded-md border shadow-2xl backdrop-blur-sm ${
+                  gatheringAction.isOre
+                    ? 'bg-[#17120c]/95 border-amber-500/70'
+                    : 'bg-[#0f1711]/95 border-emerald-500/70'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span
+                    className={`font-bold tracking-wide ${
+                      gatheringAction.isOre ? 'text-amber-300' : 'text-emerald-300'
+                    }`}
+                  >
+                    {gatheringAction.isOre ? 'Mining' : 'Harvesting'}: {gatheringAction.node.name}
+                  </span>
+                  <span className="font-mono-num text-[11px] font-bold text-[#f4e6cc] shrink-0">
+                    {gatheringAction.remainingSec.toFixed(1)}s
+                  </span>
+                </div>
+                <div className="mt-1.5 h-2 w-full rounded bg-[#271f17] overflow-hidden border border-black/40">
+                  <div
+                    className={`h-full transition-[width] duration-75 ${
+                      gatheringAction.isOre
+                        ? 'bg-gradient-to-r from-amber-600 via-amber-400 to-yellow-300'
+                        : 'bg-gradient-to-r from-emerald-600 via-emerald-400 to-lime-300'
+                    }`}
+                    style={{ width: `${Math.round(gatheringAction.progress * 100)}%` }}
+                  />
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[10px] text-[#9e8c72]">
+                  <span>
+                    {gatheringAction.isOre ? 'Striking ore vein...' : 'Gathering fresh flora...'}
+                  </span>
+                  <span className="font-mono-num text-[#cbbba0]">
+                    {Math.round(gatheringAction.progress * 100)}% · ESC to cancel
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
           <GameModals
-            activeModal={activeModal}
+            activeModal={townIntroActive || gatheringAction ? null : activeModal}
             player={player}
             world={world}
             activeChest={activeChest}
@@ -841,9 +1084,11 @@ export default function App() {
                 saveGame(gameRef.current);
                 setSaveExists(true);
               }
-              stopAutoWalk();
+              clearHeldMovement();
               clearTargeting();
-              setBattle(null);
+              clearGathering();
+              setTownIntroActive(false);
+              renderStateRef.current.cameraFocus = null;
               setActiveModal(null);
               setActiveChest(null);
               setActiveNpc(null);
@@ -853,9 +1098,11 @@ export default function App() {
             onStartFreshGame={() => {
               clearSavedGame();
               setSaveExists(false);
-              stopAutoWalk();
+              clearHeldMovement();
               clearTargeting();
-              setBattle(null);
+              clearGathering();
+              setTownIntroActive(false);
+              renderStateRef.current.cameraFocus = null;
               setActiveModal(null);
               setActiveChest(null);
               setActiveNpc(null);
@@ -876,40 +1123,40 @@ export default function App() {
             onMutate={syncHud}
             onUseInventoryItem={handleUseItemTemplate}
             onTriggerOpenChest={() => {
-              commitTurnEnd();
+              syncHud();
             }}
             onRest={() => {
               syncHud();
             }}
+            onStartGuildTrial={handleStartGuildTrial}
           />
-          {battle && (
-            <BattleOverlay
-              battle={battle}
-              player={player}
-              world={world}
-              keybinds={keybinds}
-              tutorialActive={tutorialMode !== null}
-              onShowTutorial={() => setTutorialMode('battle')}
-              onSelectEnemy={(enemyId) => {
-                setBattle((prev) => (prev ? { ...prev, selectedEnemyId: enemyId } : null));
-              }}
-              onAction={handleBattleAction}
-              onCloseVictory={handleCloseBattleVictory}
-            />
-          )}
+
           {tutorialMode && (
             <TutorialOverlay
               mode={tutorialMode}
               keybinds={keybinds}
               onFinish={() => {
-                markTutorialSeen(tutorialMode);
+                const finishedMode = tutorialMode;
+                markTutorialSeen(finishedMode);
                 setTutorialMode(null);
+                const p = gameRef.current.player;
+                if (finishedMode === 'overworld' && p.regionId === 'desa_awal' && !p.townIntroSeen) {
+                  setActiveModal(null);
+                  setTownIntroActive(true);
+                }
               }}
               onOpenSettings={
-                tutorialMode === 'overworld' && !battle
+                tutorialMode === 'overworld' && gameRef.current.player.townIntroSeen
                   ? () => setActiveModal('settings')
                   : undefined
               }
+            />
+          )}
+          {townIntroActive && !tutorialMode && world.regions.desa_awal && (
+            <TownIntroOverlay
+              townRegion={world.regions.desa_awal}
+              onFocusChange={handleTownIntroFocusChange}
+              onComplete={handleTownIntroComplete}
             />
           )}
         </>
@@ -941,6 +1188,7 @@ export default function App() {
               <button
                 onClick={() => {
                   respawnPlayerInTown(gameRef.current.player, gameRef.current.world);
+                  rtStateRef.current = createRealtimeState();
                   audio.heal();
                   setScreen('PLAYING');
                   syncHud();

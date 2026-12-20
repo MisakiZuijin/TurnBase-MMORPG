@@ -3,6 +3,9 @@ import { JOB_LIST, JOBS, WEAPON_TYPE_LABELS } from '../data/jobs';
 import { JobId, StatKey } from '../types/game';
 import { getSpriteDataUrl } from '../engine/sprites';
 import { audio } from '../engine/audio';
+import { AudioSettingsPanel } from './AudioSettingsPanel';
+import { Volume2, X } from 'lucide-react';
+import valdrisLogo from '../assets/images/valdris_game_logo_1797769474316.jpg';
 
 interface TitleScreenProps {
   mode: 'TITLE' | 'CREATE';
@@ -25,6 +28,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 }) => {
   const [heroName, setHeroName] = useState('Kaelen');
   const [selectedJob, setSelectedJob] = useState<JobId>('knight');
+  const [showAudioSettings, setShowAudioSettings] = useState(false);
 
   const activeJobDef = JOBS[selectedJob];
 
@@ -40,36 +44,28 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     return (
       <div className="fixed inset-0 z-20 flex flex-col items-center justify-between px-6 py-12 bg-gradient-to-b from-[#0d0b09]/70 via-[#0d0b09]/45 to-[#0d0b09]/88">
         <div className="text-xs tracking-[0.22em] text-[#c8b392] uppercase">
-          Open-World Tactical Survival · HD-2D Medieval RPG
+          Open-World Real-Time Survival · HD-2D Medieval Action RPG
         </div>
 
         <div className="flex flex-col items-center text-center max-w-2xl">
-          {/* Bespoke inline SVG medieval crest */}
-          <svg
-            width="64"
-            height="64"
-            viewBox="0 0 64 64"
-            fill="none"
-            className="mb-4"
-            aria-hidden="true"
-          >
-            <path
-              d="M32 4L54 14V31C54 45.5 44.2 55.6 32 60C19.8 55.6 10 45.5 10 31V14L32 4Z"
-              fill="#1b1510"
-              stroke="#d4a24c"
-              strokeWidth="2.5"
-            />
-            <path d="M32 13V49" stroke="#f5d78e" strokeWidth="2.5" strokeLinecap="round" />
-            <path d="M23 23H41" stroke="#f5d78e" strokeWidth="2.5" strokeLinecap="round" />
-            <circle cx="32" cy="23" r="3" fill="#d4a24c" />
-            <path d="M26 43L32 50L38 43" stroke="#d4a24c" strokeWidth="2" strokeLinecap="round" />
-          </svg>
+          {/* Bespoke Valdris Crest Emblem */}
+          <div className="mb-4 relative flex items-center justify-center">
+            <div className="absolute inset-0 rounded-2xl bg-amber-500/20 blur-xl scale-110 pointer-events-none" />
+            <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-2xl p-1 bg-gradient-to-b from-[#f5d78e] via-[#a3722b] to-[#3f2b14] shadow-[0_8px_28px_rgba(0,0,0,0.85)]">
+              <img
+                src={valdrisLogo}
+                alt="Arthelgard of Valdris Emblem"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover rounded-xl bg-[#0d0b09]"
+              />
+            </div>
+          </div>
 
           <h1 className="font-display text-5xl md:text-6xl font-extrabold tracking-wider text-[#f7ebd4] drop-shadow-[0_4px_18px_rgba(0,0,0,0.85)]">
             ARTHELGARD OF VALDRIS
           </h1>
           <p className="mt-3 text-sm md:text-base text-[#d5c5ab] max-w-lg leading-relaxed">
-            Explore six open regions and multi-floor dungeons, master ten distinct Jobs with branching Skill Trees, craft supplies, unlock chests, and lead your party against ancient bosses.
+            Explore open regions and 50-floor dungeons in real time, master ten distinct Jobs with 1H &amp; 2H weapons and Sub-Weapons, craft supplies, gather resources, and conquer ancient bosses.
           </p>
 
           <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
@@ -93,12 +89,53 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 Continue Journey
               </button>
             )}
+            <button
+              onClick={() => {
+                audio.uiClick();
+                setShowAudioSettings(true);
+              }}
+              className="px-5 py-3 bg-[#17120e] hover:bg-[#261d15] text-[#e5d4b6] font-semibold text-sm tracking-wide rounded border border-[#523f2b] transition-colors cursor-pointer whitespace-nowrap flex items-center gap-2"
+            >
+              <Volume2 className="w-4 h-4 text-amber-300" />
+              <span>Settings</span>
+            </button>
           </div>
         </div>
 
         <div className="text-xs text-[#b8a58a] text-center font-mono-num">
-          WASD / Click Tile: Move &amp; Engage · 1–8: Skills &amp; Quick Items · C I K B Q M: Panels · Space: Wait Turn
+          WASD / Arrows: Free Move · Left-Click: Attack · SPACE: Interact / Mine / Harvest · 1–6: Skills · 7–0: Items
         </div>
+
+        {/* Main Menu Audio Settings Modal */}
+        {showAudioSettings && (
+          <div
+            onClick={() => setShowAudioSettings(false)}
+            className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/75 backdrop-blur-[2px]"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-[#16110d] border border-[#523e29] rounded-md shadow-2xl overflow-hidden"
+            >
+              <div className="flex items-center justify-between px-4 py-3 bg-[#1f1710] border-b border-[#3c2f21]">
+                <h3 className="font-display text-base font-bold text-[#f7ebd4]">
+                  Main Menu Settings
+                </h3>
+                <button
+                  onClick={() => {
+                    audio.uiClick();
+                    setShowAudioSettings(false);
+                  }}
+                  className="p-1 rounded hover:bg-[#2d2218] text-[#c8b392] hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4">
+                <AudioSettingsPanel />
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -330,7 +367,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
             <div className="pt-3 border-t border-[#2e241a]">
               <div className="text-[11px] text-[#9c8a70] mb-3">
-                Starter Kit: Class Weapon · Armor · Bread &amp; Water · Potions · 2 Lockpicks · 1 Bronze Key · 3 Skill Points
+                Starter Kit: Class Weapon · Armor · Bread &amp; Water · Potions · 2 Lockpicks · 1 Bronze Key · 5 Free Stat Points · 2 Skill Points
               </div>
               <button
                 onClick={() => {

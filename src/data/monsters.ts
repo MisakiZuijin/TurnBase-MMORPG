@@ -285,7 +285,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
 
   // === SUNBREAK COAST (Tier 1-2: Lv 3-6) ===
   coral_crab: {
-    id: 'coral_crab', name: 'Reefback Crab', spriteKey: 'mob_spider', level: 3, tier: 'normal', ai: 'melee',
+    id: 'coral_crab', name: 'Reefback Crab', spriteKey: 'mob_crab', level: 3, tier: 'normal', ai: 'melee',
     maxHp: 74, atk: 20, mag: 0, def: 10, agi: 8, range: 1, expReward: 54, jobExpReward: 40, goldMin: 12, goldMax: 24,
     statusOnHit: { type: 'bleed', chance: 0.22, turns: 2, power: 4 },
     drops: [
@@ -330,7 +330,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     ],
   },
   canyon_wyvern: {
-    id: 'canyon_wyvern', name: 'Canyon Wyvern', spriteKey: 'mob_salamander', level: 10, tier: 'normal', ai: 'ranged',
+    id: 'canyon_wyvern', name: 'Canyon Wyvern', spriteKey: 'mob_wyvern', level: 10, tier: 'normal', ai: 'ranged',
     maxHp: 196, atk: 46, mag: 44, def: 16, agi: 14, range: 3, expReward: 196, jobExpReward: 145, goldMin: 56, goldMax: 92,
     statusOnHit: { type: 'burn', chance: 0.35, turns: 3, power: 12 },
     drops: [
@@ -341,7 +341,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     ],
   },
   minotaur_chief: {
-    id: 'minotaur_chief', name: 'Ironhorn Warlord', spriteKey: 'mob_golem', level: 11, tier: 'elite', ai: 'melee',
+    id: 'minotaur_chief', name: 'Ironhorn Warlord', spriteKey: 'mob_minotaur', level: 11, tier: 'elite', ai: 'melee',
     maxHp: 320, atk: 62, mag: 18, def: 24, agi: 10, range: 1, expReward: 270, jobExpReward: 198, goldMin: 86, goldMax: 140,
     statusOnHit: { type: 'stun', chance: 0.25, turns: 1, power: 1 },
     drops: [
@@ -354,7 +354,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
 
   // === SUNSCORCHED DUNES & SUNKEN CITADEL (Tier 4-5+: Lv 14-22) ===
   dune_scorpion: {
-    id: 'dune_scorpion', name: 'Dune Stalker Scorpion', spriteKey: 'mob_spider', level: 14, tier: 'normal', ai: 'melee',
+    id: 'dune_scorpion', name: 'Dune Stalker Scorpion', spriteKey: 'mob_scorpion', level: 14, tier: 'normal', ai: 'melee',
     maxHp: 280, atk: 66, mag: 16, def: 22, agi: 15, range: 1, expReward: 315, jobExpReward: 230, goldMin: 84, goldMax: 138,
     statusOnHit: { type: 'poison', chance: 0.45, turns: 3, power: 16 },
     drops: [
@@ -449,7 +449,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
 
   // === EMERALD CANOPY WILDS (Lv 17-22) ===
   thorn_boar: {
-    id: 'thorn_boar', name: 'Thornback Direboar', spriteKey: 'mob_wolf', level: 18, tier: 'normal', ai: 'melee',
+    id: 'thorn_boar', name: 'Thornback Direboar', spriteKey: 'mob_boar', level: 18, tier: 'normal', ai: 'melee',
     maxHp: 430, atk: 88, mag: 0, def: 30, agi: 15, range: 1, expReward: 460, jobExpReward: 335, goldMin: 120, goldMax: 190,
     statusOnHit: { type: 'bleed', chance: 0.42, turns: 3, power: 19 },
     drops: [
@@ -471,7 +471,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     ],
   },
   moss_titan: {
-    id: 'moss_titan', name: 'Elder Moss Titan', spriteKey: 'mob_golem', level: 21, tier: 'elite', ai: 'melee',
+    id: 'moss_titan', name: 'Elder Moss Titan', spriteKey: 'mob_treant', level: 21, tier: 'elite', ai: 'melee',
     maxHp: 680, atk: 108, mag: 42, def: 44, agi: 11, range: 1, expReward: 690, jobExpReward: 505, goldMin: 210, goldMax: 320,
     statusOnHit: { type: 'stun', chance: 0.28, turns: 1, power: 1 },
     drops: [
@@ -495,7 +495,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
 
   // === STORMPEAK HIGHLANDS (Lv 20-26) ===
   storm_harpy: {
-    id: 'storm_harpy', name: 'Thunderclaw Harpy', spriteKey: 'mob_bandit_archer', level: 21, tier: 'normal', ai: 'ranged',
+    id: 'storm_harpy', name: 'Thunderclaw Harpy', spriteKey: 'mob_harpy', level: 21, tier: 'normal', ai: 'ranged',
     maxHp: 495, atk: 106, mag: 78, def: 32, agi: 21, range: 4, expReward: 610, jobExpReward: 445, goldMin: 155, goldMax: 245,
     statusOnHit: { type: 'slow', chance: 0.38, turns: 2, power: 1 },
     drops: [
@@ -643,7 +643,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     ],
   },
   crimson_vampire: {
-    id: 'crimson_vampire', name: 'Bloodwood Noble', spriteKey: 'mob_lich', level: 35, tier: 'normal', ai: 'caster',
+    id: 'crimson_vampire', name: 'Bloodwood Noble', spriteKey: 'mob_vampire', level: 35, tier: 'normal', ai: 'caster',
     maxHp: 1120, atk: 144, mag: 214, def: 62, agi: 26, range: 4, expReward: 1760, jobExpReward: 1270, goldMin: 430, goldMax: 660,
     isUndead: true,
     statusOnHit: { type: 'curse', chance: 0.5, turns: 3, power: 46 },
@@ -654,7 +654,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     ],
   },
   dread_treant: {
-    id: 'dread_treant', name: 'Dread Bloodtreant', spriteKey: 'mob_golem', level: 37, tier: 'elite', ai: 'melee',
+    id: 'dread_treant', name: 'Dread Bloodtreant', spriteKey: 'mob_treant', level: 37, tier: 'elite', ai: 'melee',
     maxHp: 1980, atk: 226, mag: 138, def: 82, agi: 16, range: 2, expReward: 2450, jobExpReward: 1760, goldMin: 640, goldMax: 960,
     statusOnHit: { type: 'poison', chance: 0.55, turns: 4, power: 48 },
     drops: [
@@ -664,7 +664,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     ],
   },
   sanguine_count_boss: {
-    id: 'sanguine_count_boss', name: 'Sanguine Count Vladis', spriteKey: 'mob_lich', level: 38, tier: 'boss', ai: 'boss',
+    id: 'sanguine_count_boss', name: 'Sanguine Count Vladis', spriteKey: 'mob_vampire', level: 38, tier: 'boss', ai: 'boss',
     maxHp: 3720, atk: 238, mag: 256, def: 86, agi: 28, range: 4, expReward: 5100, jobExpReward: 3650, goldMin: 2200, goldMax: 3150,
     isUndead: true,
     statusOnHit: { type: 'curse', chance: 0.65, turns: 4, power: 54 },
@@ -731,7 +731,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     ],
   },
   elder_wyvern: {
-    id: 'elder_wyvern', name: 'Dragonspine Elder Wyvern', spriteKey: 'mob_dragon_boss', level: 39, tier: 'normal', ai: 'ranged',
+    id: 'elder_wyvern', name: 'Dragonspine Elder Wyvern', spriteKey: 'mob_wyvern', level: 39, tier: 'normal', ai: 'ranged',
     maxHp: 1580, atk: 244, mag: 216, def: 78, agi: 27, range: 4, expReward: 2520, jobExpReward: 1820, goldMin: 610, goldMax: 940,
     statusOnHit: { type: 'bleed', chance: 0.52, turns: 3, power: 56 },
     drops: [
@@ -896,6 +896,245 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
       { itemId: 'acc_amulet_dragon', chance: 0.5 },
       { itemId: 'arm_plate_obsidian', chance: 0.45 },
       { itemId: 'pot_full_elixir', chance: 1.0 },
+    ],
+  },
+
+  // === EXPANDED DIVERSE WILDLIFE, MONSTERS & DUNGEON DENIZENS (24 NEW SPECIES) ===
+  meadow_boar: {
+    id: 'meadow_boar', name: 'Bristleback Boar', spriteKey: 'mob_boar', level: 2, tier: 'normal', ai: 'melee',
+    maxHp: 62, atk: 18, mag: 0, def: 6, agi: 7, range: 1, expReward: 42, jobExpReward: 29, goldMin: 10, goldMax: 18,
+    statusOnHit: { type: 'bleed', chance: 0.25, turns: 2, power: 5 },
+    drops: [
+      { itemId: 'mat_raw_meat', chance: 0.65 },
+      { itemId: 'mat_hide', chance: 0.55 },
+      { itemId: 'food_bread', chance: 0.16 },
+    ],
+  },
+  spore_cap: {
+    id: 'spore_cap', name: 'Meadow Sporeling', spriteKey: 'mob_mushroom', level: 3, tier: 'normal', ai: 'caster',
+    maxHp: 58, atk: 12, mag: 21, def: 5, agi: 6, range: 3, expReward: 48, jobExpReward: 34, goldMin: 12, goldMax: 22,
+    statusOnHit: { type: 'poison', chance: 0.35, turns: 2, power: 5 },
+    drops: [
+      { itemId: 'mat_herb', chance: 0.55 },
+      { itemId: 'mat_swamp_shroom', chance: 0.32 },
+      { itemId: 'pot_antidote', chance: 0.18 },
+    ],
+  },
+  reef_jelly: {
+    id: 'reef_jelly', name: 'Tideglow Wisp', spriteKey: 'mob_wisp', level: 4, tier: 'normal', ai: 'caster',
+    maxHp: 78, atk: 14, mag: 27, def: 7, agi: 10, range: 3, expReward: 68, jobExpReward: 50, goldMin: 18, goldMax: 32,
+    statusOnHit: { type: 'slow', chance: 0.34, turns: 2, power: 1 },
+    drops: [
+      { itemId: 'mat_mana_crystal', chance: 0.42 },
+      { itemId: 'pot_mp_small', chance: 0.22 },
+      { itemId: 'mat_slime_gel', chance: 0.4 },
+    ],
+  },
+  harbor_brigand: {
+    id: 'harbor_brigand', name: 'Saltwater Halberdier', spriteKey: 'mob_orc', level: 5, tier: 'normal', ai: 'melee',
+    maxHp: 112, atk: 29, mag: 0, def: 11, agi: 8, range: 1, expReward: 84, jobExpReward: 62, goldMin: 24, goldMax: 42,
+    drops: [
+      { itemId: 'mat_iron_ore', chance: 0.42 },
+      { itemId: 'key_bronze', chance: 0.14 },
+      { itemId: 'pot_hp_med', chance: 0.18 },
+    ],
+  },
+  briar_treant: {
+    id: 'briar_treant', name: 'Bramble Sapling', spriteKey: 'mob_treant', level: 5, tier: 'normal', ai: 'melee',
+    maxHp: 118, atk: 27, mag: 14, def: 12, agi: 7, range: 1, expReward: 88, jobExpReward: 65, goldMin: 22, goldMax: 38,
+    statusOnHit: { type: 'slow', chance: 0.32, turns: 2, power: 1 },
+    drops: [
+      { itemId: 'mat_wood_plank', chance: 0.6 },
+      { itemId: 'mat_herb', chance: 0.5 },
+      { itemId: 'pot_hp_med', chance: 0.16 },
+    ],
+  },
+  dusk_bat: {
+    id: 'dusk_bat', name: 'Twilight Fangbat', spriteKey: 'mob_bat', level: 6, tier: 'normal', ai: 'melee',
+    maxHp: 102, atk: 32, mag: 12, def: 8, agi: 15, range: 1, expReward: 94, jobExpReward: 70, goldMin: 24, goldMax: 40,
+    statusOnHit: { type: 'bleed', chance: 0.36, turns: 2, power: 7 },
+    drops: [
+      { itemId: 'mat_hide', chance: 0.5 },
+      { itemId: 'util_lockpick', chance: 0.16 },
+      { itemId: 'pot_hp_small', chance: 0.25 },
+    ],
+  },
+  mist_wisp: {
+    id: 'mist_wisp', name: 'Silverlight Wisp', spriteKey: 'mob_wisp', level: 6, tier: 'normal', ai: 'caster',
+    maxHp: 104, atk: 16, mag: 35, def: 10, agi: 14, range: 3, expReward: 105, jobExpReward: 78, goldMin: 28, goldMax: 48,
+    statusOnHit: { type: 'curse', chance: 0.32, turns: 2, power: 10 },
+    drops: [
+      { itemId: 'mat_mana_crystal', chance: 0.6 },
+      { itemId: 'pot_mp_small', chance: 0.3 },
+      { itemId: 'key_silver', chance: 0.1 },
+    ],
+  },
+  goblin_sapper: {
+    id: 'goblin_sapper', name: 'Ironfang Bombsapper', spriteKey: 'mob_goblin', level: 6, tier: 'normal', ai: 'ranged',
+    maxHp: 106, atk: 32, mag: 24, def: 9, agi: 13, range: 3, expReward: 102, jobExpReward: 76, goldMin: 28, goldMax: 48,
+    statusOnHit: { type: 'burn', chance: 0.38, turns: 3, power: 8 },
+    drops: [
+      { itemId: 'util_fire_flask', chance: 0.24 },
+      { itemId: 'mat_iron_ore', chance: 0.42 },
+      { itemId: 'key_bronze', chance: 0.16 },
+    ],
+  },
+  orc_marauder: {
+    id: 'orc_marauder', name: 'Ironfang Orc Brute', spriteKey: 'mob_orc', level: 7, tier: 'normal', ai: 'melee',
+    maxHp: 148, atk: 38, mag: 0, def: 14, agi: 9, range: 1, expReward: 122, jobExpReward: 92, goldMin: 34, goldMax: 58,
+    statusOnHit: { type: 'armor_break', chance: 0.34, turns: 3, power: 14 },
+    drops: [
+      { itemId: 'mat_iron_ore', chance: 0.52 },
+      { itemId: 'mat_raw_meat', chance: 0.45 },
+      { itemId: 'key_silver', chance: 0.12 },
+    ],
+  },
+  canyon_harpy: {
+    id: 'canyon_harpy', name: 'Redrock Harpy', spriteKey: 'mob_harpy', level: 9, tier: 'normal', ai: 'ranged',
+    maxHp: 168, atk: 48, mag: 18, def: 13, agi: 16, range: 3, expReward: 158, jobExpReward: 118, goldMin: 42, goldMax: 70,
+    statusOnHit: { type: 'bleed', chance: 0.4, turns: 3, power: 10 },
+    drops: [
+      { itemId: 'mat_hide', chance: 0.5 },
+      { itemId: 'pot_hp_med', chance: 0.24 },
+      { itemId: 'key_silver', chance: 0.14 },
+    ],
+  },
+  minotaur_brawler: {
+    id: 'minotaur_brawler', name: 'Canyon Minotaur', spriteKey: 'mob_minotaur', level: 10, tier: 'normal', ai: 'melee',
+    maxHp: 228, atk: 55, mag: 0, def: 19, agi: 10, range: 1, expReward: 185, jobExpReward: 138, goldMin: 52, goldMax: 86,
+    statusOnHit: { type: 'stun', chance: 0.24, turns: 1, power: 1 },
+    drops: [
+      { itemId: 'mat_raw_meat', chance: 0.58 },
+      { itemId: 'mat_iron_ore', chance: 0.5 },
+      { itemId: 'key_silver', chance: 0.16 },
+    ],
+  },
+  ruin_gargoyle: {
+    id: 'ruin_gargoyle', name: 'Obsidian Gargoyle', spriteKey: 'mob_gargoyle', level: 9, tier: 'normal', ai: 'melee',
+    maxHp: 196, atk: 46, mag: 22, def: 21, agi: 11, range: 1, expReward: 168, jobExpReward: 126, goldMin: 46, goldMax: 76,
+    drops: [
+      { itemId: 'mat_iron_ore', chance: 0.52 },
+      { itemId: 'mat_mana_crystal', chance: 0.45 },
+      { itemId: 'key_silver', chance: 0.14 },
+    ],
+  },
+  tomb_mimic: {
+    id: 'tomb_mimic', name: 'Gilded Vault Mimic', spriteKey: 'mob_mimic', level: 10, tier: 'elite', ai: 'melee',
+    maxHp: 285, atk: 56, mag: 24, def: 22, agi: 13, range: 1, expReward: 240, jobExpReward: 180, goldMin: 140, goldMax: 240,
+    statusOnHit: { type: 'armor_break', chance: 0.4, turns: 3, power: 16 },
+    drops: [
+      { itemId: 'key_gold', chance: 0.45 },
+      { itemId: 'key_silver', chance: 0.7 },
+      { itemId: 'pot_hp_med', chance: 0.5 },
+    ],
+  },
+  mire_myconid: {
+    id: 'mire_myconid', name: 'Venomcap Myconid', spriteKey: 'mob_mushroom', level: 13, tier: 'normal', ai: 'caster',
+    maxHp: 252, atk: 34, mag: 66, def: 20, agi: 11, range: 3, expReward: 262, jobExpReward: 194, goldMin: 66, goldMax: 108,
+    statusOnHit: { type: 'poison', chance: 0.52, turns: 3, power: 15 },
+    drops: [
+      { itemId: 'mat_swamp_shroom', chance: 0.65 },
+      { itemId: 'pot_antidote', chance: 0.3 },
+      { itemId: 'mat_herb', chance: 0.5 },
+    ],
+  },
+  marsh_leech_bat: {
+    id: 'marsh_leech_bat', name: 'Bloodmire Fangbat', spriteKey: 'mob_bat', level: 14, tier: 'normal', ai: 'melee',
+    maxHp: 268, atk: 68, mag: 24, def: 19, agi: 17, range: 1, expReward: 284, jobExpReward: 210, goldMin: 72, goldMax: 118,
+    statusOnHit: { type: 'bleed', chance: 0.46, turns: 3, power: 15 },
+    drops: [
+      { itemId: 'mat_hide', chance: 0.52 },
+      { itemId: 'mat_swamp_shroom', chance: 0.4 },
+      { itemId: 'key_gold', chance: 0.14 },
+    ],
+  },
+  frost_wisp: {
+    id: 'frost_wisp', name: 'Rimeheart Wisp', spriteKey: 'mob_wisp', level: 13, tier: 'normal', ai: 'caster',
+    maxHp: 242, atk: 24, mag: 70, def: 18, agi: 16, range: 4, expReward: 272, jobExpReward: 202, goldMin: 68, goldMax: 114,
+    statusOnHit: { type: 'freeze', chance: 0.28, turns: 1, power: 1 },
+    drops: [
+      { itemId: 'mat_mana_crystal', chance: 0.68 },
+      { itemId: 'pot_mp_small', chance: 0.34 },
+      { itemId: 'key_silver', chance: 0.22 },
+    ],
+  },
+  snow_harpy: {
+    id: 'snow_harpy', name: 'Glacier Shrieker', spriteKey: 'mob_harpy', level: 14, tier: 'normal', ai: 'ranged',
+    maxHp: 266, atk: 70, mag: 34, def: 20, agi: 18, range: 3, expReward: 295, jobExpReward: 218, goldMin: 76, goldMax: 124,
+    statusOnHit: { type: 'slow', chance: 0.42, turns: 2, power: 1 },
+    drops: [
+      { itemId: 'mat_hide', chance: 0.55 },
+      { itemId: 'mat_mana_crystal', chance: 0.45 },
+      { itemId: 'key_gold', chance: 0.16 },
+    ],
+  },
+  sand_gargoyle: {
+    id: 'sand_gargoyle', name: 'Sunstone Gargoyle', spriteKey: 'mob_gargoyle', level: 15, tier: 'normal', ai: 'melee',
+    maxHp: 340, atk: 72, mag: 30, def: 30, agi: 12, range: 1, expReward: 325, jobExpReward: 240, goldMin: 86, goldMax: 140,
+    drops: [
+      { itemId: 'mat_iron_ore', chance: 0.58 },
+      { itemId: 'mat_obsidian', chance: 0.28 },
+      { itemId: 'key_gold', chance: 0.18 },
+    ],
+  },
+  dune_wyvern: {
+    id: 'dune_wyvern', name: 'Sandstorm Wyvern', spriteKey: 'mob_wyvern', level: 16, tier: 'normal', ai: 'ranged',
+    maxHp: 356, atk: 78, mag: 58, def: 26, agi: 17, range: 3, expReward: 355, jobExpReward: 262, goldMin: 98, goldMax: 156,
+    statusOnHit: { type: 'burn', chance: 0.45, turns: 3, power: 17 },
+    drops: [
+      { itemId: 'mat_hide', chance: 0.58 },
+      { itemId: 'mat_mana_crystal', chance: 0.52 },
+      { itemId: 'key_gold', chance: 0.2 },
+    ],
+  },
+  canopy_myconid: {
+    id: 'canopy_myconid', name: 'Elder Glowcap', spriteKey: 'mob_mushroom', level: 20, tier: 'normal', ai: 'caster',
+    maxHp: 465, atk: 54, mag: 104, def: 35, agi: 14, range: 3, expReward: 510, jobExpReward: 375, goldMin: 135, goldMax: 215,
+    statusOnHit: { type: 'poison', chance: 0.5, turns: 3, power: 22 },
+    drops: [
+      { itemId: 'mat_swamp_shroom', chance: 0.65 },
+      { itemId: 'mat_herb', chance: 0.65 },
+      { itemId: 'mat_mana_crystal', chance: 0.55 },
+    ],
+  },
+  storm_wisp: {
+    id: 'storm_wisp', name: 'Fulminating Tempest Wisp', spriteKey: 'mob_wisp', level: 22, tier: 'normal', ai: 'caster',
+    maxHp: 530, atk: 48, mag: 122, def: 36, agi: 21, range: 4, expReward: 610, jobExpReward: 445, goldMin: 165, goldMax: 255,
+    statusOnHit: { type: 'stun', chance: 0.26, turns: 1, power: 1 },
+    drops: [
+      { itemId: 'mat_mana_crystal', chance: 0.72 },
+      { itemId: 'mat_arcane_essence', chance: 0.24 },
+      { itemId: 'key_gold', chance: 0.24 },
+    ],
+  },
+  crystal_gargoyle: {
+    id: 'crystal_gargoyle', name: 'Prismwing Gargoyle', spriteKey: 'mob_gargoyle', level: 26, tier: 'normal', ai: 'melee',
+    maxHp: 780, atk: 144, mag: 88, def: 54, agi: 18, range: 1, expReward: 880, jobExpReward: 640, goldMin: 240, goldMax: 370,
+    drops: [
+      { itemId: 'mat_mana_crystal', chance: 0.78 },
+      { itemId: 'mat_arcane_essence', chance: 0.3 },
+      { itemId: 'key_gold', chance: 0.3 },
+    ],
+  },
+  blood_bat: {
+    id: 'blood_bat', name: 'Nosferatu Nightwing', spriteKey: 'mob_bat', level: 34, tier: 'normal', ai: 'melee',
+    maxHp: 1180, atk: 212, mag: 120, def: 62, agi: 26, range: 1, expReward: 1840, jobExpReward: 1330, goldMin: 450, goldMax: 700,
+    isUndead: true,
+    statusOnHit: { type: 'bleed', chance: 0.54, turns: 3, power: 42 },
+    drops: [
+      { itemId: 'mat_hide', chance: 0.65 },
+      { itemId: 'mat_arcane_essence', chance: 0.36 },
+      { itemId: 'key_ancient', chance: 0.22 },
+    ],
+  },
+  void_mimic: {
+    id: 'void_mimic', name: 'Abyssal Relic Mimic', spriteKey: 'mob_mimic', level: 46, tier: 'normal', ai: 'melee',
+    maxHp: 2350, atk: 342, mag: 248, def: 112, agi: 26, range: 1, expReward: 4600, jobExpReward: 3320, goldMin: 1450, goldMax: 2200,
+    statusOnHit: { type: 'curse', chance: 0.58, turns: 4, power: 76 },
+    drops: [
+      { itemId: 'key_ancient', chance: 0.48 },
+      { itemId: 'mat_obsidian_alloy', chance: 0.6 },
+      { itemId: 'pot_full_elixir', chance: 0.42 },
     ],
   },
 };

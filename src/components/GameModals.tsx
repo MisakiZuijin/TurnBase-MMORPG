@@ -5,6 +5,7 @@ import {
   CraftingRecipe,
   EquipSlot,
   ItemInstance,
+  ItemTemplate,
   JobId,
   LifeSkillKey,
   NpcEntity,
@@ -23,6 +24,8 @@ import {
   ARMOR_CLASS_LABELS,
   getArmorAffinity,
   getWeaponAffinity,
+  getWeaponCombatProfile,
+  getWeaponHandedness,
   JOB_LIST,
   JOBS,
   WEAPON_TYPE_LABELS,
@@ -33,13 +36,31 @@ import {
   createItemInstance,
   EQUIPMENT_MERCHANT_STOCK,
   getCraftRarityRates,
+  getEffectiveItemStats,
+  getGearGradeFromLevel,
   ITEM_TEMPLATES,
   MERCHANT_SHOP_STOCK,
   RARITY_CONFIG,
 } from '../data/items';
 import {
+  calcMercenaryUpgradeCost,
+  formatPassiveEffects,
+  INNATE_PASSIVE_EFFECTS,
+  RARITY_GACHA_TABLE,
+  TIER_2_UNLOCK_LEVEL,
+  TIER_3_UNLOCK_LEVEL,
+} from '../data/balanceConfig';
+import {
+  getAdvancementBranchById,
+  getTier2BranchesForJob,
+  getTier3BranchesForTier2,
+} from '../data/jobAdvancements';
+import {
   acceptBoardQuest,
   addItemToInventory,
+  canFitItemInInventory,
+  getInventoryMaxSlots,
+  advanceJobTier,
   allocatePlayerStat,
   canUnlockOrSwitchJob,
   canUnlockSelectablePassive,
@@ -49,38 +70,53 @@ import {
   claimCompletedQuest,
   countItem,
   craftRecipe,
+  depositItemToStorage,
   dismissPartyAlly,
   enchantEquipmentItem,
   equipItem,
+  formatRealTimeDuration,
   formatStatusValue,
+  getAllActiveJobSkills,
   getDerivedStats,
   getEffectiveSkill,
   getEnchantPreview,
   getEquippedBattleSkills,
   getEquippedPassiveBonuses,
+  getJobAdvancementStatus,
   getKeyForTier,
   getLockpickChance,
+  getSkillRealTimeBuffSec,
+  getSkillRealTimeCooldownSec,
+  getSkillRealTimeDebuffSec,
   getPassiveLevel,
   getPassiveSummaryChips,
+  getReforgeCost,
+  getScaledMercenaryOffers,
   getScaledPassiveEffects,
   getSkillLevel,
   hasPassive,
+  hireScaledMercenary,
   MAX_ENCHANT_LEVEL,
   MAX_EQUIPPED_PASSIVES,
   MAX_EQUIPPED_SKILLS,
   MAX_PLAYER_LEVEL,
   openChest,
+  previewJobSwitch,
   pushLog,
   recruitNpcToParty,
+  reforgeEquipmentItem,
   restAtCampfireOrInn,
   setAllyTactic,
   syncQuestBoardForPlayer,
   toggleEquipSelectablePassive,
   toggleEquipSkill,
+  unequipItem,
   unlockOrSwitchJob,
   unlockSelectablePassive,
+  upgradeMercenaryGear,
   upgradeSelectablePassive,
   upgradeSkill,
+  withdrawItemFromStorage,
 } from '../engine/gameLogic';
 import { getSpriteDataUrl } from '../engine/sprites';
 import { audio } from '../engine/audio';
@@ -93,6 +129,9 @@ import {
   OverworldAction,
   tryRebindKey,
 } from '../engine/keybinds';
+import { AudioSettingsPanel } from './AudioSettingsPanel';
+import { TrainingAltarPanel } from './TrainingAltarPanel';
+import { WorldMapGraph } from './WorldMapGraph';
 import {
   ArrowUpCircle,
   BookOpen,
@@ -102,6 +141,7 @@ import {
   LogOut,
   RotateCcw,
   Save,
+  Search,
   Settings,
   Shield,
   Sparkles,
@@ -134,16 +174,17 @@ interface GameModalsProps {
   onUseInventoryItem: (templateId: string) => void;
   onTriggerOpenChest: (chest: ChestEntity, method: 'free' | 'key' | 'lockpick') => void;
   onRest: (isInn: boolean) => void;
+  onStartGuildTrial?: (tier: 2 | 3) => void;
 }
 
 const STAT_META: Record<StatKey, { label: string; title: string; desc: string }> = {
-  str: { label: 'STR', title: 'Strength', desc: 'Increases Physical ATK and melee weapon skill damage.' },
-  dex: { label: 'DEX', title: 'Dexterity', desc: 'Increases Critical Rate, Critical DMG (base 125%), bow/dagger damage, and lockpicking.' },
-  int: { label: 'INT', title: 'Intelligence', desc: 'Increases Magic MAG, spell power, and Max MP.' },
-  vit: { label: 'VIT', title: 'Vitality', desc: 'Increases Max HP, Armor DEF (+1 DEF per 5 VIT), and physical resilience.' },
-  agi: { label: 'AGI', title: 'Agility', desc: 'Increases Dodge chance, Speed (base 10, +1 SPD per 10 AGI for Swift Turn Gauge), Flee rate, and Max Stamina.' },
-  wis: { label: 'WIS', title: 'Wisdom', desc: 'Increases MP recovery, healing power, and buff potency.' },
-  luk: { label: 'LUK', title: 'Luck', desc: 'Increases Critical Rate, Critical DMG, loot drops, and crafted gear rarity.' },
+  str: { label: 'STR', title: 'Strength', desc: 'Grants +2 Physical ATK per 1 STR and boosts physical skill damage.' },
+  dex: { label: 'DEX', title: 'Dexterity', desc: 'Crit jobs (Assassin/Ranger/Minstrel): +1% CR per 20 DEX & +1% CD per 25 DEX (Other jobs: 30 DEX CR / 35 DEX CD). Also scales bow/dagger precision.' },
+  int: { label: 'INT', title: 'Intelligence', desc: 'Grants +3 Magic Power per 1 INT, scaling spells, staves, and Max MP.' },
+  vit: { label: 'VIT', title: 'Vitality', desc: 'Grants +1 DEF per 2 VIT, raises Max HP, and hardens physical resilience.' },
+  agi: { label: 'AGI', title: 'Agility', desc: 'Grants +1 Speed per 2 AGI (added to Job Base Speed 15–25), Dodge chance, Flee rate, and Max Stamina.' },
+  wis: { label: 'WIS', title: 'Wisdom', desc: 'Increases MP recovery, healing power, magic resistance, and buff potency.' },
+  luk: { label: 'LUK', title: 'Luck', desc: 'Crit jobs (Assassin/Ranger/Minstrel): +1% CR per 15 LUK & +1% CD per 20 LUK (Other jobs: 25 LUK CR / 30 LUK CD). Also boosts loot fortune.' },
 };
 
 const LIFE_SKILL_LABELS: Record<LifeSkillKey, string> = {
@@ -152,38 +193,113 @@ const LIFE_SKILL_LABELS: Record<LifeSkillKey, string> = {
   lockpicking: 'Lockpicking',
   smithing: 'Smithing',
   foraging: 'Foraging',
+  mining: 'Mining',
 };
 
 const SLOT_LABELS: Record<EquipSlot, string> = {
   weapon: 'Weapon',
+  subWeapon: 'Sub-Weapon',
   helm: 'Helm',
   armor: 'Armor',
   boots: 'Boots',
   accessory: 'Accessory',
+  bag: 'Bag',
 };
 
-type ItemFilterTab = 'all' | 'weapons' | 'armor' | 'consumables' | 'materials' | 'utility';
+const TAVERN_MENU_STOCK = [
+  'food_roast_meat',
+  'food_warm_soup',
+  'food_bread',
+  'food_berry',
+  'food_berry_tart',
+  'food_grilled_skewers',
+  'drink_mead',
+  'drink_spiced_ale',
+  'drink_herbal_tea',
+  'drink_water',
+];
+
+type ItemFilterTab =
+  | 'all'
+  | 'weapons'
+  | 'subWeapons'
+  | 'armor'
+  | 'helms'
+  | 'boots'
+  | 'accessories'
+  | 'bags'
+  | 'consumables'
+  | 'materials'
+  | 'utility';
+
+type ItemLevelBracket = 'all' | '1-5' | '10-15' | '20-30' | '35-50';
+type ItemRarityFilter = 'all' | 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+type ItemSortMode = 'default' | 'level_asc' | 'level_desc' | 'price_asc' | 'price_desc' | 'rarity_desc';
 
 const ITEM_FILTER_TABS: { key: ItemFilterTab; label: string }[] = [
   { key: 'all', label: 'All' },
   { key: 'weapons', label: 'Weapons' },
-  { key: 'armor', label: 'Armor' },
+  { key: 'subWeapons', label: 'Sub-Weapons' },
+  { key: 'armor', label: 'Body Armor' },
+  { key: 'helms', label: 'Helms' },
+  { key: 'boots', label: 'Boots' },
+  { key: 'accessories', label: 'Accessories' },
+  { key: 'bags', label: 'Bags' },
   { key: 'consumables', label: 'Consumables' },
   { key: 'materials', label: 'Materials' },
   { key: 'utility', label: 'Utility' },
 ];
 
+const RARITY_SORT_RANK: Record<string, number> = {
+  common: 1,
+  uncommon: 2,
+  rare: 3,
+  epic: 4,
+  legendary: 5,
+};
+
 function getItemFilterBucket(category: string): Exclude<ItemFilterTab, 'all'> {
   if (category === 'weapon') return 'weapons';
-  if (category === 'helm' || category === 'armor' || category === 'boots' || category === 'accessory') return 'armor';
+  if (category === 'subWeapon') return 'subWeapons';
+  if (category === 'armor') return 'armor';
+  if (category === 'helm') return 'helms';
+  if (category === 'boots') return 'boots';
+  if (category === 'accessory') return 'accessories';
+  if (category === 'bag') return 'bags';
   if (category === 'potion' || category === 'food' || category === 'drink') return 'consumables';
   if (category === 'material') return 'materials';
   return 'utility';
 }
 
+function matchesLevelBracket(minLevel: number | undefined, bracket: ItemLevelBracket): boolean {
+  if (bracket === 'all') return true;
+  const lv = minLevel ?? 1;
+  if (bracket === '1-5') return lv <= 5;
+  if (bracket === '10-15') return lv >= 10 && lv <= 15;
+  if (bracket === '20-30') return lv >= 20 && lv <= 30;
+  return lv >= 35;
+}
+
+function isTemplateJobCompatible(jobId: JobId, tpl: ItemTemplate): boolean {
+  if (tpl.allowedJobs && tpl.allowedJobs.length > 0 && !tpl.allowedJobs.includes(jobId)) {
+    return false;
+  }
+  if (tpl.weaponType) {
+    const aff = getWeaponAffinity(jobId, tpl.weaponType);
+    if (aff.status === 'penalty') return false;
+  } else if (tpl.recommendedJobs || (tpl.armorClass && tpl.armorClass !== 'all')) {
+    const aAff = getArmorAffinity(jobId, tpl.armorClass, tpl.recommendedJobs);
+    if (aAff.status === 'penalty') return false;
+  }
+  return true;
+}
+
 function formatSkillStatsSummary(skill: SkillDef, level: number, player: PlayerState): string {
   const eff = getEffectiveSkill(skill, level, player);
-  const parts: string[] = [`MP ${eff.mpCost}`];
+  const parts: string[] = [];
+  if (eff.mpCost > 0) parts.push(`MP ${eff.mpCost}`);
+  if (eff.staminaCost > 0) parts.push(`STM ${eff.staminaCost}`);
+  if (parts.length === 0) parts.push('MP 0');
   if (eff.damageMult) {
     const prefix = skill.aoeRadius > 0 ? 'AoE ' : '';
     if (eff.estimatedPower && eff.estimatedPower > 0) {
@@ -194,12 +310,27 @@ function formatSkillStatsSummary(skill: SkillDef, level: number, player: PlayerS
   }
   if (eff.healAmount) parts.push(`Heal +${eff.healAmount} HP`);
   if (eff.selfStatus) {
-    parts.push(`${formatStatusValue(eff.selfStatus.type, eff.selfStatus.power)} (${eff.selfStatus.turns}t)`);
+    const buffSec = getSkillRealTimeBuffSec(eff.selfStatus.type, eff.selfStatus.turns);
+    parts.push(`${formatStatusValue(eff.selfStatus.type, eff.selfStatus.power)} (${formatRealTimeDuration(buffSec)})`);
+  }
+  if (eff.secondarySelfStatus) {
+    const buffSec = getSkillRealTimeBuffSec(eff.secondarySelfStatus.type, eff.secondarySelfStatus.turns);
+    parts.push(`${formatStatusValue(eff.secondarySelfStatus.type, eff.secondarySelfStatus.power)} (${formatRealTimeDuration(buffSec)})`);
   }
   if (eff.statusApply) {
+    const debuffSec = getSkillRealTimeDebuffSec(eff.statusApply.type, eff.statusApply.turns);
     parts.push(
-      `${formatStatusValue(eff.statusApply.type, eff.statusApply.power)} ${Math.round(eff.statusApply.chance * 100)}%`
+      `${formatStatusValue(eff.statusApply.type, eff.statusApply.power)} ${Math.round(eff.statusApply.chance * 100)}% (${formatRealTimeDuration(debuffSec)})`
     );
+  }
+  if (eff.secondaryStatusApply) {
+    const debuffSec = getSkillRealTimeDebuffSec(eff.secondaryStatusApply.type, eff.secondaryStatusApply.turns);
+    parts.push(
+      `${formatStatusValue(eff.secondaryStatusApply.type, eff.secondaryStatusApply.power)} ${Math.round(eff.secondaryStatusApply.chance * 100)}% (${formatRealTimeDuration(debuffSec)})`
+    );
+  }
+  if (skill.bonusCritChance && skill.bonusCritChance > 0) {
+    parts.push(`+${skill.bonusCritChance}% Crit`);
   }
   if (skill.special === 'summon_skeleton') {
     parts.push(`Summon +${eff.summonBonus}`);
@@ -229,6 +360,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onUseInventoryItem,
   onTriggerOpenChest,
   onRest,
+  onStartGuildTrial,
 }) => {
   const [craftTab, setCraftTab] = useState<'refining' | 'smithing' | 'alchemy' | 'cooking'>('refining');
   const [jobsTab, setJobsTab] = useState<'skills' | 'passives' | 'guild'>('skills');
@@ -239,18 +371,46 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const [rebindError, setRebindError] = useState<string | null>(null);
   const [branchFilter, setBranchFilter] = useState<'all' | SkillTreeBranch>('all');
   const [invCategory, setInvCategory] = useState<ItemFilterTab>('all');
+  const [invSearch, setInvSearch] = useState('');
+  const [invLevel, setInvLevel] = useState<ItemLevelBracket>('all');
+  const [invRarity, setInvRarity] = useState<ItemRarityFilter>('all');
+  const [invJobFilter, setInvJobFilter] = useState<'all' | 'mine' | JobId>('all');
+  const [invSort, setInvSort] = useState<ItemSortMode>('default');
+
   const [shopBuyCategory, setShopBuyCategory] = useState<ItemFilterTab>('all');
+  const [shopBuySearch, setShopBuySearch] = useState('');
+  const [shopBuyLevel, setShopBuyLevel] = useState<ItemLevelBracket>('all');
+  const [shopBuyJobFilter, setShopBuyJobFilter] = useState<'all' | 'mine' | JobId>('all');
+  const [shopBuyEquipableOnly, setShopBuyEquipableOnly] = useState(false);
+  const [shopBuySort, setShopBuySort] = useState<ItemSortMode>('level_asc');
+
   const [shopSellCategory, setShopSellCategory] = useState<ItemFilterTab>('all');
+  const [shopSellSearch, setShopSellSearch] = useState('');
+  const [shopSellRarity, setShopSellRarity] = useState<ItemRarityFilter>('all');
+  const [shopSellSort, setShopSellSort] = useState<ItemSortMode>('default');
+
   const [openStatInfo, setOpenStatInfo] = useState<StatKey | null>(null);
   const [craftNotice, setCraftNotice] = useState<string | null>(null);
   const [lastCraftedItem, setLastCraftedItem] = useState<ItemInstance | null>(null);
+  const [craftSearch, setCraftSearch] = useState('');
+  const [craftGearCategory, setCraftGearCategory] = useState<
+    'all' | 'weapon' | 'subWeapon' | 'armor' | 'helm' | 'boots' | 'accessory' | 'utility'
+  >('all');
+  const [craftLevelFilter, setCraftLevelFilter] = useState<string>('all');
+  const [craftJobFilter, setCraftJobFilter] = useState<'all' | 'mine' | JobId>('mine');
+  const [craftUnlockedOnly, setCraftUnlockedOnly] = useState(false);
   const [equipNotice, setEquipNotice] = useState<string | null>(null);
   const [skillNotice, setSkillNotice] = useState<string | null>(null);
   const [partyNotice, setPartyNotice] = useState<string | null>(null);
   const [confirmDismissId, setConfirmDismissId] = useState<string | null>(null);
   const [npcNotice, setNpcNotice] = useState<string | null>(null);
-  const [blacksmithTab, setBlacksmithTab] = useState<'trade' | 'enchant'>('trade');
+  const [blacksmithTab, setBlacksmithTab] = useState<'trade' | 'enchant' | 'reforge'>('trade');
+  const [guildTab, setGuildTab] = useState<'switch' | 'tier2' | 'tier3'>('switch');
   const [selectedEnchantUid, setSelectedEnchantUid] = useState<string | null>(null);
+  const [selectedReforgeUid, setSelectedReforgeUid] = useState<string | null>(null);
+  const [previewSwitchJobId, setPreviewSwitchJobId] = useState<JobId | null>(null);
+  const [guildPreviewJobId, setGuildPreviewJobId] = useState<JobId | null>(null);
+  const [storageFilter, setStorageFilter] = useState<ItemFilterTab>('all');
   const [chestResult, setChestResult] = useState<string | null>(null);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const [confirmExit, setConfirmExit] = useState(false);
@@ -258,13 +418,36 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
   useEffect(() => {
     setInvCategory('all');
+    setInvSearch('');
+    setInvLevel('all');
+    setInvRarity('all');
+    setInvJobFilter('all');
+    setInvSort('default');
     setShopBuyCategory('all');
+    setShopBuySearch('');
+    setShopBuyLevel('all');
+    setShopBuyJobFilter('all');
+    setShopBuyEquipableOnly(false);
+    setShopBuySort('level_asc');
     setShopSellCategory('all');
+    setShopSellSearch('');
+    setShopSellRarity('all');
+    setShopSellSort('default');
+    setStorageFilter('all');
     setBlacksmithTab('trade');
+    setGuildTab('switch');
     setSelectedEnchantUid(null);
+    setSelectedReforgeUid(null);
+    setPreviewSwitchJobId(null);
+    setGuildPreviewJobId(null);
     setOpenStatInfo(null);
     setCraftNotice(null);
     setLastCraftedItem(null);
+    setCraftSearch('');
+    setCraftGearCategory('all');
+    setCraftLevelFilter('all');
+    setCraftJobFilter('mine');
+    setCraftUnlockedOnly(false);
     setEquipNotice(null);
     setSkillNotice(null);
     setPartyNotice(null);
@@ -334,10 +517,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
     onMutate();
   };
 
-  const handleSwitchOrUnlockJob = (targetJob: JobId) => {
+  const handleSwitchOrUnlockJob = (targetJob: JobId, viaGuildMaster = false) => {
     if (targetJob === player.activeJob) return;
-    const res = unlockOrSwitchJob(player, world, targetJob);
-    setSkillNotice(res.msg);
+    const res = unlockOrSwitchJob(player, world, targetJob, viaGuildMaster);
+    if (viaGuildMaster) setNpcNotice(res.msg);
+    else setSkillNotice(res.msg);
     if (res.ok) {
       player.equippedPassives = player.equippedPassives.filter((p) => p !== targetJob);
     }
@@ -378,8 +562,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const buyItem = (templateId: string) => {
     const tpl = ITEM_TEMPLATES[templateId];
     if (!tpl) return;
-    const isEquip = ['weapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category);
-    if (isEquip) {
+    const isEquip = ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category);
+    const isBag = tpl.category === 'bag';
+    if (isEquip || isBag) {
       const req = checkGearRequirements(player, tpl);
       if (!req.ok) {
         audio.error();
@@ -393,14 +578,22 @@ export const GameModals: React.FC<GameModalsProps> = ({
       setNpcNotice(`Not enough Gold! Requires ${price} Gold.`);
       return;
     }
+    if (!canFitItemInInventory(player, templateId, 1)) {
+      audio.error();
+      const maxSlots = getInventoryMaxSlots(player);
+      setNpcNotice(`Bag full (${player.inventory.length}/${maxSlots} slots)! Equip a larger Bag or store items first.`);
+      return;
+    }
     player.gold -= price;
+    // Equipment uses unified Rarity Gacha (50/28/14/6/2%) + grade-scaled bonus roll automatically
     const inst = createItemInstance(templateId, 1);
-    addItemToInventory(player, inst);
+    addItemToInventory(player, inst, world);
     audio.coin();
+    const rarLabel = isEquip ? ` [${RARITY_CONFIG[inst.rarity].label}]` : '';
     const bonusTag =
-      isEquip && inst.gachaRollPct && inst.gachaRollPct > 0 ? ` (+${inst.gachaRollPct}%)` : '';
-    setNpcNotice(`Purchased ${inst.name}${bonusTag} for ${price} Gold.`);
-    pushLog(world, `Purchased ${inst.name}${bonusTag} (-${price} Gold).`, 'loot');
+      isEquip && inst.gachaRollPct && inst.gachaRollPct > 0 ? ` (+${inst.gachaRollPct}% Roll)` : '';
+    setNpcNotice(`Purchased ${inst.name}${rarLabel}${bonusTag} for ${price} Gold.`);
+    pushLog(world, `Purchased ${inst.name}${rarLabel}${bonusTag} (-${price} Gold).`, 'loot');
     onMutate();
   };
 
@@ -419,11 +612,40 @@ export const GameModals: React.FC<GameModalsProps> = ({
     onMutate();
   };
 
-  const assignQuickSlot = (templateId: string, slotIdx: number) => {
-    player.quickSlots[slotIdx] = templateId;
+  const assignQuickSlot = (templateId: string | null, slotIdx: number) => {
+    if (templateId) {
+      // Clicking the slot that already holds this item removes it cleanly
+      if (player.quickSlots[slotIdx] === templateId) {
+        player.quickSlots[slotIdx] = null;
+      } else {
+        const prevIdx = player.quickSlots.indexOf(templateId);
+        if (prevIdx !== -1 && prevIdx !== slotIdx) {
+          player.quickSlots[prevIdx] = player.quickSlots[slotIdx] ?? null;
+        }
+        player.quickSlots[slotIdx] = templateId;
+      }
+    } else {
+      player.quickSlots[slotIdx] = null;
+    }
     audio.uiClick();
     onMutate();
   };
+
+  const swapQuickSlots = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || toIdx < 0 || toIdx >= player.quickSlots.length) return;
+    const tmp = player.quickSlots[fromIdx] ?? null;
+    player.quickSlots[fromIdx] = player.quickSlots[toIdx] ?? null;
+    player.quickSlots[toIdx] = tmp;
+    audio.uiClick();
+    onMutate();
+  };
+
+  const quickSlotLabels = [
+    formatKeyCode(keybinds.overworld.quickSlot1 || 'Digit5'),
+    formatKeyCode(keybinds.overworld.quickSlot2 || 'Digit6'),
+    formatKeyCode(keybinds.overworld.quickSlot3 || 'Digit7'),
+    formatKeyCode(keybinds.overworld.quickSlot4 || 'Digit8'),
+  ];
 
   const titles: Record<Exclude<ActiveModal, null>, string> = {
     character: 'Character Stats',
@@ -512,7 +734,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
           <div className="mt-1.5 pt-1 border-t border-[#2b2117] space-y-0.5 text-[10px] font-mono-num">
             <div className="text-[#e7d8be] leading-snug">
               <span className="text-[#8e7c64]">{isLearned ? 'Now: ' : 'Lv.1: '}</span>
-              {currentSummary} · CD {sk.cooldown}
+              {currentSummary} · CD {formatRealTimeDuration(getSkillRealTimeCooldownSec(sk))}
             </div>
             {nextSummary && (
               <div className="text-sky-300 leading-snug">
@@ -594,20 +816,31 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       className="w-12 h-14 pixelated bg-[#130f0c] p-1 rounded border border-[#4a3723] shrink-0"
                     />
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-display text-lg font-bold text-[#f7ebd4]">{player.name}</span>
                         <span className="px-2 py-0.5 text-[11px] font-mono-num font-bold rounded bg-[#271e14] border border-[#5a4326] text-amber-300">
-                          Lv.{player.baseLevel}/{MAX_PLAYER_LEVEL}{player.baseLevel >= MAX_PLAYER_LEVEL ? ' MAX' : ''}
+                          Main Lv.{player.mainLevel || player.baseLevel}
+                        </span>
+                        <span className="px-2 py-0.5 text-[11px] font-mono-num font-bold rounded bg-[#1d1812] border border-[#443524] text-[#e6d5b8]">
+                          Job Base Lv.{player.baseLevel}/{MAX_PLAYER_LEVEL}
                         </span>
                       </div>
                       <div className="text-xs text-[#d4a24c] font-semibold">
                         {activeJob.name} · JLv.{player.jobProgress[player.activeJob].level}
+                        {(() => {
+                          const jp = player.jobData?.[player.activeJob];
+                          const t3 = getAdvancementBranchById(jp?.tier3BranchId);
+                          const t2 = getAdvancementBranchById(jp?.tier2BranchId);
+                          const adv = t3 || t2;
+                          return adv ? <span className="text-cyan-300 ml-1.5">· [{adv.name}]</span> : null;
+                        })()}
                       </div>
                       <div className="text-[11px] font-mono-num text-[#9f8c72] mt-0.5">
                         {player.baseLevel >= MAX_PLAYER_LEVEL
                           ? `EXP MAX (Lv.${MAX_PLAYER_LEVEL})`
                           : `EXP ${player.baseExp}/${player.baseNextExp}`}{' '}
                         · JEXP {player.jobProgress[player.activeJob].exp}/{player.jobProgress[player.activeJob].nextExp}
+                        {' '}· Hunger {Math.round(player.hunger)}/{derived.maxHunger} · Thirst {Math.round(player.thirst)}/{derived.maxThirst}
                       </div>
                     </div>
                   </div>
@@ -631,8 +864,29 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   <StatBox label="CDMG" value={`${derived.critDamagePct}%`} />
                   <StatBox label="DODGE" value={`${derived.dodgeChance}%`} />
                   <StatBox label="SPD" value={derived.speed} />
-                  <StatBox label="RANGE" value={`${derived.attackRange}T`} />
+                  <StatBox
+                    label={derived.subWeaponGuardRate > 0 ? 'BLOCK' : 'SUB'}
+                    value={
+                      derived.subWeaponGuardRate > 0
+                        ? `${derived.subWeaponGuardRate}%`
+                        : derived.subWeaponFollowUpChance > 0
+                          ? `${derived.subWeaponFollowUpChance}%`
+                          : `${derived.attackRange}T`
+                    }
+                  />
                 </div>
+
+                {/* Active Armor Class Traits (Heavy / Medium / Light) */}
+                {derived.armorTraits.length > 0 && (
+                  <div className="px-3 py-1.5 bg-sky-950/40 border border-sky-700/50 rounded space-y-0.5 text-[11px]">
+                    <div className="font-bold text-sky-300">Active Armor Traits</div>
+                    {derived.armorTraits.map((tr, idx) => (
+                      <div key={idx} className="font-mono-num text-sky-200">
+                        · {tr}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {/* Active Gear Penalties (only shown when present) */}
                 {derived.gearPenalties.length > 0 && (
@@ -698,9 +952,24 @@ export const GameModals: React.FC<GameModalsProps> = ({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-mono-num font-bold text-sm text-[#f7ebd4] w-7 text-right">
-                            {player.stats[k]}
-                          </span>
+                          {(() => {
+                            const tempDelta = derived[k] - player.stats[k];
+                            return (
+                              <span
+                                className="font-mono-num font-bold text-sm text-[#f7ebd4] text-right"
+                                title={
+                                  tempDelta > 0
+                                    ? `Base ${player.stats[k]} + ${tempDelta} Temporary Buff`
+                                    : `Base ${player.stats[k]}`
+                                }
+                              >
+                                {derived[k]}
+                                {tempDelta > 0 && (
+                                  <span className="text-[10px] text-emerald-400 ml-0.5">+{tempDelta}</span>
+                                )}
+                              </span>
+                            );
+                          })()}
                           <button
                             disabled={player.statPoints <= 0}
                             onClick={() => handleAllocateStat(k)}
@@ -754,11 +1023,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       const orderedWeapons = (Object.keys(WEAPON_TYPE_LABELS) as WeaponType[]).sort((a, b) => {
                         if (a === equippedWpnType) return -1;
                         if (b === equippedWpnType) return 1;
-                        return player.weaponMastery[b].level - player.weaponMastery[a].level;
+                        return (player.weaponMastery[b]?.level || 1) - (player.weaponMastery[a]?.level || 1);
                       });
                       return orderedWeapons.map((w) => {
-                        const m = player.weaponMastery[w];
-                        const pct = Math.round((m.exp / m.nextExp) * 100);
+                        const m = player.weaponMastery[w] || { level: 1, exp: 0, nextExp: 45 };
+                        const pct = Math.round((m.exp / Math.max(1, m.nextExp)) * 100);
                         const isActiveWpn = w === equippedWpnType;
                         return (
                           <div
@@ -793,8 +1062,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   </div>
                   <div className="space-y-1.5">
                     {(Object.keys(LIFE_SKILL_LABELS) as LifeSkillKey[]).map((k) => {
-                      const ls = player.lifeSkills[k];
-                      const pct = Math.round((ls.exp / ls.nextExp) * 100);
+                      const ls = player.lifeSkills[k] || { level: 1, exp: 0, nextExp: 50 };
+                      const pct = Math.round((ls.exp / Math.max(1, ls.nextExp)) * 100);
                       return (
                         <div key={k} className="bg-[#1a140f] border border-[#2d2319] rounded px-2.5 py-1.5">
                           <div className="flex justify-between text-[11px] mb-1">
@@ -832,12 +1101,13 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       Armor: {activeJob.preferredArmorClasses.map((a) => ARMOR_CLASS_LABELS[a]).join(' / ')}
                     </span>
                   </div>
-                  {(['weapon', 'helm', 'armor', 'boots', 'accessory'] as EquipSlot[]).map((slot) => {
+                  {(['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory', 'bag'] as EquipSlot[]).map((slot) => {
                     const eq = player.equipment[slot];
                     const tpl = eq ? ITEM_TEMPLATES[eq.templateId] : null;
                     const rar = eq ? RARITY_CONFIG[eq.rarity] : null;
+                    const effStats = eq ? getEffectiveItemStats(eq) : null;
                     const affinity = slot === 'weapon' && tpl?.weaponType ? getWeaponAffinity(player.activeJob, tpl.weaponType) : null;
-                    const armorAff = slot !== 'weapon' && tpl?.armorClass ? getArmorAffinity(player.activeJob, tpl.armorClass) : null;
+                    const armorAff = slot !== 'weapon' && slot !== 'subWeapon' && slot !== 'bag' && (tpl?.armorClass || tpl?.recommendedJobs) ? getArmorAffinity(player.activeJob, tpl.armorClass, tpl.recommendedJobs) : null;
                     return (
                       <div
                         key={slot}
@@ -847,22 +1117,38 @@ export const GameModals: React.FC<GameModalsProps> = ({
                           {tpl ? (
                             <img src={getSpriteDataUrl(tpl.spriteKey)} alt={tpl.name} className="w-7 h-7 pixelated" />
                           ) : (
-                            <span className="text-[10px] text-[#6d5c49]">{SLOT_LABELS[slot]}</span>
+                            <span className="text-[9px] text-[#6d5c49] text-center leading-tight">{SLOT_LABELS[slot]}</span>
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between text-[10px] text-[#8f7d64]">
                             <span>{SLOT_LABELS[slot]}</span>
                             <div className="flex items-center gap-1.5 font-mono-num">
+                              {eq && eq.gearGrade && (
+                                <span className="text-[#a99679]">G{eq.gearGrade}</span>
+                              )}
                               {eq && typeof eq.gachaRollPct === 'number' && eq.gachaRollPct > 0 && (
                                 <span className="text-amber-300 font-bold">+{eq.gachaRollPct}%</span>
                               )}
                               {tpl && (
                                 <span className="text-[#b8a58a]">Lv.{tpl.minLevel || 1}</span>
                               )}
+                              {eq && (
+                                <button
+                                  onClick={() => {
+                                    const res = unequipItem(player, world, slot);
+                                    setEquipNotice(res.msg);
+                                    onMutate();
+                                  }}
+                                  title={`Unequip ${eq.name}`}
+                                  className="ml-1 px-1.5 py-0.5 text-[10px] font-sans font-semibold bg-[#281e16] hover:bg-rose-950/80 border border-[#4b3826] hover:border-rose-700/70 text-[#d8c4a6] hover:text-rose-200 rounded transition-colors cursor-pointer"
+                                >
+                                  Unequip
+                                </button>
+                              )}
                             </div>
                           </div>
-                          {eq && tpl && rar ? (
+                          {eq && tpl && rar && effStats ? (
                             <>
                               <div className="text-xs font-bold truncate flex items-center gap-1" style={{ color: rar.color }}>
                                 <span className="truncate">{eq.name}</span>
@@ -871,34 +1157,56 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                 )}
                               </div>
                               <div className="text-[11px] font-mono-num text-[#bfb097] flex flex-wrap gap-x-2">
-                                {(tpl.atk || eq.bonusAtk) ? <span>ATK+{(tpl.atk || 0) + eq.bonusAtk}</span> : null}
-                                {(tpl.mag || eq.bonusMag) ? <span>MAG+{(tpl.mag || 0) + eq.bonusMag}</span> : null}
-                                {(tpl.def || eq.bonusDef) ? <span>DEF+{(tpl.def || 0) + eq.bonusDef}</span> : null}
-                                {(tpl.crit || eq.bonusCrit) ? <span>CRIT+{(tpl.crit || 0) + eq.bonusCrit}%</span> : null}
-                                {(tpl.critDmg || eq.bonusCritDmg) ? <span>CDMG+{(tpl.critDmg || 0) + (eq.bonusCritDmg || 0)}%</span> : null}
-                                {(tpl.maxHp || eq.bonusMaxHp) ? <span>HP+{(tpl.maxHp || 0) + (eq.bonusMaxHp || 0)}</span> : null}
-                                {(tpl.maxMp || eq.bonusMaxMp) ? <span>MP+{(tpl.maxMp || 0) + (eq.bonusMaxMp || 0)}</span> : null}
+                                {effStats.atk > 0 ? <span>ATK+{effStats.atk}</span> : null}
+                                {effStats.mag > 0 ? <span>MAG+{effStats.mag}</span> : null}
+                                {effStats.def > 0 ? <span>DEF+{effStats.def}</span> : null}
+                                {effStats.crit > 0 ? <span className="text-rose-300">CRIT+{effStats.crit}%</span> : null}
+                                {effStats.critDmg > 0 ? <span className="text-orange-300">CDMG+{effStats.critDmg}%</span> : null}
+                                {effStats.maxHp > 0 ? <span>HP+{effStats.maxHp}</span> : null}
+                                {effStats.maxMp > 0 ? <span>MP+{effStats.maxMp}</span> : null}
+                                {tpl.guardRate ? <span className="text-sky-300">BLK {tpl.guardRate}%</span> : null}
+                                {tpl.followUpChance ? <span className="text-amber-300">F-UP {tpl.followUpChance}%</span> : null}
+                                {tpl.bagSlots ? <span className="text-emerald-300 font-bold">Capacity: {tpl.bagSlots} Slots (30/stack)</span> : null}
                               </div>
-                              {affinity && (
-                                <div
-                                  className={`text-[10px] font-semibold mt-0.5 ${
-                                    affinity.status === 'optimal'
-                                      ? 'text-emerald-400'
-                                      : affinity.status === 'penalty'
-                                        ? 'text-rose-400'
-                                        : 'text-[#bfb097]'
-                                  }`}
-                                >
-                                  {WEAPON_TYPE_LABELS[tpl.weaponType!]} · {affinity.label}
+                              {affinity && tpl.weaponType && (() => {
+                                const wp = getWeaponCombatProfile(tpl.weaponType);
+                                return (
+                                  <>
+                                    <div
+                                      className={`text-[10px] font-semibold mt-0.5 ${
+                                        affinity.status === 'optimal'
+                                          ? 'text-emerald-400'
+                                          : affinity.status === 'penalty'
+                                            ? 'text-rose-400'
+                                            : 'text-[#bfb097]'
+                                      }`}
+                                    >
+                                      {WEAPON_TYPE_LABELS[tpl.weaponType]} · {affinity.label}
+                                    </div>
+                                    <div className="text-[10px] font-mono-num text-[#a8977e] flex flex-wrap gap-x-2">
+                                      <span>{wp.isRanged ? `Range ${wp.reach.toFixed(1)}` : `Reach ${wp.reach.toFixed(2)} · Arc ${wp.arcDeg}°`}</span>
+                                      <span>{wp.baseCooldownSec.toFixed(2)}s ({wp.tempoLabel})</span>
+                                      {wp.speedModifier !== 0 && (
+                                        <span className={wp.speedModifier > 0 ? 'text-emerald-300' : 'text-amber-300'}>
+                                          {wp.speedModifier > 0 ? `+${wp.speedModifier}` : wp.speedModifier} SPD
+                                        </span>
+                                      )}
+                                    </div>
+                                  </>
+                                );
+                              })()}
+                              {armorAff && tpl.armorClass && (
+                                <div className="text-[10px] mt-0.5 space-y-0.5">
+                                  <div className={`font-semibold ${armorAff.canEquip ? 'text-sky-300' : 'text-rose-400'}`}>
+                                    {ARMOR_CLASS_LABELS[tpl.armorClass]} · {armorAff.classTrait}
+                                    {!armorAff.canEquip ? ` · ${armorAff.label}` : ''}
+                                  </div>
+                                  <div className="text-[#9e8c72]">{armorAff.classDescription}</div>
                                 </div>
                               )}
-                              {armorAff && tpl.armorClass && (
-                                <div
-                                  className={`text-[10px] font-semibold mt-0.5 ${
-                                    armorAff.status === 'penalty' ? 'text-rose-400' : 'text-emerald-400'
-                                  }`}
-                                >
-                                  {ARMOR_CLASS_LABELS[tpl.armorClass]} · {armorAff.label}
+                              {slot === 'subWeapon' && tpl.followUpSpecial && (
+                                <div className="text-[10px] text-emerald-300 font-semibold mt-0.5">
+                                  Special: {tpl.followUpSpecial.replace(/_/g, ' ').toUpperCase()}
                                 </div>
                               )}
                             </>
@@ -909,13 +1217,195 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       </div>
                     );
                   })}
+
+                  {/* Quick-Use Consumable Sidebar Organizer */}
+                  <div className="pt-2 border-t border-[#2f251b]">
+                    <div className="flex items-center justify-between text-[11px] mb-1.5">
+                      <span className="font-semibold text-[#c8b392]">Consumable Sidebar Slots</span>
+                      <span className="text-[10px] text-[#8f7d64]">Assign any slot below</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {player.quickSlots.map((qTplId, qIdx) => {
+                        const qTpl = qTplId ? ITEM_TEMPLATES[qTplId] : null;
+                        const qQty = qTplId ? countItem(player, qTplId) : 0;
+                        return (
+                          <div
+                            key={qIdx}
+                            className="p-1.5 bg-[#15110d] border border-[#34291d] rounded flex flex-col items-center gap-1"
+                          >
+                            <div className="w-full flex items-center justify-between text-[9px] font-mono-num text-[#9e8b70]">
+                              <span className="font-bold text-amber-300/90">[{quickSlotLabels[qIdx]}]</span>
+                              {qTpl && (
+                                <button
+                                  onClick={() => assignQuickSlot(null, qIdx)}
+                                  title="Clear slot"
+                                  className="text-rose-400 hover:text-rose-200 cursor-pointer leading-none"
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </div>
+                            <div className="w-8 h-8 rounded bg-[#100d0a] border border-[#2a2016] flex items-center justify-center relative">
+                              {qTpl ? (
+                                <>
+                                  <img src={getSpriteDataUrl(qTpl.spriteKey)} alt={qTpl.name} className="w-5 h-5 pixelated" />
+                                  <span className="absolute bottom-0 right-0.5 text-[8px] font-mono-num font-bold text-[#f5e7ce]">
+                                    {qQty}
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="text-[10px] text-[#5c4c3b]">—</span>
+                              )}
+                            </div>
+                            <div className="w-full flex items-center justify-center gap-1 text-[9px]">
+                              <button
+                                disabled={qIdx === 0}
+                                onClick={() => swapQuickSlots(qIdx, qIdx - 1)}
+                                title="Move left"
+                                className="px-1 rounded bg-[#231b13] hover:bg-[#34281c] disabled:opacity-30 text-[#cbb89a] cursor-pointer disabled:cursor-default"
+                              >
+                                ‹
+                              </button>
+                              <button
+                                disabled={qIdx === player.quickSlots.length - 1}
+                                onClick={() => swapQuickSlots(qIdx, qIdx + 1)}
+                                title="Move right"
+                                className="px-1 rounded bg-[#231b13] hover:bg-[#34281c] disabled:opacity-30 text-[#cbb89a] cursor-pointer disabled:cursor-default"
+                              >
+                                ›
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
 
-                {/* Inventory List with Category Tabs */}
+                {/* Inventory List with Search, Category, Level, Rarity, Job & Sort Filters */}
                 <div className="md:col-span-7 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#c8b392]">Backpack ({player.inventory.length} Stacks)</span>
-                    <span className="font-mono-num text-[#fbbf24] font-bold">{player.gold} Gold</span>
+                  {(() => {
+                    const usedSlots = player.inventory.length;
+                    const maxSlots = getInventoryMaxSlots(player);
+                    const slotPct = Math.min(100, Math.round((usedSlots / Math.max(1, maxSlots)) * 100));
+                    const isNearFull = slotPct >= 85;
+                    const isFull = usedSlots >= maxSlots;
+                    return (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-[#c8b392] flex items-center gap-2">
+                            <span>
+                              Backpack Slots:{' '}
+                              <span
+                                className={`font-mono-num font-bold ${
+                                  isFull ? 'text-rose-400' : isNearFull ? 'text-amber-300' : 'text-emerald-300'
+                                }`}
+                              >
+                                {usedSlots}/{maxSlots}
+                              </span>
+                            </span>
+                            <span className="text-[10px] text-[#8f7d64] font-normal">Max 30 / stack</span>
+                          </span>
+                          <span className="font-mono-num text-[#fbbf24] font-bold">{player.gold} Gold</span>
+                        </div>
+                        <div className="w-full h-1.5 bg-[#201811] rounded-sm overflow-hidden border border-[#34291d]">
+                          <div
+                            className={`h-full transition-all ${
+                              isFull ? 'bg-rose-500' : isNearFull ? 'bg-amber-400' : 'bg-emerald-500'
+                            }`}
+                            style={{ width: `${slotPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Search + Level + Rarity + My Job + Sort Toolbar */}
+                  <div className="flex flex-wrap items-center gap-1.5 bg-[#15100c] border border-[#2e2318] rounded p-1.5">
+                    <div className="relative flex-1 min-w-[130px]">
+                      <Search className="w-3 h-3 text-[#8a7962] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={invSearch}
+                        onChange={(e) => setInvSearch(e.target.value)}
+                        placeholder="Search items..."
+                        className="w-full pl-6 pr-2 py-1 text-[11px] bg-[#1e1711] border border-[#362a1e] rounded text-[#f3e6cf] placeholder-[#7a6955] focus:outline-none focus:border-[#d4a24c]"
+                      />
+                    </div>
+                    <select
+                      value={invLevel}
+                      onChange={(e) => setInvLevel(e.target.value as ItemLevelBracket)}
+                      title="Filter by Level Bracket"
+                      className="px-1.5 py-1 text-[11px] bg-[#1e1711] border border-[#362a1e] rounded text-[#e2d3ba] cursor-pointer focus:outline-none focus:border-[#d4a24c]"
+                    >
+                      <option value="all">All Lv</option>
+                      <option value="1-5">Lv.1–5</option>
+                      <option value="10-15">Lv.10–15</option>
+                      <option value="20-30">Lv.20–30</option>
+                      <option value="35-50">Lv.35–50</option>
+                    </select>
+                    <select
+                      value={invRarity}
+                      onChange={(e) => setInvRarity(e.target.value as ItemRarityFilter)}
+                      title="Filter by Rarity"
+                      className="px-1.5 py-1 text-[11px] bg-[#1e1711] border border-[#362a1e] rounded text-[#e2d3ba] cursor-pointer focus:outline-none focus:border-[#d4a24c]"
+                    >
+                      <option value="all">All Rarity</option>
+                      <option value="common">Common</option>
+                      <option value="uncommon">Uncommon</option>
+                      <option value="rare">Rare</option>
+                      <option value="epic">Epic</option>
+                      <option value="legendary">Legendary</option>
+                    </select>
+                    <select
+                      value={invSort}
+                      onChange={(e) => setInvSort(e.target.value as ItemSortMode)}
+                      title="Sort Items"
+                      className="px-1.5 py-1 text-[11px] bg-[#1e1711] border border-[#362a1e] rounded text-[#e2d3ba] cursor-pointer focus:outline-none focus:border-[#d4a24c]"
+                    >
+                      <option value="default">Sort: Default</option>
+                      <option value="level_desc">Level ↓</option>
+                      <option value="level_asc">Level ↑</option>
+                      <option value="rarity_desc">Rarity ↓</option>
+                      <option value="price_desc">Value ↓</option>
+                    </select>
+                    <select
+                      value={invJobFilter}
+                      onChange={(e) => {
+                        audio.uiClick();
+                        setInvJobFilter(e.target.value as 'all' | 'mine' | JobId);
+                      }}
+                      title="Filter Gear by Job"
+                      className={`px-1.5 py-1 text-[11px] rounded border cursor-pointer focus:outline-none focus:border-[#d4a24c] ${
+                        invJobFilter !== 'all'
+                          ? 'bg-emerald-950/70 border-emerald-500/70 text-emerald-100'
+                          : 'bg-[#1e1711] border-[#362a1e] text-[#e2d3ba]'
+                      }`}
+                    >
+                      <option value="all">All Jobs</option>
+                      <option value="mine">My Job ({activeJob.name})</option>
+                      {JOB_LIST.map((j) => (
+                        <option key={j.id} value={j.id}>
+                          For: {j.name}
+                        </option>
+                      ))}
+                    </select>
+                    {(invSearch || invLevel !== 'all' || invRarity !== 'all' || invJobFilter !== 'all' || invCategory !== 'all' || invSort !== 'default') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInvCategory('all');
+                          setInvSearch('');
+                          setInvLevel('all');
+                          setInvRarity('all');
+                          setInvJobFilter('all');
+                          setInvSort('default');
+                        }}
+                        className="px-2 py-1 text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
                   </div>
 
                   {/* Category Filter Bar */}
@@ -928,6 +1418,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                               const t = ITEM_TEMPLATES[inst.templateId];
                               return t ? getItemFilterBucket(t.category) === tab.key : false;
                             }).length;
+                      if (tab.key !== 'all' && count === 0 && invCategory !== tab.key) return null;
                       const active = invCategory === tab.key;
                       return (
                         <button
@@ -951,19 +1442,44 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     })}
                   </div>
 
-                  <div className="space-y-1.5 max-h-[52vh] overflow-y-auto pr-1">
+                  <div className="space-y-1.5 max-h-[48vh] overflow-y-auto pr-1">
                     {(() => {
-                      const filteredInv = player.inventory.filter((inst) => {
-                        if (invCategory === 'all') return true;
-                        const t = ITEM_TEMPLATES[inst.templateId];
-                        return t ? getItemFilterBucket(t.category) === invCategory : false;
-                      });
+                      const q = invSearch.trim().toLowerCase();
+                      const filteredInv = player.inventory
+                        .filter((inst) => {
+                          const t = ITEM_TEMPLATES[inst.templateId];
+                          if (!t) return false;
+                          if (invCategory !== 'all' && getItemFilterBucket(t.category) !== invCategory) return false;
+                          if (invRarity !== 'all' && inst.rarity !== invRarity) return false;
+                          if (invLevel !== 'all') {
+                            const isEq = ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory'].includes(t.category);
+                            if (!isEq || !matchesLevelBracket(t.minLevel, invLevel)) return false;
+                          }
+                          if (invJobFilter !== 'all') {
+                            const targetJob = invJobFilter === 'mine' ? player.activeJob : invJobFilter;
+                            if (!isTemplateJobCompatible(targetJob, t)) return false;
+                          }
+                          if (q && !inst.name.toLowerCase().includes(q) && !t.description.toLowerCase().includes(q)) return false;
+                          return true;
+                        })
+                        .sort((a, b) => {
+                          if (invSort === 'default') return 0;
+                          const ta = ITEM_TEMPLATES[a.templateId];
+                          const tb = ITEM_TEMPLATES[b.templateId];
+                          if (!ta || !tb) return 0;
+                          if (invSort === 'level_asc') return (ta.minLevel || 0) - (tb.minLevel || 0);
+                          if (invSort === 'level_desc') return (tb.minLevel || 0) - (ta.minLevel || 0);
+                          if (invSort === 'price_desc') return tb.baseValue - ta.baseValue;
+                          if (invSort === 'price_asc') return ta.baseValue - tb.baseValue;
+                          if (invSort === 'rarity_desc') return (RARITY_SORT_RANK[b.rarity] || 0) - (RARITY_SORT_RANK[a.rarity] || 0);
+                          return 0;
+                        });
                       if (filteredInv.length === 0) {
                         return (
                           <div className="text-xs text-[#8a7962] py-8 text-center">
                             {player.inventory.length === 0
                               ? 'Your backpack is empty.'
-                              : 'No items in this category.'}
+                              : 'No items match your active filters.'}
                           </div>
                         );
                       }
@@ -971,16 +1487,12 @@ export const GameModals: React.FC<GameModalsProps> = ({
                         const tpl = ITEM_TEMPLATES[inst.templateId];
                         if (!tpl) return null;
                         const rar = RARITY_CONFIG[inst.rarity];
-                        const isEquip = ['weapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category);
+                        const isEquip = ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory', 'bag'].includes(tpl.category);
+                        const effStats = isEquip ? getEffectiveItemStats(inst) : null;
                         const isUsable = ['potion', 'food', 'drink', 'utility'].includes(tpl.category) && tpl.utilityAction !== 'lockpick';
                       const reqCheck = isEquip ? checkGearRequirements(player, tpl) : null;
-                      const reqBadge = reqCheck
-                        ? reqCheck.reqSkillLv > 1
-                          ? `${reqCheck.skillLabel} Lv.${reqCheck.reqSkillLv}`
-                          : `Lv.${reqCheck.reqBaseLv}`
-                        : '';
                       const affinity = tpl.weaponType ? getWeaponAffinity(player.activeJob, tpl.weaponType) : null;
-                      const armorAff = !tpl.weaponType && tpl.armorClass ? getArmorAffinity(player.activeJob, tpl.armorClass) : null;
+                      const armorAff = !tpl.weaponType && tpl.category !== 'bag' && (tpl.armorClass || tpl.recommendedJobs) ? getArmorAffinity(player.activeJob, tpl.armorClass, tpl.recommendedJobs) : null;
                       return (
                         <div
                           key={inst.uid}
@@ -1002,17 +1514,48 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                     +{inst.enchantLevel}
                                   </span>
                                 )}
-                                {inst.quantity > 1 && (
+                                {tpl.category === 'weapon' && tpl.weaponType && (
+                                  <span
+                                    className={`text-[9px] font-mono-num font-bold px-1 py-0.5 rounded border ${
+                                      getWeaponHandedness(tpl.weaponType, tpl.handed) === '2H'
+                                        ? 'bg-amber-950/60 border-amber-700/60 text-amber-300'
+                                        : 'bg-sky-950/60 border-sky-700/60 text-sky-300'
+                                    }`}
+                                  >
+                                    {getWeaponHandedness(tpl.weaponType, tpl.handed)}
+                                  </span>
+                                )}
+                                {tpl.bagSlots && (
+                                  <span className="text-[10px] font-mono-num font-bold text-emerald-300">
+                                    · {tpl.bagSlots} Slots
+                                  </span>
+                                )}
+                                {tpl.stackable && (
+                                  <span
+                                    className={`text-[10px] font-mono-num ${
+                                      inst.quantity >= 30 ? 'text-amber-300 font-bold' : 'text-[#f3e6cf]'
+                                    }`}
+                                  >
+                                    {inst.quantity}/30
+                                  </span>
+                                )}
+                                {!tpl.stackable && inst.quantity > 1 && (
                                   <span className="text-[11px] font-mono-num text-[#f3e6cf]">x{inst.quantity}</span>
                                 )}
                                 {isEquip && reqCheck && (
-                                  <span
-                                    className={`text-[10px] font-mono-num font-semibold ${
-                                      reqCheck.ok ? 'text-[#b6a282]' : 'text-rose-400'
-                                    }`}
-                                  >
-                                    · {reqBadge}
+                                  <span className="text-[10px] font-mono-num font-semibold flex items-center gap-1">
+                                    <span className={reqCheck.baseLvOk ? 'text-[#b6a282]' : 'text-rose-400'}>
+                                      · Base Lv.{reqCheck.reqBaseLv}
+                                    </span>
+                                    {reqCheck.reqSkillLv > 1 && (
+                                      <span className={reqCheck.skillLvOk ? 'text-[#b6a282]' : 'text-rose-400'}>
+                                        · {reqCheck.skillLabel === 'JLv' ? `JLv.${reqCheck.reqSkillLv}` : `${reqCheck.skillLabel}${reqCheck.reqSkillLv}`}
+                                      </span>
+                                    )}
                                   </span>
+                                )}
+                                {isEquip && inst.gearGrade && (
+                                  <span className="text-[10px] font-mono-num text-[#9f8d72]">· G{inst.gearGrade}</span>
                                 )}
                                 {isEquip && typeof inst.gachaRollPct === 'number' && inst.gachaRollPct > 0 && (
                                   <span
@@ -1026,40 +1569,51 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                   </span>
                                 )}
                               </div>
-                              {isEquip ? (
+                              {isEquip && effStats ? (
                                 <div className="text-[10px] font-mono-num text-[#d1c0a3] flex flex-wrap gap-x-2">
-                                  {(tpl.atk || inst.bonusAtk) ? <span>ATK+{(tpl.atk || 0) + inst.bonusAtk}</span> : null}
-                                  {(tpl.mag || inst.bonusMag) ? <span>MAG+{(tpl.mag || 0) + inst.bonusMag}</span> : null}
-                                  {(tpl.def || inst.bonusDef) ? <span>DEF+{(tpl.def || 0) + inst.bonusDef}</span> : null}
-                                  {(tpl.crit || inst.bonusCrit) ? <span>CRIT+{(tpl.crit || 0) + inst.bonusCrit}%</span> : null}
-                                  {(tpl.critDmg || inst.bonusCritDmg) ? <span>CDMG+{(tpl.critDmg || 0) + (inst.bonusCritDmg || 0)}%</span> : null}
-                                  {(tpl.maxHp || inst.bonusMaxHp) ? <span>HP+{(tpl.maxHp || 0) + (inst.bonusMaxHp || 0)}</span> : null}
-                                  {(tpl.maxMp || inst.bonusMaxMp) ? <span>MP+{(tpl.maxMp || 0) + (inst.bonusMaxMp || 0)}</span> : null}
+                                  {effStats.atk > 0 ? <span>ATK+{effStats.atk}</span> : null}
+                                  {effStats.mag > 0 ? <span>MAG+{effStats.mag}</span> : null}
+                                  {effStats.def > 0 ? <span>DEF+{effStats.def}</span> : null}
+                                  {effStats.crit > 0 ? <span className="text-rose-300">CRIT+{effStats.crit}%</span> : null}
+                                  {effStats.critDmg > 0 ? <span className="text-orange-300">CDMG+{effStats.critDmg}%</span> : null}
+                                  {effStats.maxHp > 0 ? <span>HP+{effStats.maxHp}</span> : null}
+                                  {effStats.maxMp > 0 ? <span>MP+{effStats.maxMp}</span> : null}
+                                  {tpl.guardRate ? <span className="text-sky-300">BLK {tpl.guardRate}%</span> : null}
+                                  {tpl.followUpChance ? <span className="text-amber-300">F-UP {tpl.followUpChance}%</span> : null}
                                 </div>
                               ) : (
                                 <div className="text-[11px] text-[#9e8c72] truncate">{tpl.description}</div>
                               )}
-                              {affinity && (
-                                <span
-                                  className={`text-[10px] font-medium ${
-                                    affinity.status === 'optimal'
-                                      ? 'text-emerald-400'
-                                      : affinity.status === 'penalty'
-                                        ? 'text-rose-400'
-                                        : 'text-[#bfb097]'
-                                  }`}
-                                >
-                                  {WEAPON_TYPE_LABELS[tpl.weaponType!]} · {affinity.label}
-                                </span>
-                              )}
+                              {affinity && tpl.weaponType && (() => {
+                                const wp = getWeaponCombatProfile(tpl.weaponType);
+                                return (
+                                  <div className="flex flex-wrap items-center gap-x-2 text-[10px]">
+                                    <span
+                                      className={`font-medium ${
+                                        affinity.status === 'optimal'
+                                          ? 'text-emerald-400'
+                                          : affinity.status === 'penalty'
+                                            ? 'text-rose-400'
+                                            : 'text-[#bfb097]'
+                                      }`}
+                                    >
+                                      {WEAPON_TYPE_LABELS[tpl.weaponType]} · {affinity.label}
+                                    </span>
+                                    <span className="font-mono-num text-[#a8977e]">
+                                      {wp.isRanged ? `Rng ${wp.reach.toFixed(1)}` : `Rch ${wp.reach.toFixed(1)} · ${wp.arcDeg}°`} · {wp.baseCooldownSec.toFixed(2)}s
+                                      {wp.speedModifier !== 0 ? ` · ${wp.speedModifier > 0 ? `+${wp.speedModifier}` : wp.speedModifier} SPD` : ''}
+                                    </span>
+                                  </div>
+                                );
+                              })()}
                               {armorAff && tpl.armorClass && (
-                                <span
-                                  className={`text-[10px] font-medium ${
-                                    armorAff.status === 'penalty' ? 'text-rose-400' : 'text-emerald-400'
-                                  }`}
-                                >
-                                  {ARMOR_CLASS_LABELS[tpl.armorClass]} · {armorAff.label}
-                                </span>
+                                <div className="text-[10px] space-y-0.5">
+                                  <div className={`font-medium ${armorAff.canEquip ? 'text-sky-300' : 'text-rose-400'}`}>
+                                    {ARMOR_CLASS_LABELS[tpl.armorClass]} · {armorAff.classTrait}
+                                    {!armorAff.canEquip ? ` · Locked (${armorAff.suitedLabel})` : ''}
+                                  </div>
+                                  <div className="text-[#9e8c72]">{armorAff.classDescription}</div>
+                                </div>
                               )}
                             </div>
                           </div>
@@ -1074,31 +1628,47 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                   setEquipNotice(res.msg);
                                   onMutate();
                                 }}
-                                className={`px-2.5 py-1 text-xs font-semibold rounded ${
+                                className={`px-2.5 py-1 text-xs font-semibold rounded whitespace-nowrap ${
                                   reqCheck.ok
                                     ? 'bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] cursor-pointer'
                                     : 'bg-[#251d15] text-rose-400/90 border border-rose-900/50 cursor-not-allowed'
                                 }`}
                               >
-                                {reqCheck.ok ? 'Equip' : `Need ${reqBadge}`}
+                                {reqCheck.ok ? 'Equip' : `Need ${reqCheck.missingLabel}`}
                               </button>
                             )}
                             {isUsable && (
-                              <>
+                              <div className="flex items-center gap-1">
                                 <button
                                   onClick={() => onUseInventoryItem(inst.templateId)}
-                                  className="px-2.5 py-1 text-xs font-semibold bg-emerald-700 hover:bg-emerald-600 text-white rounded cursor-pointer"
+                                  className="px-2 py-1 text-xs font-semibold bg-emerald-700 hover:bg-emerald-600 text-white rounded cursor-pointer"
                                 >
                                   {tpl.throwable ? 'Battle' : 'Use'}
                                 </button>
-                                <button
-                                  onClick={() => assignQuickSlot(inst.templateId, 0)}
-                                  title="Assign to Quick-Slot 5"
-                                  className="px-2 py-1 text-[10px] bg-[#2a2118] hover:bg-[#3a2d20] text-[#cbbba0] rounded cursor-pointer"
-                                >
-                                  Slot 5
-                                </button>
-                              </>
+                                <div className="flex items-center gap-0.5 bg-[#15110d] border border-[#34281c] rounded p-0.5" title="Choose sidebar quick-slot">
+                                  {quickSlotLabels.map((lbl, sIdx) => {
+                                    const isAssignedHere = player.quickSlots[sIdx] === inst.templateId;
+                                    return (
+                                      <button
+                                        key={sIdx}
+                                        onClick={() => assignQuickSlot(inst.templateId, sIdx)}
+                                        title={
+                                          isAssignedHere
+                                            ? `Remove from Sidebar Slot [${lbl}]`
+                                            : `Place in Sidebar Slot [${lbl}]`
+                                        }
+                                        className={`min-w-[20px] px-1 py-0.5 text-[10px] font-mono-num font-bold rounded transition-colors cursor-pointer ${
+                                          isAssignedHere
+                                            ? 'bg-amber-600 text-[#140f0a] hover:bg-amber-500'
+                                            : 'bg-[#241c14] hover:bg-[#382b1e] text-[#bfb097]'
+                                        }`}
+                                      >
+                                        {lbl}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
                             )}
                           </div>
                         </div>
@@ -1277,6 +1847,27 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       );
                     })}
                   </div>
+
+                  {/* Unlocked Tier 2 & Secret Tier 3 Advancement Skills */}
+                  {(() => {
+                    const allSkills = getAllActiveJobSkills(player);
+                    const baseIds = new Set(activeJob.skills.map((s) => s.id));
+                    const advSkills = allSkills.filter((s) => !baseIds.has(s.id));
+                    if (advSkills.length === 0) return null;
+                    return (
+                      <div className="pt-3 border-t border-[#3b2d1f] space-y-2">
+                        <div className="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Awakened Advancement Skills ({advSkills.length})
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          {advSkills.map((sk) => (
+                            <React.Fragment key={sk.id}>{renderSkillNode(sk)}</React.Fragment>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -1363,7 +1954,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                   </span>
                                 </div>
                               </div>
-                              <p className="text-[11px] text-[#b4a288] mt-1 leading-snug">{p.description}</p>
+                              <p className="text-[11px] text-[#b4a288] mt-1 leading-snug">
+                                {formatPassiveEffects(scaledEffects, 1) || p.description}
+                              </p>
                               <div className="flex flex-wrap gap-1 mt-1.5">
                                 {chips.map((c, idx) => (
                                   <span
@@ -1442,34 +2035,47 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     </div>
                   </div>
 
-                  {/* Cross-Class Signature Passive Slots (Max 3) */}
+                  {/* Cross-Class Signature Passive Slots (Max 3 · Strict 50% Cross-Job Nerf) */}
                   <div className="pt-3 border-t border-[#32261b]">
-                    <div className="flex items-center justify-between mb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <span className="text-xs font-semibold text-[#c8b392]">
-                        Cross-Class Signature Passives ({player.equippedPassives.length}/3)
+                        Inherited Signature Passives ({player.equippedPassives.length}/3)
                       </span>
-                      <span className="text-[11px] font-mono-num text-[#9c8a70]">Unlocks at JLv.5</span>
+                      <span className="text-[11px] font-mono-num text-amber-300/90">
+                        Selectable passives are Job-locked · Inherited cross-job passives grant 50% effect
+                      </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {JOB_LIST.map((j) => {
                         const unlocked = player.jobProgress[j.id].level >= 5;
                         const equipped = player.equippedPassives.includes(j.id);
                         const isNativeActive = player.activeJob === j.id && unlocked;
+                        const innateEffect = INNATE_PASSIVE_EFFECTS[j.id];
+                        const liveDesc = innateEffect
+                          ? formatPassiveEffects(innateEffect, isNativeActive ? 1 : 0.5)
+                          : j.passive.description;
                         return (
                           <div
                             key={j.id}
                             className="flex items-center justify-between gap-2 p-2.5 bg-[#1b1510] border border-[#32261b] rounded text-xs"
                           >
                             <div className="min-w-0">
-                              <div className="font-bold text-[#f4e6cc]">
-                                {j.passive.name}{' '}
-                                <span className="font-normal text-[#9c8a70]">({j.name})</span>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-[#f4e6cc]">
+                                  {j.passive.name}{' '}
+                                  <span className="font-normal text-[#9c8a70]">({j.name})</span>
+                                </span>
+                                {!isNativeActive && (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-950/75 border border-amber-700/60 text-amber-300">
+                                    [Inherited - 50% Effect]
+                                  </span>
+                                )}
                               </div>
-                              <div className="text-[11px] text-[#a8957a]">{j.passive.description}</div>
+                              <div className="text-[11px] text-[#a8957a] mt-0.5">{liveDesc}</div>
                             </div>
                             {isNativeActive ? (
                               <span className="text-[11px] font-semibold text-emerald-400 whitespace-nowrap">
-                                Active
+                                Active (100%)
                               </span>
                             ) : unlocked ? (
                               <button
@@ -1480,7 +2086,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                     : 'bg-[#2a2118] text-[#e2d3ba] hover:bg-[#3a2d20]'
                                 }`}
                               >
-                                {equipped ? 'Unequip' : 'Equip'}
+                                {equipped ? 'Unequip' : 'Equip (50%)'}
                               </button>
                             ) : (
                               <span className="text-[11px] font-mono-num text-[#7a6955] whitespace-nowrap">
@@ -1495,24 +2101,257 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 </div>
               )}
 
-              {/* TAB 3: TIERED JOB GUILD & CLASS ADVANCEMENT */}
+              {/* TAB 3: JOB REGISTRY CODEX (Preview Only — Switching & Trials Exclusively at Commander Eldrin) */}
               {jobsTab === 'guild' && (
                 <div className="space-y-4">
-                  <div className="px-3 py-2 bg-[#1a140f] border border-[#4a3723] rounded-md flex items-center justify-between gap-2 text-xs">
-                    <span className="font-bold text-[#f7ebd4]">Adventurers&apos; Guild Registry</span>
-                    <span className={`px-2.5 py-0.5 rounded text-[11px] font-bold border ${inSafeZone ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-300' : 'bg-rose-950/50 border-rose-800/60 text-rose-300'}`}>
-                      {inSafeZone ? 'In Village' : 'Village Required'}
+                  {/* Guild Master Exclusive Notice Banner */}
+                  <div className="px-3.5 py-3 bg-amber-950/35 border border-amber-600/60 rounded-md flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-amber-200 flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        Adventurers&apos; Guild Codex · Main Lv.{player.mainLevel || player.baseLevel} (Never Resets)
+                      </div>
+                      <div className="text-[11px] text-[#d5c3a5]">
+                        To <span className="text-amber-200 font-semibold">Switch Jobs</span> or undertake{' '}
+                        <span className="text-cyan-300 font-semibold">Tier 2 / Tier 3 Advancement Trials</span> (combat exam, promotion fee &amp; materials), speak directly with{' '}
+                        <span className="text-amber-300 font-bold">Commander Eldrin</span> at the Adventurers&apos; Guild in the{' '}
+                        <span className="text-amber-200 font-semibold">top-right of Valdris Village</span>.
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded text-[11px] font-bold border bg-[#1b140d] border-amber-700/60 text-amber-300 shrink-0">
+                      NPC Required · Top-Right Village
                     </span>
                   </div>
+
+                  {/* TIER 2 (Lv. 40) & SECRET TIER 3 (Lv. ???) ADVANCEMENT CODEX PREVIEW */}
+                  {(() => {
+                    const jp = player.jobData?.[player.activeJob];
+                    const t2Options = getTier2BranchesForJob(player.activeJob);
+                    const chosenT2 = getAdvancementBranchById(jp?.tier2BranchId);
+                    const chosenT3 = getAdvancementBranchById(jp?.tier3BranchId);
+                    const t3Options = chosenT2 ? getTier3BranchesForTier2(chosenT2.id) : [];
+                    const t2Status = getJobAdvancementStatus(player, 2);
+                    const t3Status = getJobAdvancementStatus(player, 3);
+
+                    return (
+                      <div className="p-3.5 bg-[#171210] border border-cyan-900/60 rounded-md space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                              <Sparkles className="w-3.5 h-3.5" />
+                              {activeJob.name} Job Advancement Preview · Tier 2 (Lv.{TIER_2_UNLOCK_LEVEL}) &amp; Secret Tier 3 (Lv. ???)
+                            </div>
+                            <p className="text-[11px] text-[#a7957a] mt-0.5">
+                              Advancing requires passing Commander Eldrin&apos;s Trial Exam, paying the Guild Promotion Fee, and supplying job materials. Awakening refunds 100% of Stat &amp; Skill Points.
+                            </p>
+                          </div>
+                          {chosenT3 ? (
+                            <span className="px-2.5 py-1 rounded bg-amber-950/70 border border-amber-500/70 text-[11px] font-bold text-amber-200">
+                              Ascended: {chosenT3.name}
+                            </span>
+                          ) : chosenT2 ? (
+                            <span className="px-2.5 py-1 rounded bg-cyan-950/70 border border-cyan-500/70 text-[11px] font-bold text-cyan-200">
+                              Tier 2: {chosenT2.name}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {/* Compact Tier 2 Requirement Overview */}
+                        {!chosenT2 && (
+                          <div className="px-3 py-2 bg-[#120e0b] border border-[#33271b] rounded flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                            <span className={t2Status.levelOk ? 'text-emerald-400 font-semibold' : 'text-rose-300'}>
+                              {t2Status.levelOk ? '✓' : '•'} Base Lv.{TIER_2_UNLOCK_LEVEL} (Now {player.baseLevel})
+                            </span>
+                            <span className={t2Status.trialPassed ? 'text-emerald-400 font-semibold' : 'text-amber-300'}>
+                              {t2Status.trialPassed ? '✓ Exam Passed' : `• Exam: ${t2Status.spec.trialExaminerName}`}
+                            </span>
+                            <span className={t2Status.goldOk ? 'text-emerald-400 font-semibold' : 'text-[#cbbba0]'}>
+                              {t2Status.goldOk ? '✓' : '•'} Fee: {t2Status.goldCost}G
+                            </span>
+                            <span className={t2Status.allItemsOk ? 'text-emerald-400 font-semibold' : 'text-[#cbbba0]'}>
+                              {t2Status.allItemsOk ? '✓ Materials Ready' : `• Materials: ${t2Status.items.map((it) => `${it.owned}/${it.required} ${it.name}`).join(', ')}`}
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Tier 2 Branches */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                          {t2Options.map((br) => {
+                            const isPicked = chosenT2?.id === br.id;
+                            return (
+                              <div
+                                key={br.id}
+                                className={`p-2.5 rounded border space-y-1.5 ${
+                                  isPicked
+                                    ? 'bg-cyan-950/35 border-cyan-400/80'
+                                    : 'bg-[#120e0b] border-[#33271b]'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div>
+                                    <div className="text-xs font-bold text-[#f7ebd4]">{br.name}</div>
+                                    <div className="text-[10px] text-cyan-300">{br.title}</div>
+                                  </div>
+                                  <span className="text-[10px] font-mono-num text-amber-300">
+                                    Tier 2 · Lv.{TIER_2_UNLOCK_LEVEL}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-[#b4a288] leading-snug">{br.description}</p>
+                                <div className="text-[10px] text-emerald-300">
+                                  Skills: {br.bonusSkills.map((s) => s.name).join(' · ')}
+                                </div>
+                                <div className="pt-1 flex justify-end">
+                                  {isPicked ? (
+                                    <span className="text-[10px] font-bold text-cyan-300">Active Tier 2 Discipline ✓</span>
+                                  ) : !chosenT2 ? (
+                                    <span className="px-2.5 py-1 rounded text-[10px] font-semibold bg-[#1c150f] text-amber-300/90 border border-[#423221]">
+                                      Speak with Commander Eldrin (Top-Right Village)
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] text-[#7c6a53]">Alternate Path</span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Secret Tier 3 Branches Preview */}
+                        <div className="pt-2 border-t border-[#2b2219] space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span className="font-bold text-amber-300">
+                              Secret Tier 3 Ascension — Unlock Requirement: Lv. ??? (Secret) · Exam + {t3Status.goldCost}G + Relic Materials
+                            </span>
+                            {!chosenT2 && (
+                              <span className="text-[#96836a]">Choose a Tier 2 branch at Commander Eldrin to reveal hidden evolutions</span>
+                            )}
+                          </div>
+                          {chosenT2 && (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                              {t3Options.map((br) => {
+                                const isPicked = chosenT3?.id === br.id;
+                                return (
+                                  <div
+                                    key={br.id}
+                                    className={`p-2.5 rounded border space-y-1.5 ${
+                                      isPicked
+                                        ? 'bg-amber-950/40 border-amber-400/80'
+                                        : 'bg-[#120e0b] border-[#3a2c1e]'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div>
+                                        <div className="text-xs font-bold text-amber-100">{br.name}</div>
+                                        <div className="text-[10px] text-amber-300">{br.title}</div>
+                                      </div>
+                                      <span className="text-[10px] font-mono-num text-purple-300 font-bold">
+                                        Lv. ??? (Secret)
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-[#b4a288] leading-snug">{br.description}</p>
+                                    <div className="text-[10px] text-amber-200">
+                                      Secret Skills: {br.bonusSkills.map((s) => s.name).join(' · ')}
+                                    </div>
+                                    <div className="pt-1 flex justify-end">
+                                      {isPicked ? (
+                                        <span className="text-[10px] font-bold text-amber-300">Ascended Tier 3 ✓</span>
+                                      ) : !chosenT3 ? (
+                                        <span className="px-2.5 py-1 rounded text-[10px] font-semibold bg-[#1c150f] text-amber-300/90 border border-[#423221]">
+                                          Speak with Commander Eldrin (Top-Right Village)
+                                        </span>
+                                      ) : (
+                                        <span className="text-[10px] text-[#7c6a53]">Alternate Path</span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* SIDE-BY-SIDE BEFORE vs AFTER JOB SWITCH STAT COMPARISON (READ-ONLY PREVIEW) */}
+                  {previewSwitchJobId && previewSwitchJobId !== player.activeJob && (() => {
+                    const prev = previewJobSwitch(player, previewSwitchJobId);
+                    const targetJobDef = JOBS[previewSwitchJobId];
+                    const rows: [string, number, number][] = [
+                      ['Max HP', prev.before.maxHp, prev.after.maxHp],
+                      ['Max MP', prev.before.maxMp, prev.after.maxMp],
+                      ['ATK', prev.before.atk, prev.after.atk],
+                      ['MAG', prev.before.mag, prev.after.mag],
+                      ['DEF', prev.before.def, prev.after.def],
+                      ['SPD', prev.before.speed, prev.after.speed],
+                      ['CRIT %', prev.before.critChance, prev.after.critChance],
+                      ['DODGE %', prev.before.dodgeChance, prev.after.dodgeChance],
+                      ['Max Hunger', prev.before.maxHunger, prev.after.maxHunger],
+                      ['Max Thirst', prev.before.maxThirst, prev.after.maxThirst],
+                    ];
+                    return (
+                      <div className="p-3.5 bg-[#1b150e] border-2 border-amber-500/75 rounded-md space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#3a2d1f] pb-2">
+                          <div>
+                            <div className="text-xs font-bold text-amber-200">
+                              Job Switch Preview: {activeJob.name} → {targetJobDef.name}
+                            </div>
+                            <div className="text-[11px] text-[#b4a288] font-mono-num">
+                              Main Lv.{prev.mainLevel} (kept) · {targetJobDef.name} Saved Base Lv.{prev.targetBaseLevel} · JLv.{prev.targetJobLevel}
+                              {prev.isNewProfile ? ' · New Job Bonus: +5 Stat Pts & +2 SP!' : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewSwitchJobId(null)}
+                            className="text-xs text-[#9c8a70] hover:text-white cursor-pointer"
+                          >
+                            Close Preview ×
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px] font-mono-num">
+                          {rows.map(([label, b, a]) => {
+                            const diff = a - b;
+                            return (
+                              <div key={label} className="bg-[#120e0a] border border-[#2f2419] rounded px-2 py-1.5">
+                                <div className="text-[10px] text-[#9b896f]">{label}</div>
+                                <div className="font-bold text-[#f3e5c9]">
+                                  {b} →{' '}
+                                  <span
+                                    className={
+                                      diff > 0
+                                        ? 'text-emerald-400'
+                                        : diff < 0
+                                          ? 'text-rose-400'
+                                          : 'text-[#e2d3ba]'
+                                    }
+                                  >
+                                    {a}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2">
+                          <span className="px-3 py-1.5 rounded text-[11px] font-semibold bg-[#221a12] text-amber-300 border border-[#4a3723]">
+                            Visit Commander Eldrin (Top-Right of Valdris Village) to Switch
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {([1, 2, 3] as const).map((tier) => {
                     const tierJobs = JOB_LIST.filter((j) => j.tier === tier);
                     const tierTitle =
                       tier === 1
-                        ? 'Tier 1 · Starter Classes (Base Lv.1+)'
+                        ? 'Tier 1 · Starter Classes (Main Lv.1+)'
                         : tier === 2
-                          ? 'Tier 2 · Advanced Classes (Base Lv.4–5 & Prerequisite Job Lv)'
-                          : 'Tier 3 · Master Classes (Base Lv.8+ & Dual Mastery Prerequisites)';
+                          ? 'Tier 2 · Advanced Classes (Main Lv.4–5 & Prerequisite Job Lv)'
+                          : 'Tier 3 · Master Classes (Main Lv.8+ & Dual Mastery Prerequisites)';
                     const tierAccent =
                       tier === 1 ? 'text-emerald-300' : tier === 2 ? 'text-sky-300' : 'text-amber-300';
 
@@ -1524,9 +2363,13 @@ export const GameModals: React.FC<GameModalsProps> = ({
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                           {tierJobs.map((j) => {
                             const isCurrent = j.id === player.activeJob;
-                            const check = canUnlockOrSwitchJob(player, j.id, inSafeZone);
+                            const check = canUnlockOrSwitchJob(player, j.id, false);
                             const lv = player.jobProgress[j.id]?.level || 1;
-                            const baseLvOk = player.baseLevel >= j.minBaseLevel;
+                            const savedBaseLv = player.jobData?.[j.id]?.initialized
+                              ? player.jobData[j.id].baseLevel
+                              : 1;
+                            const mainLv = player.mainLevel || player.baseLevel;
+                            const baseLvOk = mainLv >= j.minBaseLevel;
 
                             return (
                               <div
@@ -1548,11 +2391,13 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                   <div className="min-w-0 flex-1">
                                     <div className="flex items-center justify-between gap-2">
                                       <div className="font-bold text-sm text-[#f7ebd4] truncate">{j.name}</div>
-                                      <span className="text-[11px] font-mono-num font-bold text-amber-300 shrink-0">
-                                        JLv.{lv}
+                                      <span className="text-[10px] font-mono-num font-bold text-amber-300 shrink-0">
+                                        Base Lv.{isCurrent ? player.baseLevel : savedBaseLv} · JLv.{lv}
                                       </span>
                                     </div>
-                                    <div className="text-[11px] text-[#d4a24c]">{j.role}</div>
+                                    <div className="text-[11px] text-[#d4a24c]">
+                                      {j.role} · Base SPD {j.baseSpeed}
+                                    </div>
                                     <p className="text-[11px] text-[#a8957a] mt-0.5 leading-snug">{j.description}</p>
                                   </div>
                                 </div>
@@ -1561,10 +2406,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                 {!check.isUnlocked && (
                                   <div className="bg-[#110d0a] border border-[#2b2117] rounded px-2.5 py-1.5 space-y-1 text-[11px]">
                                     <div className="flex items-center justify-between">
-                                      <span className="text-[#9e8c72]">Base Level:</span>
+                                      <span className="text-[#9e8c72]">Main Level:</span>
                                       <span className={`font-mono-num font-bold flex items-center gap-1 ${baseLvOk ? 'text-emerald-400' : 'text-rose-400'}`}>
                                         {baseLvOk ? <Check className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
-                                        Lv.{j.minBaseLevel}+ (You: Lv.{player.baseLevel})
+                                        Main Lv.{j.minBaseLevel}+ (You: Lv.{mainLv})
                                       </span>
                                     </div>
                                     {j.requiredJobs && j.requiredJobs.map((req) => {
@@ -1589,28 +2434,30 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                   </div>
                                 )}
 
-                                <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
                                   <div className="text-[10px] text-[#9c8a70]">
-                                    Best Stats: <span className="text-amber-200 font-semibold">{j.recommendedStats.map((s) => s.toUpperCase()).join(' · ')}</span>
+                                    Best: <span className="text-amber-200 font-semibold">{j.recommendedStats.map((s) => s.toUpperCase()).join(' · ')}</span>
                                   </div>
                                   {isCurrent ? (
                                     <span className="px-3 py-1 rounded text-xs font-bold bg-amber-900/50 border border-amber-600/60 text-amber-200">
                                       Active Class
                                     </span>
                                   ) : (
-                                    <button
-                                      disabled={!check.ok}
-                                      onClick={() => handleSwitchOrUnlockJob(j.id)}
-                                      className={`px-3 py-1.5 rounded text-xs font-bold whitespace-nowrap ${
-                                        check.ok
-                                          ? 'bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] cursor-pointer'
-                                          : 'bg-[#221a12] text-[#7a6955] border border-[#3a2c1e] cursor-not-allowed'
-                                      }`}
-                                    >
-                                      {check.isUnlocked
-                                        ? `Switch (${check.cost}G)`
-                                        : `Unlock Class (${check.cost}G)`}
-                                    </button>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          audio.uiClick();
+                                          setPreviewSwitchJobId(j.id);
+                                        }}
+                                        className="px-2.5 py-1.5 rounded text-[11px] font-semibold bg-[#241c14] hover:bg-[#32271b] border border-[#4f3d28] text-sky-200 cursor-pointer"
+                                      >
+                                        Compare
+                                      </button>
+                                      <span className="px-2.5 py-1.5 rounded text-[10px] font-semibold bg-[#1c150f] text-[#a7957a] border border-[#3a2c1e]">
+                                        At Guild Master ({check.cost}G)
+                                      </span>
+                                    </div>
                                   )}
                                 </div>
                               </div>
@@ -1656,11 +2503,96 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     </button>
                   ))}
                 </div>
-                {craftTab === 'smithing' && (
+                {craftTab === 'smithing' ? (
                   <span className="text-[11px] font-mono-num text-amber-300">
-                    LUK {player.stats.luk} · Smithing Lv.{player.lifeSkills.smithing.level}
+                    Base Lv.{player.baseLevel} · Smithing Lv.{player.lifeSkills.smithing.level} · LUK {player.stats.luk}
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-mono-num text-[#cbbba0]">
+                    Base Lv.{player.baseLevel} · {craftTab === 'alchemy' ? `Alchemy Lv.${player.lifeSkills.alchemy.level}` : craftTab === 'cooking' ? `Cooking Lv.${player.lifeSkills.cooking.level}` : `Smithing Lv.${player.lifeSkills.smithing.level} / Alchemy Lv.${player.lifeSkills.alchemy.level}`}
                   </span>
                 )}
+              </div>
+
+              {/* Crafting Filter Bar */}
+              <div className="p-2.5 bg-[#16110d] border border-[#2f2419] rounded space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={craftSearch}
+                    onChange={(e) => setCraftSearch(e.target.value)}
+                    placeholder={
+                      craftTab === 'smithing'
+                        ? 'Search weapon, armor, sub-weapon...'
+                        : 'Search recipe or ingredient...'
+                    }
+                    className="flex-1 min-w-[160px] px-2.5 py-1 text-xs bg-[#100c09] border border-[#3a2d1f] rounded text-[#f4e6cc] placeholder-[#6d5d4b] focus:outline-none focus:border-amber-500/70"
+                  />
+                  {craftTab === 'smithing' && (
+                    <>
+                      <select
+                        value={craftGearCategory}
+                        onChange={(e) =>
+                          setCraftGearCategory(
+                            e.target.value as
+                              | 'all'
+                              | 'weapon'
+                              | 'subWeapon'
+                              | 'armor'
+                              | 'helm'
+                              | 'boots'
+                              | 'accessory'
+                              | 'utility'
+                          )
+                        }
+                        className="px-2 py-1 text-xs bg-[#100c09] border border-[#3a2d1f] rounded text-[#e8d9be] cursor-pointer"
+                      >
+                        <option value="all">All Gear</option>
+                        <option value="weapon">Weapons</option>
+                        <option value="subWeapon">Sub-Weapons</option>
+                        <option value="armor">Body Armor</option>
+                        <option value="helm">Helms</option>
+                        <option value="boots">Boots</option>
+                        <option value="accessory">Accessories</option>
+                        <option value="utility">Tools</option>
+                      </select>
+                      <select
+                        value={craftLevelFilter}
+                        onChange={(e) => setCraftLevelFilter(e.target.value)}
+                        className="px-2 py-1 text-xs bg-[#100c09] border border-[#3a2d1f] rounded text-[#e8d9be] cursor-pointer font-mono-num"
+                      >
+                        <option value="all">All Levels</option>
+                        {[1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50].map((lv) => (
+                          <option key={lv} value={String(lv)}>
+                            Lv. {lv}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={craftJobFilter}
+                        onChange={(e) => setCraftJobFilter(e.target.value as 'all' | 'mine' | JobId)}
+                        className="px-2 py-1 text-xs bg-[#100c09] border border-[#3a2d1f] rounded text-[#e8d9be] cursor-pointer"
+                      >
+                        <option value="mine">My Job ({JOBS[player.activeJob].name})</option>
+                        <option value="all">All Jobs</option>
+                        {JOB_LIST.map((j) => (
+                          <option key={j.id} value={j.id}>
+                            {j.name}
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+                  <label className="flex items-center gap-1.5 text-[11px] text-[#cbbba0] cursor-pointer select-none px-1.5">
+                    <input
+                      type="checkbox"
+                      checked={craftUnlockedOnly}
+                      onChange={(e) => setCraftUnlockedOnly(e.target.checked)}
+                      className="accent-amber-500 cursor-pointer"
+                    />
+                    Unlocked Only
+                  </label>
+                </div>
               </div>
 
               {craftNotice && (
@@ -1689,101 +2621,217 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {CRAFTING_RECIPES.filter((r) => r.station === craftTab).map((rec: CraftingRecipe) => {
-                  const outTpl = ITEM_TEMPLATES[rec.outputItemId];
-                  const isEquip = ['weapon', 'helm', 'armor', 'boots', 'accessory'].includes(outTpl.category);
-                  const ls = player.lifeSkills[rec.requiredLifeSkill];
-                  const skillMet = ls.level >= rec.minSkillLevel;
-                  const hasAll = rec.ingredients.every((ing) => countItem(player, ing.itemId) >= ing.qty);
-                  const canCraft = skillMet && hasAll;
-                  const smithBonus = rec.station === 'smithing' && hasPassive(player, 'blacksmith') ? 15 : 0;
-                  const rates = isEquip
-                    ? getCraftRarityRates(player.stats.luk + ls.level * 4 + smithBonus, rec.craftTier || 1)
-                    : null;
-                  const rarityOrder: Rarity[] = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
+              {(() => {
+                const q = craftSearch.trim().toLowerCase();
+                const targetJobId =
+                  craftJobFilter === 'mine' ? player.activeJob : craftJobFilter === 'all' ? null : craftJobFilter;
 
-                  return (
-                    <div
-                      key={rec.id}
-                      className="p-3 bg-[#1b1510] border border-[#34291d] rounded flex flex-col justify-between gap-2"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-start gap-2.5 min-w-0">
-                          <img
-                            src={getSpriteDataUrl(outTpl.spriteKey)}
-                            alt={rec.name}
-                            className="w-8 h-8 pixelated bg-[#120e0b] p-1 rounded border border-[#2d2319] shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-[#f4e6cc] truncate">{rec.name}</div>
-                            <div className="text-[11px] text-[#9e8c72] leading-snug">{rec.description}</div>
-                          </div>
-                        </div>
-                        <span
-                          className={`text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded shrink-0 border ${
-                            skillMet
-                              ? 'bg-[#241c14] border-[#4f3d28] text-[#d6c5ab]'
-                              : 'bg-rose-950/50 border-rose-800/60 text-rose-300'
-                          }`}
+                const filteredRecipes = CRAFTING_RECIPES.filter((r) => {
+                  if (r.station !== craftTab) return false;
+                  const outTpl = ITEM_TEMPLATES[r.outputItemId];
+                  if (!outTpl) return false;
+                  const ls = player.lifeSkills[r.requiredLifeSkill];
+                  const minBase = r.minBaseLevel || 1;
+                  if (craftUnlockedOnly && (ls.level < r.minSkillLevel || player.baseLevel < minBase)) {
+                    return false;
+                  }
+                  if (craftTab === 'smithing') {
+                    if (craftGearCategory !== 'all') {
+                      if (craftGearCategory === 'utility') {
+                        if (['weapon', 'subWeapon', 'armor', 'helm', 'boots', 'accessory'].includes(outTpl.category)) {
+                          return false;
+                        }
+                      } else if (outTpl.category !== craftGearCategory) {
+                        return false;
+                      }
+                    }
+                    if (craftLevelFilter !== 'all') {
+                      const wantedLv = Number(craftLevelFilter);
+                      if ((r.minBaseLevel || 1) !== wantedLv) return false;
+                    }
+                    if (targetJobId && ['weapon', 'subWeapon', 'armor', 'helm', 'boots'].includes(outTpl.category)) {
+                      if (!isTemplateJobCompatible(targetJobId, outTpl)) return false;
+                    }
+                  }
+                  if (q) {
+                    const ingNames = r.ingredients
+                      .map((ing) => ITEM_TEMPLATES[ing.itemId]?.name || '')
+                      .join(' ')
+                      .toLowerCase();
+                    if (
+                      !r.name.toLowerCase().includes(q) &&
+                      !r.description.toLowerCase().includes(q) &&
+                      !ingNames.includes(q)
+                    ) {
+                      return false;
+                    }
+                  }
+                  return true;
+                });
+
+                return (
+                  <>
+                    <div className="flex items-center justify-between text-[11px] text-[#9e8c72] px-0.5">
+                      <span>
+                        Showing <strong className="text-[#f4e6cc] font-mono-num">{filteredRecipes.length}</strong> recipes
+                        {craftTab === 'smithing' && targetJobId ? ` compatible with ${JOBS[targetJobId].name}` : ''}
+                      </span>
+                      {craftTab === 'smithing' && (craftGearCategory !== 'all' || craftLevelFilter !== 'all' || craftJobFilter !== 'all' || craftSearch || craftUnlockedOnly) && (
+                        <button
+                          onClick={() => {
+                            setCraftSearch('');
+                            setCraftGearCategory('all');
+                            setCraftLevelFilter('all');
+                            setCraftJobFilter('all');
+                            setCraftUnlockedOnly(false);
+                          }}
+                          className="text-amber-400 hover:text-amber-300 underline cursor-pointer"
                         >
-                          {LIFE_SKILL_LABELS[rec.requiredLifeSkill]} Lv.{rec.minSkillLevel}
-                        </span>
-                      </div>
-
-                      {/* Transparent Random Gear Rarity Rates */}
-                      {rates && (
-                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono-num bg-[#130f0c] border border-[#2b2117] rounded px-2 py-1">
-                          <span className="text-[#8e7c64]">Rate:</span>
-                          {rarityOrder.map((rk) => (
-                            <span key={rk} style={{ color: RARITY_CONFIG[rk].color }}>
-                              {RARITY_CONFIG[rk].label.slice(0, 1)} {rates[rk]}%
-                            </span>
-                          ))}
-                          <span className="text-amber-300/90 ml-auto">+1-10%</span>
-                        </div>
+                          Show All Recipes
+                        </button>
                       )}
+                    </div>
 
-                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] pt-1 border-t border-[#2b2117]">
-                        {rec.ingredients.map((ing) => {
-                          const owned = countItem(player, ing.itemId);
+                    {filteredRecipes.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-[#9e8c72] bg-[#16110d] border border-[#2f2419] rounded">
+                        No crafting recipes match the current filter. Try switching Level, Job, or unchecking Unlocked Only.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[54vh] overflow-y-auto pr-1">
+                        {filteredRecipes.map((rec: CraftingRecipe) => {
+                          const outTpl = ITEM_TEMPLATES[rec.outputItemId];
+                          const isEquip = ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory'].includes(
+                            outTpl.category
+                          );
+                          const ls = player.lifeSkills[rec.requiredLifeSkill];
+                          const skillMet = ls.level >= rec.minSkillLevel;
+                          const minBaseLv = rec.minBaseLevel || 1;
+                          const baseLvMet = player.baseLevel >= minBaseLv;
+                          const hasAll = rec.ingredients.every((ing) => countItem(player, ing.itemId) >= ing.qty);
+                          const canCraft = skillMet && baseLvMet && hasAll;
+                          const smithBonus = rec.station === 'smithing' && hasPassive(player, 'blacksmith') ? 15 : 0;
+                          const rates = isEquip
+                            ? getCraftRarityRates(player.stats.luk + ls.level * 4 + smithBonus, rec.craftTier || 1)
+                            : null;
+                          const rarityOrder: Rarity[] = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
+                          const jobBadge =
+                            outTpl.allowedJobs?.length === 1
+                              ? JOBS[outTpl.allowedJobs[0]]?.name
+                              : outTpl.recommendedJobs?.length === 1
+                                ? JOBS[outTpl.recommendedJobs[0]]?.name
+                                : null;
+
                           return (
-                            <span
-                              key={ing.itemId}
-                              className={owned >= ing.qty ? 'text-emerald-300' : 'text-rose-400'}
+                            <div
+                              key={rec.id}
+                              className={`p-3 bg-[#1b1510] border rounded flex flex-col justify-between gap-2 ${
+                                canCraft ? 'border-[#5a452d]' : 'border-[#34291d]'
+                              }`}
                             >
-                              {ITEM_TEMPLATES[ing.itemId]?.name}: {owned}/{ing.qty}
-                            </span>
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-start gap-2.5 min-w-0">
+                                  <img
+                                    src={getSpriteDataUrl(outTpl.spriteKey)}
+                                    alt={rec.name}
+                                    className="w-8 h-8 pixelated bg-[#120e0b] p-1 rounded border border-[#2d2319] shrink-0"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="text-xs font-bold text-[#f4e6cc] truncate">{rec.name}</span>
+                                      {jobBadge && (
+                                        <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-sky-950/60 border border-sky-700/50 text-sky-300">
+                                          {jobBadge}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] text-[#9e8c72] leading-snug">{rec.description}</div>
+                                  </div>
+                                </div>
+                                <div className="flex flex-col items-end gap-1 shrink-0">
+                                  <span
+                                    className={`text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded border ${
+                                      skillMet
+                                        ? 'bg-[#241c14] border-[#4f3d28] text-[#d6c5ab]'
+                                        : 'bg-rose-950/50 border-rose-800/60 text-rose-300'
+                                    }`}
+                                  >
+                                    {LIFE_SKILL_LABELS[rec.requiredLifeSkill]} Lv.{rec.minSkillLevel}
+                                  </span>
+                                  {minBaseLv > 1 && (
+                                    <span
+                                      className={`text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded border ${
+                                        baseLvMet
+                                          ? 'bg-emerald-950/40 border-emerald-700/50 text-emerald-300'
+                                          : 'bg-rose-950/50 border-rose-800/60 text-rose-300'
+                                      }`}
+                                    >
+                                      Base Lv.{minBaseLv}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Transparent Random Gear Rarity Rates */}
+                              {rates && (
+                                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono-num bg-[#130f0c] border border-[#2b2117] rounded px-2 py-1">
+                                  <span className="text-[#8e7c64]">Rate:</span>
+                                  {rarityOrder.map((rk) => (
+                                    <span key={rk} style={{ color: RARITY_CONFIG[rk].color }}>
+                                      {RARITY_CONFIG[rk].label.slice(0, 1)} {rates[rk]}%
+                                    </span>
+                                  ))}
+                                  <span className="text-amber-300/90 ml-auto">G{getGearGradeFromLevel(outTpl.minLevel || 1)}</span>
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] pt-1 border-t border-[#2b2117]">
+                                {rec.ingredients.map((ing) => {
+                                  const owned = countItem(player, ing.itemId);
+                                  return (
+                                    <span
+                                      key={ing.itemId}
+                                      className={owned >= ing.qty ? 'text-emerald-300' : 'text-rose-400'}
+                                    >
+                                      {ITEM_TEMPLATES[ing.itemId]?.name}: {owned}/{ing.qty}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+
+                              <button
+                                disabled={!canCraft}
+                                onClick={() => {
+                                  const res = craftRecipe(player, world, rec);
+                                  setCraftNotice(res.msg);
+                                  setLastCraftedItem(res.createdItem || null);
+                                  onMutate();
+                                }}
+                                className={`w-full py-1.5 text-xs font-bold rounded ${
+                                  canCraft
+                                    ? 'bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] cursor-pointer'
+                                    : 'bg-[#261e16] text-[#6d5d4b] cursor-not-allowed'
+                                }`}
+                              >
+                                {!baseLvMet
+                                  ? `Need Base Lv.${minBaseLv}`
+                                  : !skillMet
+                                    ? `Need ${LIFE_SKILL_LABELS[rec.requiredLifeSkill]} Lv.${rec.minSkillLevel}`
+                                    : !hasAll
+                                      ? 'Missing Materials'
+                                      : craftTab === 'refining'
+                                        ? `Refine ${rec.name}`
+                                        : isEquip
+                                          ? `Forge ${rec.name}`
+                                          : `Craft ${rec.name}`}
+                              </button>
+                            </div>
                           );
                         })}
                       </div>
-
-                      <button
-                        disabled={!canCraft}
-                        onClick={() => {
-                          const res = craftRecipe(player, world, rec);
-                          setCraftNotice(res.msg);
-                          setLastCraftedItem(res.createdItem || null);
-                          onMutate();
-                        }}
-                        className={`w-full py-1.5 text-xs font-bold rounded ${
-                          canCraft
-                            ? 'bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] cursor-pointer'
-                            : 'bg-[#261e16] text-[#6d5d4b] cursor-not-allowed'
-                        }`}
-                      >
-                        {!skillMet
-                          ? `Need ${LIFE_SKILL_LABELS[rec.requiredLifeSkill]} Lv.${rec.minSkillLevel}`
-                          : craftTab === 'refining'
-                            ? `Refine ${rec.name}`
-                            : isEquip
-                              ? `Forge ${rec.name}`
-                              : `Craft ${rec.name}`}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           )}
 
@@ -1962,169 +3010,37 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </div>
           )}
 
-          {/* === WORLD MAP & COMPACT UNIFIED DUNGEON DIRECTORY === */}
+          {/* === SKILL-TREE NODE GRAPH WORLD MAP === */}
           {activeModal === 'worldmap' && (
-            <div className="space-y-4">
-              {/* SINGLE COMPACT UNIFIED DUNGEON PANEL */}
-              {(() => {
-                const dungeonIds: RegionId[] = [
-                  'sarang_goblin',
-                  'reruntuhan_kuno',
-                  'gua_vulkanik',
-                  'gua_kristal',
-                  'benteng_tenggelam',
-                  'menara_naga',
-                  'labirin_abadi',
-                ];
-                return (
-                  <div className="bg-[#18130e] border border-[#5a4326] rounded-md overflow-hidden">
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[#221911] border-b border-[#3d2f20]">
-                      <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                        Multi-Floor Dungeons (All 7 Gates · Lv. 4–50)
-                      </span>
-                      <span className="text-[10px] text-[#bda98c]">
-                        Boss every 10F · Defeat Boss to unlock next floor &amp; free Victory Chest
-                      </span>
-                    </div>
-                    <div className="divide-y divide-[#2a2117]">
-                      {dungeonIds.map((rid) => {
-                        const r = world.regions[rid];
-                        if (!r) return null;
-                        const isHere = player.regionId === rid;
-                        const minLv = r.dungeonBaseMinLevel || r.minLevel;
-                        const maxLv = r.dungeonBaseMaxLevel || r.maxLevel;
-                        const gateName =
-                          r.dungeonExitRegion && world.regions[r.dungeonExitRegion]
-                            ? world.regions[r.dungeonExitRegion].name
-                            : 'Overworld';
-                        const readinessCls =
-                          player.baseLevel < minLv
-                            ? 'text-rose-400'
-                            : player.baseLevel <= maxLv
-                              ? 'text-amber-300'
-                              : 'text-lime-400';
-                        return (
-                          <div
-                            key={rid}
-                            className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2 text-xs ${
-                              isHere ? 'bg-[#2c2114]' : 'hover:bg-[#1e1711]'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="font-display font-bold text-[#f7ebd4] truncate">
-                                {r.dungeonName || r.name}
-                              </span>
-                              {isHere && (
-                                <span className="text-[10px] font-bold text-amber-300 px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-600/50">
-                                  Inside F{r.dungeonFloor || 1}
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-3 text-[11px] font-mono-num shrink-0">
-                              <span className={`font-bold ${readinessCls}`}>
-                                Lv. {minLv}–{maxLv}
-                              </span>
-                              <span className="text-[#d4c2a3]">
-                                {r.dungeonMaxFloors || 10}F (Best F{r.dungeonHighestFloor || 1})
-                              </span>
-                              <span className="text-sky-300 font-sans hidden sm:inline">
-                                Gate: {gateName}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* OPEN-WORLD REGIONS */}
-              <div className="space-y-2.5">
-                <div className="text-xs font-bold uppercase tracking-wider text-[#d4a24c]">
-                  Open-World Regions (19 Zones · Lv. 1–50)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {(
-                    [
-                      'desa_awal',
-                      'padang_rumput',
-                      'pantai_karang',
-                      'hutan_kegelapan',
-                      'lembah_kabut',
-                      'ngarai_merah',
-                      'rawa_terkutuk',
-                      'dataran_salju',
-                      'gurun_emas',
-                      'hutan_zamrud',
-                      'pegunungan_badai',
-                      'danau_kristal',
-                      'lembah_abu',
-                      'hutan_darah',
-                      'kawah_titan',
-                      'puncak_naga',
-                      'lembah_bayangan',
-                      'dataran_bintang',
-                      'gerbang_kehampaan',
-                    ] as RegionId[]
-                  ).map((rid) => {
-                    const r = world.regions[rid];
-                    if (!r) return null;
-                    const isHere = player.regionId === rid;
-                    const totalTiles = r.width * r.height;
-                    let exploredCount = 0;
-                    r.explored.forEach((row) => row.forEach((v) => { if (v) exploredCount++; }));
-                    const pct = Math.round((exploredCount / totalTiles) * 100);
-                    const unopenedChests = r.chests.filter((c) => !c.opened).length;
-                    const readiness = r.isSafeZone
-                      ? { label: 'Safe Zone', cls: 'text-emerald-400' }
-                      : player.baseLevel < r.minLevel
-                        ? { label: `High Danger (Rec. Lv.${r.minLevel}+)`, cls: 'text-rose-400' }
-                        : player.baseLevel <= r.maxLevel
-                          ? { label: 'Matches Your Level', cls: 'text-amber-300' }
-                          : { label: 'Manageable', cls: 'text-lime-400' };
-                    return (
-                      <div
-                        key={rid}
-                        className={`p-3 rounded border ${
-                          isHere ? 'bg-[#291f14] border-[#fbbf24]' : 'bg-[#1a140f] border-[#34291d]'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="font-display font-bold text-sm text-[#f4e6cc] leading-tight">
-                            {r.name}
-                          </span>
-                          {isHere && (
-                            <span className="text-[10px] font-bold text-amber-300 shrink-0">You Are Here</span>
-                          )}
-                        </div>
-                        <div className="text-xs text-[#c7b394] mt-0.5">{r.dangerLabel}</div>
-                        <div className={`text-[11px] font-semibold mt-0.5 ${readiness.cls}`}>{readiness.label}</div>
-                        <div className="mt-1.5 text-[11px] font-mono-num text-[#cbbba0]">
-                          Explored: {pct}% · Chests: {unopenedChests} · Foes: {r.monsters.length}
-                        </div>
-                        <div className="mt-1.5 pt-1.5 border-t border-[#2d2319] text-[10px] text-sky-300 leading-snug">
-                          Routes:{' '}
-                          {[
-                            ...new Set(
-                              r.portals
-                                .filter((p) => !p.floorDelta)
-                                .map((p) => {
-                                  const target = world.regions[p.targetRegion];
-                                  if (target?.dungeonMaxFloors) {
-                                    return `${target.dungeonName || target.name} (Lv.${target.dungeonBaseMinLevel}–${target.dungeonBaseMaxLevel})`;
-                                  }
-                                  return target?.name || p.label;
-                                })
-                            ),
-                          ].join(', ')}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
+            <WorldMapGraph
+              player={player}
+              world={world}
+              onFastTravel={(targetId) => {
+                const target = world.regions[targetId];
+                if (!target) return;
+                target.monsters.forEach((m) => {
+                  if (!m.guildTrial) {
+                    m.alerted = false;
+                    m.returningHome = false;
+                    m.windupTimer = 0;
+                    m.lungeTimer = 0;
+                    m.castSkill = undefined;
+                    m.reaggroLock = 0;
+                  }
+                });
+                player.regionId = targetId;
+                player.x = Math.floor(target.width / 2);
+                player.y = Math.floor(target.height / 2);
+                player.allies.forEach((a) => {
+                  a.x = player.x;
+                  a.y = player.y;
+                });
+                audio.portal();
+                pushLog(world, `Fast-traveled to ${target.name}.`, 'system');
+                onMutate();
+                onClose();
+              }}
+            />
           )}
 
           {/* === CHEST / LOCKPICK MODAL === */}
@@ -2374,22 +3290,576 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 </div>
               )}
 
-              {/* Guild Master */}
-              {activeNpc.role === 'guild_master' && (
-                <div className="space-y-3">
-                  <div className="text-xs text-[#b8a58a]">
-                    Select a Valdris Adventurer&apos;s Guild training service below (visit the <span className="text-amber-300 font-semibold">Quest Board</span> in the central plaza for dynamic bounties):
+              {/* Guild Master (Commander Eldrin — Exclusive Job Switch & Tier 2 / Tier 3 Trials) */}
+              {activeNpc.role === 'guild_master' && (() => {
+                const jp = player.jobData?.[player.activeJob];
+                const chosenT2 = getAdvancementBranchById(jp?.tier2BranchId);
+                const chosenT3 = getAdvancementBranchById(jp?.tier3BranchId);
+                const t2Options = getTier2BranchesForJob(player.activeJob);
+                const t3Options = chosenT2 ? getTier3BranchesForTier2(chosenT2.id) : [];
+                const t2Status = getJobAdvancementStatus(player, 2);
+                const t3Status = getJobAdvancementStatus(player, 3);
+
+                return (
+                  <div className="space-y-3.5">
+                    {/* Guild Hall Tabs */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#34281c] pb-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          onClick={() => {
+                            audio.uiClick();
+                            setGuildTab('switch');
+                          }}
+                          className={`px-3 py-1.5 text-xs font-bold rounded cursor-pointer transition ${
+                            guildTab === 'switch'
+                              ? 'bg-[#c88d32] text-[#140f0a]'
+                              : 'bg-[#1c150f] text-[#cbb89b] hover:bg-[#2a2016] border border-[#3a2d1f]'
+                          }`}
+                        >
+                          Switch &amp; Unlock Jobs
+                        </button>
+                        <button
+                          onClick={() => {
+                            audio.uiClick();
+                            setGuildTab('tier2');
+                          }}
+                          className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded cursor-pointer transition ${
+                            guildTab === 'tier2'
+                              ? 'bg-cyan-400 text-stone-950'
+                              : 'bg-[#1c150f] text-cyan-200 hover:bg-[#261d14] border border-cyan-800/60'
+                          }`}
+                        >
+                          <Swords className="w-3.5 h-3.5" />
+                          Tier 2 Exam &amp; Evolution
+                        </button>
+                        <button
+                          onClick={() => {
+                            audio.uiClick();
+                            setGuildTab('tier3');
+                          }}
+                          className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded cursor-pointer transition ${
+                            guildTab === 'tier3'
+                              ? 'bg-amber-400 text-stone-950'
+                              : 'bg-[#1c150f] text-amber-200 hover:bg-[#261d14] border border-amber-700/60'
+                          }`}
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Tier 3 Secret Ascension
+                        </button>
+                      </div>
+                      <button
+                        onClick={() => onSwitchModal('jobs')}
+                        className="px-3 py-1.5 bg-[#241c14] hover:bg-[#33271b] border border-[#523f2a] text-[#e8d7bb] text-xs font-semibold rounded cursor-pointer"
+                      >
+                        Skill Tree &amp; Passives
+                      </button>
+                    </div>
+
+                    {/* TAB 1: SWITCH & UNLOCK JOBS */}
+                    {guildTab === 'switch' && (
+                      <div className="space-y-3">
+                        <div className="px-3 py-2 bg-[#1a140f] border border-[#4a3723] rounded flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div>
+                            <div className="font-bold text-[#f7ebd4]">
+                              Official Guild Registry · Main Lv.{player.mainLevel || player.baseLevel} · Gold: {player.gold}G
+                            </div>
+                            <div className="text-[11px] text-[#a9967a]">
+                              Each Job preserves its own independent Base Level, Stat Allocation &amp; Skill Points.
+                            </div>
+                          </div>
+                          <span className="px-2.5 py-0.5 rounded text-[11px] font-bold bg-emerald-950/60 border border-emerald-700/60 text-emerald-300">
+                            Guild Master Verified
+                          </span>
+                        </div>
+
+                        {guildPreviewJobId && guildPreviewJobId !== player.activeJob && (() => {
+                          const prev = previewJobSwitch(player, guildPreviewJobId);
+                          const targetJobDef = JOBS[guildPreviewJobId];
+                          const check = canUnlockOrSwitchJob(player, guildPreviewJobId, true);
+                          const rows: [string, number, number][] = [
+                            ['Max HP', prev.before.maxHp, prev.after.maxHp],
+                            ['Max MP', prev.before.maxMp, prev.after.maxMp],
+                            ['ATK', prev.before.atk, prev.after.atk],
+                            ['MAG', prev.before.mag, prev.after.mag],
+                            ['DEF', prev.before.def, prev.after.def],
+                            ['SPD', prev.before.speed, prev.after.speed],
+                            ['CRIT %', prev.before.critChance, prev.after.critChance],
+                            ['DODGE %', prev.before.dodgeChance, prev.after.dodgeChance],
+                            ['Max Hunger', prev.before.maxHunger, prev.after.maxHunger],
+                            ['Max Thirst', prev.before.maxThirst, prev.after.maxThirst],
+                          ];
+                          return (
+                            <div className="p-3 bg-[#1b150e] border-2 border-amber-500/75 rounded-md space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#3a2d1f] pb-1.5">
+                                <div>
+                                  <div className="text-xs font-bold text-amber-200">
+                                    Before vs After: {activeJob.name} → {targetJobDef.name}
+                                  </div>
+                                  <div className="text-[11px] text-[#b4a288] font-mono-num">
+                                    Main Lv.{prev.mainLevel} · Target Saved Base Lv.{prev.targetBaseLevel} · JLv.{prev.targetJobLevel}
+                                    {prev.isNewProfile ? ' · New Job Bonus: +5 Stat Pts & +2 SP!' : ''}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setGuildPreviewJobId(null)}
+                                  className="text-xs text-[#9c8a70] hover:text-white cursor-pointer"
+                                >
+                                  Close ×
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px] font-mono-num">
+                                {rows.map(([label, b, a]) => {
+                                  const diff = a - b;
+                                  return (
+                                    <div key={label} className="bg-[#120e0a] border border-[#2f2419] rounded px-2 py-1">
+                                      <div className="text-[10px] text-[#9b896f]">{label}</div>
+                                      <div className="font-bold text-[#f3e5c9]">
+                                        {b} →{' '}
+                                        <span className={diff > 0 ? 'text-emerald-400' : diff < 0 ? 'text-rose-400' : 'text-[#e2d3ba]'}>
+                                          {a}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  disabled={!check.ok}
+                                  onClick={() => {
+                                    handleSwitchOrUnlockJob(guildPreviewJobId, true);
+                                    setGuildPreviewJobId(null);
+                                  }}
+                                  className={`px-4 py-1.5 rounded text-xs font-bold ${
+                                    check.ok
+                                      ? 'bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] cursor-pointer'
+                                      : 'bg-[#221a12] text-[#7a6955] border border-[#3a2c1e] cursor-not-allowed'
+                                  }`}
+                                >
+                                  {check.isUnlocked
+                                    ? `Confirm Switch to ${targetJobDef.name} (${check.cost}G)`
+                                    : `Unlock & Switch to ${targetJobDef.name} (${check.cost}G)`}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        <div className="space-y-3 max-h-[50vh] overflow-y-auto pr-1">
+                          {([1, 2, 3] as const).map((tier) => {
+                            const tierJobs = JOB_LIST.filter((j) => j.tier === tier);
+                            const tierTitle =
+                              tier === 1
+                                ? 'Tier 1 · Starter Classes'
+                                : tier === 2
+                                  ? 'Tier 2 · Advanced Classes'
+                                  : 'Tier 3 · Master Classes';
+                            const tierAccent =
+                              tier === 1 ? 'text-emerald-300' : tier === 2 ? 'text-sky-300' : 'text-amber-300';
+                            return (
+                              <div key={tier} className="space-y-2">
+                                <div className={`text-xs font-bold uppercase tracking-wider ${tierAccent}`}>
+                                  {tierTitle}
+                                </div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                  {tierJobs.map((j) => {
+                                    const isCurrent = j.id === player.activeJob;
+                                    const check = canUnlockOrSwitchJob(player, j.id, true);
+                                    const lv = player.jobProgress[j.id]?.level || 1;
+                                    const savedBaseLv = player.jobData?.[j.id]?.initialized
+                                      ? player.jobData[j.id].baseLevel
+                                      : 1;
+                                    const mainLv = player.mainLevel || player.baseLevel;
+                                    const baseLvOk = mainLv >= j.minBaseLevel;
+
+                                    return (
+                                      <div
+                                        key={j.id}
+                                        className={`p-2.5 rounded-md border flex flex-col justify-between gap-2 ${
+                                          isCurrent
+                                            ? 'bg-[#281f15] border-[#d4a24c]'
+                                            : check.isUnlocked
+                                              ? 'bg-[#1a140f] border-[#4e3b25]'
+                                              : 'bg-[#130f0c] border-[#2e2318]'
+                                        }`}
+                                      >
+                                        <div className="flex items-start gap-2.5">
+                                          <img
+                                            src={getSpriteDataUrl(`job_${j.id}`)}
+                                            alt={j.name}
+                                            className="w-11 h-12 pixelated bg-[#110d0a] p-1 rounded border border-[#3a2d1f] shrink-0"
+                                          />
+                                          <div className="min-w-0 flex-1">
+                                            <div className="flex items-center justify-between gap-1.5">
+                                              <div className="font-bold text-xs text-[#f7ebd4] truncate">{j.name}</div>
+                                              <span className="text-[10px] font-mono-num font-bold text-amber-300 shrink-0">
+                                                Base Lv.{isCurrent ? player.baseLevel : savedBaseLv} · JLv.{lv}
+                                              </span>
+                                            </div>
+                                            <div className="text-[10px] text-[#d4a24c]">
+                                              {j.role} · Base SPD {j.baseSpeed}
+                                            </div>
+                                            <p className="text-[10px] text-[#a8957a] mt-0.5 leading-snug">{j.description}</p>
+                                          </div>
+                                        </div>
+
+                                        {!check.isUnlocked && (
+                                          <div className="bg-[#110d0a] border border-[#2b2117] rounded px-2 py-1 space-y-0.5 text-[10px]">
+                                            <div className="flex items-center justify-between">
+                                              <span className="text-[#9e8c72]">Main Lv.{j.minBaseLevel}+:</span>
+                                              <span className={baseLvOk ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                                                {baseLvOk ? 'Ready' : `You: Lv.${mainLv}`}
+                                              </span>
+                                            </div>
+                                            {j.requiredJobs?.map((req) => {
+                                              const curReqLv = player.jobProgress[req.jobId]?.level || 1;
+                                              const reqOk = curReqLv >= req.minLevel;
+                                              return (
+                                                <div key={req.jobId} className="flex items-center justify-between">
+                                                  <span className="text-[#9e8c72]">{JOBS[req.jobId].name} JLv.{req.minLevel}+:</span>
+                                                  <span className={reqOk ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                                                    Now JLv.{curReqLv}
+                                                  </span>
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+
+                                        <div className="flex items-center justify-between gap-1.5">
+                                          <span className="text-[10px] text-[#9c8a70]">
+                                            {j.recommendedStats.map((s) => s.toUpperCase()).join(' · ')}
+                                          </span>
+                                          {isCurrent ? (
+                                            <span className="px-2.5 py-1 rounded text-[11px] font-bold bg-amber-900/50 border border-amber-600/60 text-amber-200">
+                                              Active
+                                            </span>
+                                          ) : (
+                                            <div className="flex items-center gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  audio.uiClick();
+                                                  setGuildPreviewJobId(j.id);
+                                                }}
+                                                className="px-2 py-1 rounded text-[10px] font-semibold bg-[#241c14] hover:bg-[#32271b] border border-[#4f3d28] text-sky-200 cursor-pointer"
+                                              >
+                                                Compare
+                                              </button>
+                                              <button
+                                                disabled={!check.ok}
+                                                onClick={() => handleSwitchOrUnlockJob(j.id, true)}
+                                                className={`px-2.5 py-1 rounded text-[11px] font-bold whitespace-nowrap ${
+                                                  check.ok
+                                                    ? 'bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] cursor-pointer'
+                                                    : 'bg-[#221a12] text-[#7a6955] border border-[#3a2c1e] cursor-not-allowed'
+                                                }`}
+                                              >
+                                                {check.isUnlocked ? `Switch (${check.cost}G)` : `Unlock (${check.cost}G)`}
+                                              </button>
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* TAB 2: TIER 2 PROMOTION EXAM & EVOLUTION */}
+                    {guildTab === 'tier2' && (
+                      <div className="space-y-3">
+                        <div className="p-3.5 bg-[#151210] border border-cyan-800/70 rounded-md space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                                {activeJob.name} — Tier 2 Promotion Exam &amp; Specialization
+                              </div>
+                              <p className="text-[11px] text-[#b4a288] mt-0.5">
+                                Complete all 4 Guild requirements below to evolve. Awakening unlocks signature Tier 2 skills and refunds 100% of Stat &amp; Skill Points.
+                              </p>
+                            </div>
+                            {chosenT2 && (
+                              <span className="px-2.5 py-1 rounded bg-cyan-950/70 border border-cyan-500/70 text-[11px] font-bold text-cyan-200">
+                                Awakened: {chosenT2.name} ✓
+                              </span>
+                            )}
+                          </div>
+
+                          {/* 4-Part Checklist */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                            <div className="p-2.5 bg-[#110d0a] border border-[#30251a] rounded flex items-center justify-between">
+                              <span className="text-[#b8a58a]">1. Job Base Level</span>
+                              <span className={`font-mono-num font-bold ${t2Status.levelOk ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                {t2Status.levelOk ? '✓ ' : ''}Lv.{player.baseLevel} / {TIER_2_UNLOCK_LEVEL}
+                              </span>
+                            </div>
+
+                            <div className="p-2.5 bg-[#110d0a] border border-[#30251a] rounded flex items-center justify-between gap-2">
+                              <div>
+                                <div className="text-[#b8a58a]">2. Promotion Exam Duel</div>
+                                <div className="text-[10px] text-[#8f7d64]">{t2Status.spec.trialExaminerName} (Safe Duel)</div>
+                              </div>
+                              {t2Status.trialPassed ? (
+                                <span className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-600/60 text-emerald-300 font-bold text-[11px]">
+                                  PASSED ✓
+                                </span>
+                              ) : (
+                                <button
+                                  disabled={!t2Status.canStartTrial || !onStartGuildTrial}
+                                  onClick={() => onStartGuildTrial?.(2)}
+                                  className={`px-2.5 py-1 rounded text-[11px] font-bold ${
+                                    t2Status.canStartTrial && onStartGuildTrial
+                                      ? 'bg-cyan-500 hover:bg-cyan-400 text-stone-950 cursor-pointer'
+                                      : 'bg-[#221a12] text-[#7a6955] border border-[#3a2c1e] cursor-not-allowed'
+                                  }`}
+                                >
+                                  Challenge Examiner
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="p-2.5 bg-[#110d0a] border border-[#30251a] rounded flex items-center justify-between">
+                              <span className="text-[#b8a58a]">3. Promotion Fee</span>
+                              <span className={`font-mono-num font-bold ${t2Status.goldOk ? 'text-amber-300' : 'text-rose-400'}`}>
+                                {t2Status.goldOk ? '✓ ' : ''}{t2Status.goldCost}G (You: {player.gold}G)
+                              </span>
+                            </div>
+
+                            <div className="p-2.5 bg-[#110d0a] border border-[#30251a] rounded space-y-1">
+                              <div className="text-[#b8a58a] text-[11px]">4. Required Materials</div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {t2Status.items.map((it) => {
+                                  const tpl = ITEM_TEMPLATES[it.itemId];
+                                  return (
+                                    <span
+                                      key={it.itemId}
+                                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono-num border ${
+                                        it.ok
+                                          ? 'bg-emerald-950/40 border-emerald-700/60 text-emerald-300'
+                                          : 'bg-rose-950/35 border-rose-800/60 text-rose-300'
+                                      }`}
+                                    >
+                                      {tpl && (
+                                        <img src={getSpriteDataUrl(tpl.spriteKey)} alt={it.name} className="w-3.5 h-3.5 pixelated" />
+                                      )}
+                                      {it.name} {it.owned}/{it.required}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Tier 2 Branch Choices */}
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                            {t2Options.map((br) => {
+                              const isPicked = chosenT2?.id === br.id;
+                              return (
+                                <div
+                                  key={br.id}
+                                  className={`p-3 rounded border space-y-2 ${
+                                    isPicked ? 'bg-cyan-950/35 border-cyan-400/80' : 'bg-[#120e0b] border-[#33271b]'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                      <div className="text-xs font-bold text-[#f7ebd4]">{br.name}</div>
+                                      <div className="text-[10px] text-cyan-300">{br.title}</div>
+                                    </div>
+                                    <span className="text-[10px] font-mono-num text-amber-300">Tier 2</span>
+                                  </div>
+                                  <p className="text-[11px] text-[#b4a288] leading-snug">{br.description}</p>
+                                  <div className="text-[10px] text-emerald-300">
+                                    Skills: {br.bonusSkills.map((s) => s.name).join(' · ')}
+                                  </div>
+                                  <div className="pt-1 flex justify-end">
+                                    {isPicked ? (
+                                      <span className="text-[11px] font-bold text-cyan-300">Active Tier 2 Discipline ✓</span>
+                                    ) : !chosenT2 ? (
+                                      <button
+                                        disabled={!t2Status.canAdvance}
+                                        onClick={() => {
+                                          const res = advanceJobTier(player, world, 2, br.id, true);
+                                          setNpcNotice(res.msg);
+                                          onMutate();
+                                        }}
+                                        className={`px-3 py-1.5 rounded text-xs font-bold ${
+                                          t2Status.canAdvance
+                                            ? 'bg-cyan-400 hover:bg-cyan-300 text-stone-950 cursor-pointer'
+                                            : 'bg-[#221a12] text-[#7a6955] border border-[#3a2c1e] cursor-not-allowed'
+                                        }`}
+                                      >
+                                        {t2Status.canAdvance
+                                          ? `Pay ${t2Status.goldCost}G & Evolve to ${br.name}`
+                                          : 'Requirements Incomplete'}
+                                      </button>
+                                    ) : (
+                                      <span className="text-[10px] text-[#7c6a53]">Alternate Path</span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* TAB 3: SECRET TIER 3 ASCENSION EXAM & EVOLUTION */}
+                    {guildTab === 'tier3' && (
+                      <div className="space-y-3">
+                        <div className="p-3.5 bg-[#17120e] border border-amber-700/70 rounded-md space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                                {activeJob.name} — Secret Tier 3 Grand Ascension (Lv. ???)
+                              </div>
+                              <p className="text-[11px] text-[#b4a288] mt-0.5">
+                                Only masters who have awakened Tier 2, reached the hidden threshold, defeated the Grand Sovereign Arbiter, and brought rare forged relics may ascend.
+                              </p>
+                            </div>
+                            {chosenT3 && (
+                              <span className="px-2.5 py-1 rounded bg-amber-950/70 border border-amber-500/70 text-[11px] font-bold text-amber-200">
+                                Ascended: {chosenT3.name} ✓
+                              </span>
+                            )}
+                          </div>
+
+                          {/* 4-Part Secret Checklist */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                            <div className="p-2.5 bg-[#110d0a] border border-[#30251a] rounded flex items-center justify-between">
+                              <span className="text-[#b8a58a]">1. Tier 2 &amp; Secret Mastery</span>
+                              <span className={`font-mono-num font-bold ${chosenT2 && t3Status.levelOk ? 'text-emerald-400' : 'text-purple-300'}`}>
+                                {!chosenT2 ? 'Needs Tier 2' : t3Status.levelOk ? '✓ Threshold Met' : 'Lv. ??? (Secret)'}
+                              </span>
+                            </div>
+
+                            <div className="p-2.5 bg-[#110d0a] border border-[#30251a] rounded flex items-center justify-between gap-2">
+                              <div>
+                                <div className="text-[#b8a58a]">2. Grand Ascension Trial</div>
+                                <div className="text-[10px] text-[#8f7d64]">{t3Status.spec.trialExaminerName} (Safe Duel)</div>
+                              </div>
+                              {t3Status.trialPassed ? (
+                                <span className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-600/60 text-emerald-300 font-bold text-[11px]">
+                                  PASSED ✓
+                                </span>
+                              ) : (
+                                <button
+                                  disabled={!t3Status.canStartTrial || !onStartGuildTrial}
+                                  onClick={() => onStartGuildTrial?.(3)}
+                                  className={`px-2.5 py-1 rounded text-[11px] font-bold ${
+                                    t3Status.canStartTrial && onStartGuildTrial
+                                      ? 'bg-amber-400 hover:bg-amber-300 text-stone-950 cursor-pointer'
+                                      : 'bg-[#221a12] text-[#7a6955] border border-[#3a2c1e] cursor-not-allowed'
+                                  }`}
+                                >
+                                  Challenge Arbiter
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="p-2.5 bg-[#110d0a] border border-[#30251a] rounded flex items-center justify-between">
+                              <span className="text-[#b8a58a]">3. Ascension Fee</span>
+                              <span className={`font-mono-num font-bold ${t3Status.goldOk ? 'text-amber-300' : 'text-rose-400'}`}>
+                                {t3Status.goldOk ? '✓ ' : ''}{t3Status.goldCost}G (You: {player.gold}G)
+                              </span>
+                            </div>
+
+                            <div className="p-2.5 bg-[#110d0a] border border-[#30251a] rounded space-y-1">
+                              <div className="text-[#b8a58a] text-[11px]">4. Required Ascension Relics</div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {t3Status.items.map((it) => {
+                                  const tpl = ITEM_TEMPLATES[it.itemId];
+                                  return (
+                                    <span
+                                      key={it.itemId}
+                                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono-num border ${
+                                        it.ok
+                                          ? 'bg-emerald-950/40 border-emerald-700/60 text-emerald-300'
+                                          : 'bg-rose-950/35 border-rose-800/60 text-rose-300'
+                                      }`}
+                                    >
+                                      {tpl && (
+                                        <img src={getSpriteDataUrl(tpl.spriteKey)} alt={it.name} className="w-3.5 h-3.5 pixelated" />
+                                      )}
+                                      {it.name} {it.owned}/{it.required}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Tier 3 Branch Choices */}
+                          {!chosenT2 ? (
+                            <div className="text-xs text-[#9c8a70] text-center py-4 bg-[#120e0b] border border-[#2c2219] rounded">
+                              Awaken a Tier 2 Specialization first to unveil its Secret Tier 3 Ascension paths.
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                              {t3Options.map((br) => {
+                                const isPicked = chosenT3?.id === br.id;
+                                return (
+                                  <div
+                                    key={br.id}
+                                    className={`p-3 rounded border space-y-2 ${
+                                      isPicked ? 'bg-amber-950/40 border-amber-400/80' : 'bg-[#120e0b] border-[#3a2c1e]'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div>
+                                        <div className="text-xs font-bold text-amber-100">{br.name}</div>
+                                        <div className="text-[10px] text-amber-300">{br.title}</div>
+                                      </div>
+                                      <span className="text-[10px] font-mono-num text-purple-300 font-bold">Lv. ???</span>
+                                    </div>
+                                    <p className="text-[11px] text-[#b4a288] leading-snug">{br.description}</p>
+                                    <div className="text-[10px] text-amber-200">
+                                      Secret Skills: {br.bonusSkills.map((s) => s.name).join(' · ')}
+                                    </div>
+                                    <div className="pt-1 flex justify-end">
+                                      {isPicked ? (
+                                        <span className="text-[11px] font-bold text-amber-300">Ascended Tier 3 ✓</span>
+                                      ) : !chosenT3 ? (
+                                        <button
+                                          disabled={!t3Status.canAdvance}
+                                          onClick={() => {
+                                            const res = advanceJobTier(player, world, 3, br.id, true);
+                                            setNpcNotice(res.msg);
+                                            onMutate();
+                                          }}
+                                          className={`px-3 py-1.5 rounded text-xs font-bold ${
+                                            t3Status.canAdvance
+                                              ? 'bg-amber-400 hover:bg-amber-300 text-stone-950 cursor-pointer'
+                                              : 'bg-[#221a12] text-[#7a6955] border border-[#3a2c1e] cursor-not-allowed'
+                                          }`}
+                                        >
+                                          {t3Status.canAdvance
+                                            ? `Pay ${t3Status.goldCost}G & Ascend to ${br.name}`
+                                            : 'Requirements Incomplete'}
+                                        </button>
+                                      ) : (
+                                        <span className="text-[10px] text-[#7c6a53]">Alternate Path</span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div className="flex flex-wrap gap-3">
-                    <button
-                      onClick={() => onSwitchModal('jobs')}
-                      className="px-4 py-2 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] text-xs font-bold rounded cursor-pointer"
-                    >
-                      Skill Tree, Switch Job &amp; Passives
-                    </button>
-                  </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Adventurer Recruit */}
               {activeNpc.role === 'adventurer' && (
@@ -2423,9 +3893,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 </div>
               )}
 
-              {/* Blacksmith Mode Tabs: Trade vs Enchant Gear */}
+              {/* Blacksmith Mode Tabs: Trade vs Enchant vs Reforge */}
               {activeNpc.role === 'blacksmith' && (
-                <div className="flex items-center gap-2 border-b border-[#33271b] pb-2">
+                <div className="flex flex-wrap items-center gap-2 border-b border-[#33271b] pb-2">
                   <button
                     onClick={() => {
                       audio.uiClick();
@@ -2453,8 +3923,384 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     <Sparkles className="w-3.5 h-3.5" />
                     Enchant Gear (+1–+{MAX_ENCHANT_LEVEL})
                   </button>
+                  <button
+                    onClick={() => {
+                      audio.uiClick();
+                      setBlacksmithTab('reforge');
+                    }}
+                    className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded cursor-pointer transition ${
+                      blacksmithTab === 'reforge'
+                        ? 'bg-amber-400 text-stone-950'
+                        : 'bg-[#1c150f] text-amber-200 hover:bg-[#261d14] border border-amber-700/60'
+                    }`}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reforge Rarity &amp; Rolls
+                  </button>
                 </div>
               )}
+
+              {/* Blacksmith Reforge Rarity & Stat Gacha Panel */}
+              {activeNpc.role === 'blacksmith' && blacksmithTab === 'reforge' && (() => {
+                const equipEntries: { inst: ItemInstance; equipped: boolean; slotLabel?: string }[] = [];
+                (Object.entries(player.equipment) as [EquipSlot, ItemInstance | undefined][]).forEach(
+                  ([slot, eq]) => {
+                    if (eq) equipEntries.push({ inst: eq, equipped: true, slotLabel: SLOT_LABELS[slot] });
+                  }
+                );
+                player.inventory.forEach((inst) => {
+                  const tpl = ITEM_TEMPLATES[inst.templateId];
+                  if (tpl && ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category)) {
+                    equipEntries.push({ inst, equipped: false });
+                  }
+                });
+                const selectedEntry =
+                  equipEntries.find((e) => e.inst.uid === selectedReforgeUid) || equipEntries[0] || null;
+                const reforgeCost = selectedEntry ? getReforgeCost(selectedEntry.inst, discountMult) : 0;
+                const eff = selectedEntry ? getEffectiveItemStats(selectedEntry.inst) : null;
+
+                return (
+                  <div className="space-y-3">
+                    <div className="p-2.5 rounded bg-[#16120e] border border-amber-900/50 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-amber-200 font-semibold">
+                        Unified Rarity Gacha Odds:{' '}
+                        {RARITY_GACHA_TABLE.map(
+                          (entry) => `${RARITY_CONFIG[entry.rarity].label} ${entry.weight}%`
+                        ).join(' · ')}
+                      </span>
+                      <span className="text-[10px] text-emerald-300">Preserves +Enchant Level!</span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                        {equipEntries.map(({ inst, equipped, slotLabel }) => {
+                          const tpl = ITEM_TEMPLATES[inst.templateId];
+                          if (!tpl) return null;
+                          const isSel = selectedEntry?.inst.uid === inst.uid;
+                          return (
+                            <button
+                              key={inst.uid}
+                              onClick={() => {
+                                audio.uiClick();
+                                setSelectedReforgeUid(inst.uid);
+                              }}
+                              className={`w-full flex items-center justify-between gap-2 p-2 rounded border text-left cursor-pointer ${
+                                isSel
+                                  ? 'bg-[#251d14] border-amber-400/80'
+                                  : 'bg-[#18120d] border-[#30251a] hover:bg-[#221a12]'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <img src={getSpriteDataUrl(tpl.spriteKey)} alt={inst.name} className="w-7 h-7 pixelated shrink-0" />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold truncate" style={{ color: RARITY_CONFIG[inst.rarity].color }}>
+                                    {inst.name} {(inst.enchantLevel || 0) > 0 ? `+${inst.enchantLevel}` : ''}
+                                  </div>
+                                  <div className="text-[10px] text-[#9b896f]">
+                                    {equipped ? `Equipped (${slotLabel})` : 'In Backpack'} · {RARITY_CONFIG[inst.rarity].label} · +{inst.gachaRollPct || 0}% Roll
+                                  </div>
+                                </div>
+                              </div>
+                              <span className="text-[10px] font-mono-num text-amber-300 shrink-0">
+                                G{inst.gearGrade || 1}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="p-3.5 rounded bg-[#18120e] border border-[#3d3022] space-y-3">
+                        {!selectedEntry || !eff ? (
+                          <div className="text-xs text-[#8a7962] py-10 text-center">
+                            Select any piece of gear to reroll its Rarity, Grade Roll %, and Crit stats.
+                          </div>
+                        ) : (
+                          <>
+                            <div className="border-b border-[#2e2318] pb-2">
+                              <div className="text-sm font-bold" style={{ color: RARITY_CONFIG[selectedEntry.inst.rarity].color }}>
+                                {selectedEntry.inst.name} ({RARITY_CONFIG[selectedEntry.inst.rarity].label})
+                              </div>
+                              <div className="text-[11px] font-mono-num text-[#c7b599] mt-1 flex flex-wrap gap-x-2">
+                                <span>Grade {selectedEntry.inst.gearGrade || 1}</span>
+                                <span>· Roll +{selectedEntry.inst.gachaRollPct || 0}%</span>
+                                <span>· Rarity All-Stat +{selectedEntry.inst.rarityAllStatPct || 0}%</span>
+                              </div>
+                            </div>
+
+                            <div className="text-xs font-mono-num text-[#e6d5b8] flex flex-wrap gap-2 bg-[#120e0a] p-2.5 rounded border border-[#2a2016]">
+                              {eff.atk > 0 && <span>ATK +{eff.atk}</span>}
+                              {eff.mag > 0 && <span>MAG +{eff.mag}</span>}
+                              {eff.def > 0 && <span>DEF +{eff.def}</span>}
+                              <span>CRIT +{eff.crit}%</span>
+                              <span>CDMG +{eff.critDmg}%</span>
+                              {eff.maxHp > 0 && <span>HP +{eff.maxHp}</span>}
+                              {eff.maxMp > 0 && <span>MP +{eff.maxMp}</span>}
+                            </div>
+
+                            <div className="text-[10px] text-[#a7957a] leading-snug">
+                              Rare+ gear rolls bonus Crit Rate &amp; Crit DMG (Common/Uncommon always have 0% CR/CD). Your existing +{selectedEntry.inst.enchantLevel || 0} Enchant level is safely preserved!
+                            </div>
+
+                            <button
+                              disabled={player.gold < reforgeCost}
+                              onClick={() => {
+                                const res = reforgeEquipmentItem(player, world, selectedEntry.inst.uid);
+                                setNpcNotice(res.msg);
+                                onMutate();
+                              }}
+                              className={`w-full py-2.5 rounded text-xs font-bold ${
+                                player.gold >= reforgeCost
+                                  ? 'bg-amber-400 hover:bg-amber-300 text-stone-950 cursor-pointer'
+                                  : 'bg-[#261e16] text-[#7c6d58] border border-[#382b1e] cursor-not-allowed'
+                              }`}
+                            >
+                              Reforge Gear ({reforgeCost} Gold · You have {player.gold}G)
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* NEW TOWN FACILITY 1: VALDRIS WAREHOUSE / STORAGE */}
+              {activeNpc.role === 'storage' && (() => {
+                const storageItems = player.storage || [];
+                const filterFn = (inst: ItemInstance) => {
+                  if (storageFilter === 'all') return true;
+                  const t = ITEM_TEMPLATES[inst.templateId];
+                  return t ? getItemFilterBucket(t.category) === storageFilter : false;
+                };
+                const bagList = player.inventory.filter(filterFn);
+                const vaultList = storageItems.filter(filterFn);
+
+                return (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap gap-1 border-b border-[#2e2318] pb-2">
+                      {ITEM_FILTER_TABS.map((t) => (
+                        <button
+                          key={t.key}
+                          onClick={() => {
+                            audio.uiClick();
+                            setStorageFilter(t.key);
+                          }}
+                          className={`px-2 py-0.5 text-[10px] font-semibold rounded border cursor-pointer ${
+                            storageFilter === t.key
+                              ? 'bg-[#c88d32] border-[#e6b35a] text-[#140f0a]'
+                              : 'bg-[#1a140f] border-[#31261b] text-[#bfb097]'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {/* Backpack -> Deposit */}
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-bold text-[#c8b392]">Your Backpack ({bagList.length})</div>
+                        <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                          {bagList.length === 0 ? (
+                            <div className="text-xs text-[#8a7962] py-8 text-center">No matching items in Backpack.</div>
+                          ) : (
+                            bagList.map((inst) => {
+                              const tpl = ITEM_TEMPLATES[inst.templateId];
+                              if (!tpl) return null;
+                              return (
+                                <div key={inst.uid} className="flex items-center justify-between gap-2 p-2 bg-[#1a140f] border border-[#2f2419] rounded">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <img src={getSpriteDataUrl(tpl.spriteKey)} alt={inst.name} className="w-6 h-6 pixelated shrink-0" />
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-bold truncate" style={{ color: RARITY_CONFIG[inst.rarity].color }}>
+                                        {inst.name} {inst.quantity > 1 ? `x${inst.quantity}` : ''}
+                                      </div>
+                                      <div className="text-[10px] text-[#9b896f]">{RARITY_CONFIG[inst.rarity].label}</div>
+                                    </div>
+                                  </div>
+                                  <button
+                                    onClick={() => {
+                                      const res = depositItemToStorage(player, world, inst.uid);
+                                      setNpcNotice(res.msg);
+                                      onMutate();
+                                    }}
+                                    className="px-2.5 py-1 rounded bg-[#2a2118] hover:bg-[#3a2d20] text-amber-200 text-[11px] font-bold cursor-pointer shrink-0"
+                                  >
+                                    Deposit →
+                                  </button>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Warehouse -> Withdraw */}
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-bold text-sky-300">Valdris Warehouse ({vaultList.length})</div>
+                        <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                          {vaultList.length === 0 ? (
+                            <div className="text-xs text-[#8a7962] py-8 text-center">Warehouse vault is empty.</div>
+                          ) : (
+                            vaultList.map((inst) => {
+                              const tpl = ITEM_TEMPLATES[inst.templateId];
+                              if (!tpl) return null;
+                              return (
+                                <div key={inst.uid} className="flex items-center justify-between gap-2 p-2 bg-[#161310] border border-[#352b20] rounded">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <img src={getSpriteDataUrl(tpl.spriteKey)} alt={inst.name} className="w-6 h-6 pixelated shrink-0" />
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-bold truncate" style={{ color: RARITY_CONFIG[inst.rarity].color }}>
+                                        {inst.name} {inst.quantity > 1 ? `x${inst.quantity}` : ''}
+                                      </div>
+                                      <div className="text-[10px] text-[#9b896f]">{RARITY_CONFIG[inst.rarity].label}</div>
+                                    </div>
+                                  </div>
+                                  <button
+                                    onClick={() => {
+                                      const res = withdrawItemFromStorage(player, world, inst.uid);
+                                      setNpcNotice(res.msg);
+                                      onMutate();
+                                    }}
+                                    className="px-2.5 py-1 rounded bg-sky-800/70 hover:bg-sky-700 text-sky-100 text-[11px] font-bold cursor-pointer shrink-0"
+                                  >
+                                    ← Withdraw
+                                  </button>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* NEW TOWN FACILITY 2: TRAINING ALTAR / COMBAT DUMMY */}
+              {activeNpc.role === 'training_dummy' && <TrainingAltarPanel player={player} />}
+
+              {/* NEW TOWN FACILITY 3: SCALED MERCENARY GUILD */}
+              {activeNpc.role === 'mercenary_guild' && (() => {
+                const offers = getScaledMercenaryOffers(player);
+                const hiredMercs = player.allies.filter((a) => a.kind === 'party_npc');
+                const mainLv = player.mainLevel || player.baseLevel || 1;
+                return (
+                  <div className="space-y-4">
+                    <div className="p-2.5 rounded bg-[#17120d] border border-[#3d3022] flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-[#e6d5b8]">
+                        Mercenaries dynamically scale to your <strong className="text-amber-300">Main Lv.{mainLv}</strong> (Lv.{Math.max(1, mainLv - 1)}–{mainLv + 1}) · Party: <strong className="text-sky-300">{1 + player.allies.length}/3</strong>
+                      </span>
+                      <span className="font-mono-num text-amber-300 font-bold">Your Gold: {player.gold}G</span>
+                    </div>
+
+                    {/* Active Party Mercenary Gear Upgrades */}
+                    {hiredMercs.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-xs font-bold uppercase tracking-wider text-sky-300">
+                          Upgrade Active Party Mercenaries
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                          {hiredMercs.map((ally) => {
+                            const rank = ally.upgradeRank || 0;
+                            const targetLv = Math.max(ally.level || 1, mainLv);
+                            const upgCost = Math.round(calcMercenaryUpgradeCost(targetLv, rank) * discountMult);
+                            return (
+                              <div key={ally.id} className="p-3 bg-[#191410] border border-sky-900/60 rounded flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <img src={getSpriteDataUrl(ally.spriteKey)} alt={ally.name} className="w-9 h-10 pixelated shrink-0" />
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold text-[#f7ebd4] truncate">
+                                      {ally.name} <span className="text-cyan-300 font-mono-num">+{rank}</span>
+                                    </div>
+                                    <div className="text-[10px] font-mono-num text-[#bfb097]">
+                                      Lv.{ally.level || 1} · HP {ally.maxHp} · ATK {ally.atk} · DEF {ally.def}
+                                    </div>
+                                  </div>
+                                </div>
+                                <button
+                                  disabled={rank >= 10 || player.gold < upgCost}
+                                  onClick={() => {
+                                    const res = upgradeMercenaryGear(player, world, ally.id);
+                                    setNpcNotice(res.msg);
+                                    onMutate();
+                                  }}
+                                  className={`px-3 py-1.5 rounded text-[11px] font-bold shrink-0 ${
+                                    rank < 10 && player.gold >= upgCost
+                                      ? 'bg-sky-500 hover:bg-sky-400 text-stone-950 cursor-pointer'
+                                      : 'bg-[#221a12] text-[#7a6955] border border-[#3a2c1e] cursor-not-allowed'
+                                  }`}
+                                >
+                                  {rank >= 10 ? 'MAX +10' : `Upgrade (${upgCost}G)`}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Available Mercenaries to Hire (with Stat Comparison vs Player) */}
+                    <div className="space-y-2">
+                      <div className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                        Available Adventurers for Hire
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        {offers.map((offer) => {
+                          const alreadyHired = player.allies.some((a) => a.sourceNpcId === offer.id);
+                          const partyFull = player.allies.length >= 2;
+                          const canAfford = player.gold >= offer.rentCost;
+                          return (
+                            <div key={offer.id} className="p-3 bg-[#1a140f] border border-[#3a2d1f] rounded space-y-2">
+                              <div className="flex items-start gap-2.5">
+                                <img src={getSpriteDataUrl(offer.spriteKey)} alt={offer.name} className="w-10 h-11 pixelated bg-[#110d0a] p-1 rounded border border-[#33271b] shrink-0" />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-bold text-[#f7ebd4] truncate">{offer.name}</span>
+                                    <span className="text-[10px] font-mono-num font-bold text-amber-300 shrink-0">
+                                      Lv.{offer.level} {JOBS[offer.jobId].name}
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-[#a7957a]">{offer.roleDesc}</div>
+                                  <div className="text-[10px] font-mono-num text-[#d8c6a8] mt-1 flex flex-wrap gap-x-2.5">
+                                    <span>HP {offer.maxHp} <span className="text-[#8e7c63]">(You {player.maxHp})</span></span>
+                                    <span>ATK {offer.atk} <span className="text-[#8e7c63]">(You {Math.max(derived.atk, derived.mag)})</span></span>
+                                    <span>DEF {offer.def} <span className="text-[#8e7c63]">(You {derived.def})</span></span>
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex items-center justify-between pt-1.5 border-t border-[#2b2117]">
+                                <span className="text-[11px] font-mono-num font-bold text-amber-300">
+                                  Contract: {offer.rentCost} Gold
+                                </span>
+                                {alreadyHired ? (
+                                  <span className="text-[11px] font-bold text-emerald-400">In Party ✓</span>
+                                ) : (
+                                  <button
+                                    disabled={partyFull || !canAfford}
+                                    onClick={() => {
+                                      const res = hireScaledMercenary(player, world, offer);
+                                      setNpcNotice(res.msg);
+                                      onMutate();
+                                    }}
+                                    className={`px-3 py-1 rounded text-xs font-bold ${
+                                      !partyFull && canAfford
+                                        ? 'bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] cursor-pointer'
+                                        : 'bg-[#221a12] text-[#7a6955] border border-[#3a2c1e] cursor-not-allowed'
+                                    }`}
+                                  >
+                                    {partyFull ? 'Party Full (3/3)' : `Hire (${offer.rentCost}G)`}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Blacksmith Enchanting Forge Panel */}
               {activeNpc.role === 'blacksmith' && blacksmithTab === 'enchant' && (() => {
@@ -2466,7 +4312,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 );
                 player.inventory.forEach((inst) => {
                   const tpl = ITEM_TEMPLATES[inst.templateId];
-                  if (tpl && ['weapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category)) {
+                  if (tpl && ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category)) {
                     equipEntries.push({ inst, equipped: false });
                   }
                 });
@@ -2649,14 +4495,19 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 );
               })()}
 
-              {/* Merchant, Equipment Merchant & Blacksmith Shops with Category Filtering */}
-              {(activeNpc.role === 'merchant' || activeNpc.role === 'equip_merchant' || (activeNpc.role === 'blacksmith' && blacksmithTab === 'trade')) && (() => {
+              {/* Merchant, Equipment Merchant, Tavern Keeper & Blacksmith Shops with Category Filtering */}
+              {(activeNpc.role === 'merchant' ||
+                activeNpc.role === 'equip_merchant' ||
+                activeNpc.role === 'tavern_keeper' ||
+                (activeNpc.role === 'blacksmith' && blacksmithTab === 'trade')) && (() => {
                 const rawStock =
                   activeNpc.role === 'merchant'
                     ? MERCHANT_SHOP_STOCK
                     : activeNpc.role === 'equip_merchant'
                       ? EQUIPMENT_MERCHANT_STOCK
-                      : BLACKSMITH_SHOP_STOCK;
+                      : activeNpc.role === 'tavern_keeper'
+                        ? TAVERN_MENU_STOCK
+                        : BLACKSMITH_SHOP_STOCK;
 
                 const availableBuyTabs = ITEM_FILTER_TABS.filter((tab) => {
                   if (tab.key === 'all') return true;
@@ -2666,17 +4517,62 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   });
                 });
 
-                const filteredStock = rawStock.filter((id) => {
-                  if (shopBuyCategory === 'all') return true;
+                const hasEquipInStock = rawStock.some((id) => {
                   const t = ITEM_TEMPLATES[id];
-                  return t ? getItemFilterBucket(t.category) === shopBuyCategory : false;
+                  return t ? ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory'].includes(t.category) : false;
                 });
 
-                const filteredSell = player.inventory.filter((inst) => {
-                  if (shopSellCategory === 'all') return true;
-                  const t = ITEM_TEMPLATES[inst.templateId];
-                  return t ? getItemFilterBucket(t.category) === shopSellCategory : false;
-                });
+                const buyQ = shopBuySearch.trim().toLowerCase();
+                const filteredStock = rawStock
+                  .filter((id) => {
+                    const t = ITEM_TEMPLATES[id];
+                    if (!t) return false;
+                    if (shopBuyCategory !== 'all' && getItemFilterBucket(t.category) !== shopBuyCategory) return false;
+                    if (hasEquipInStock && shopBuyLevel !== 'all' && !matchesLevelBracket(t.minLevel, shopBuyLevel)) return false;
+                    if (hasEquipInStock && shopBuyJobFilter !== 'all') {
+                      const targetJob = shopBuyJobFilter === 'mine' ? player.activeJob : shopBuyJobFilter;
+                      if (!isTemplateJobCompatible(targetJob, t)) return false;
+                    }
+                    if (hasEquipInStock && shopBuyEquipableOnly) {
+                      const isEq = ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory'].includes(t.category);
+                      if (isEq && !checkGearRequirements(player, t).ok) return false;
+                    }
+                    if (buyQ && !t.name.toLowerCase().includes(buyQ) && !t.description.toLowerCase().includes(buyQ)) return false;
+                    return true;
+                  })
+                  .sort((aId, bId) => {
+                    if (shopBuySort === 'default') return 0;
+                    const ta = ITEM_TEMPLATES[aId];
+                    const tb = ITEM_TEMPLATES[bId];
+                    if (!ta || !tb) return 0;
+                    if (shopBuySort === 'level_asc') return (ta.minLevel || 0) - (tb.minLevel || 0) || ta.baseValue - tb.baseValue;
+                    if (shopBuySort === 'level_desc') return (tb.minLevel || 0) - (ta.minLevel || 0) || tb.baseValue - ta.baseValue;
+                    if (shopBuySort === 'price_asc') return ta.baseValue - tb.baseValue;
+                    if (shopBuySort === 'price_desc') return tb.baseValue - ta.baseValue;
+                    return 0;
+                  });
+
+                const sellQ = shopSellSearch.trim().toLowerCase();
+                const filteredSell = player.inventory
+                  .filter((inst) => {
+                    const t = ITEM_TEMPLATES[inst.templateId];
+                    if (!t) return false;
+                    if (shopSellCategory !== 'all' && getItemFilterBucket(t.category) !== shopSellCategory) return false;
+                    if (shopSellRarity !== 'all' && inst.rarity !== shopSellRarity) return false;
+                    if (sellQ && !inst.name.toLowerCase().includes(sellQ) && !t.description.toLowerCase().includes(sellQ)) return false;
+                    return true;
+                  })
+                  .sort((a, b) => {
+                    if (shopSellSort === 'default') return 0;
+                    const ta = ITEM_TEMPLATES[a.templateId];
+                    const tb = ITEM_TEMPLATES[b.templateId];
+                    if (!ta || !tb) return 0;
+                    if (shopSellSort === 'price_desc') return tb.baseValue - ta.baseValue;
+                    if (shopSellSort === 'price_asc') return ta.baseValue - tb.baseValue;
+                    if (shopSellSort === 'level_desc') return (tb.minLevel || 0) - (ta.minLevel || 0);
+                    if (shopSellSort === 'rarity_desc') return (RARITY_SORT_RANK[b.rarity] || 0) - (RARITY_SORT_RANK[a.rarity] || 0);
+                    return 0;
+                  });
 
                 return (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2685,10 +4581,92 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       <div className="flex items-center justify-between text-xs font-semibold text-[#c8b392]">
                         <span>
                           {activeNpc.role === 'equip_merchant'
-                            ? 'Equipment Catalog'
-                            : 'Available Wares'}
+                            ? 'Armory & Sub-Weapons (Lv. 1–50)'
+                            : activeNpc.role === 'tavern_keeper'
+                              ? 'Golden Hearth Food & Ale Menu'
+                              : activeNpc.role === 'blacksmith'
+                                ? 'Blacksmith Weapons (Lv. 1–50)'
+                                : 'Available Wares'}
                         </span>
-                        <span className="font-mono-num text-amber-300">Your Gold: {player.gold}G</span>
+                        <span className="font-mono-num text-amber-300">Gold: {player.gold}G</span>
+                      </div>
+
+                      {/* Buy Search + Level + Job + Equipable + Sort Bar */}
+                      <div className="flex flex-wrap items-center gap-1.5 bg-[#15100c] border border-[#2e2318] rounded p-1.5">
+                        <div className="relative flex-1 min-w-[115px]">
+                          <Search className="w-3 h-3 text-[#8a7962] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={shopBuySearch}
+                            onChange={(e) => setShopBuySearch(e.target.value)}
+                            placeholder="Search shop..."
+                            className="w-full pl-6 pr-2 py-1 text-[11px] bg-[#1e1711] border border-[#362a1e] rounded text-[#f3e6cf] placeholder-[#7a6955] focus:outline-none focus:border-[#d4a24c]"
+                          />
+                        </div>
+                        {hasEquipInStock && (
+                          <select
+                            value={shopBuyLevel}
+                            onChange={(e) => setShopBuyLevel(e.target.value as ItemLevelBracket)}
+                            title="Filter by Level Tier"
+                            className="px-1.5 py-1 text-[10px] bg-[#1e1711] border border-[#362a1e] rounded text-[#e2d3ba] cursor-pointer focus:outline-none focus:border-[#d4a24c]"
+                          >
+                            <option value="all">All Lv</option>
+                            <option value="1-5">Lv.1–5</option>
+                            <option value="10-15">Lv.10–15</option>
+                            <option value="20-30">Lv.20–30</option>
+                            <option value="35-50">Lv.35–50</option>
+                          </select>
+                        )}
+                        <select
+                          value={shopBuySort}
+                          onChange={(e) => setShopBuySort(e.target.value as ItemSortMode)}
+                          title="Sort Wares"
+                          className="px-1.5 py-1 text-[10px] bg-[#1e1711] border border-[#362a1e] rounded text-[#e2d3ba] cursor-pointer focus:outline-none focus:border-[#d4a24c]"
+                        >
+                          <option value="level_asc">Lv ↑</option>
+                          <option value="level_desc">Lv ↓</option>
+                          <option value="price_asc">Price ↑</option>
+                          <option value="price_desc">Price ↓</option>
+                        </select>
+                        {hasEquipInStock && (
+                          <>
+                            <select
+                              value={shopBuyJobFilter}
+                              onChange={(e) => {
+                                audio.uiClick();
+                                setShopBuyJobFilter(e.target.value as 'all' | 'mine' | JobId);
+                              }}
+                              title="Filter Shop Gear by Job"
+                              className={`px-1.5 py-1 text-[10px] rounded border cursor-pointer focus:outline-none focus:border-[#d4a24c] ${
+                                shopBuyJobFilter !== 'all'
+                                  ? 'bg-emerald-950/70 border-emerald-500/70 text-emerald-100'
+                                  : 'bg-[#1e1711] border-[#362a1e] text-[#e2d3ba]'
+                              }`}
+                            >
+                              <option value="all">All Jobs</option>
+                              <option value="mine">My Job ({activeJob.name})</option>
+                              {JOB_LIST.map((j) => (
+                                <option key={j.id} value={j.id}>
+                                  For: {j.name}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                audio.uiClick();
+                                setShopBuyEquipableOnly((v) => !v);
+                              }}
+                              className={`px-2 py-1 text-[10px] font-semibold rounded border cursor-pointer whitespace-nowrap ${
+                                shopBuyEquipableOnly
+                                  ? 'bg-sky-900/70 border-sky-400 text-sky-100'
+                                  : 'bg-[#1e1711] border-[#362a1e] text-[#bfb097] hover:border-[#6e5538]'
+                              }`}
+                            >
+                              Usable Now
+                            </button>
+                          </>
+                        )}
                       </div>
 
                       {/* Buy Category Filter Bar */}
@@ -2722,20 +4700,25 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       </div>
 
                       <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                        {filteredStock.length === 0 && (
+                          <div className="text-xs text-[#8a7962] py-8 text-center">
+                            No wares match your current filters.
+                          </div>
+                        )}
                         {filteredStock.map((id) => {
                           const tpl = ITEM_TEMPLATES[id];
                           if (!tpl) return null;
                           const price = Math.max(1, Math.round(tpl.baseValue * discountMult));
-                          const isEquip = ['weapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category);
-                          const reqCheck = isEquip ? checkGearRequirements(player, tpl) : null;
+                          const isEquip = ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category);
+                          const isBag = tpl.category === 'bag';
+                          const reqCheck = isEquip || isBag ? checkGearRequirements(player, tpl) : null;
                           const reqOk = !reqCheck || reqCheck.ok;
-                          const reqBadge = reqCheck
-                            ? reqCheck.reqSkillLv > 1
-                              ? `${reqCheck.skillLabel} Lv.${reqCheck.reqSkillLv}`
-                              : `Lv.${reqCheck.reqBaseLv}`
-                            : '';
                           const wAff = tpl.weaponType ? getWeaponAffinity(player.activeJob, tpl.weaponType) : null;
-                          const aAff = !tpl.weaponType && tpl.armorClass ? getArmorAffinity(player.activeJob, tpl.armorClass) : null;
+                          const wProf = tpl.category === 'weapon' && tpl.weaponType ? getWeaponCombatProfile(tpl.weaponType) : null;
+                          const twoHandMult = wProf && wProf.twoHandPowerPct > 0 ? 1 + wProf.twoHandPowerPct / 100 : 1;
+                          const shopAtk = tpl.atk ? Math.round(tpl.atk * twoHandMult) : 0;
+                          const shopMag = tpl.mag ? Math.round(tpl.mag * twoHandMult) : 0;
+                          const aAff = !tpl.weaponType && !isBag && (tpl.armorClass || tpl.recommendedJobs) ? getArmorAffinity(player.activeJob, tpl.armorClass, tpl.recommendedJobs) : null;
                           return (
                             <div
                               key={id}
@@ -2752,34 +4735,82 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                     <span className="text-xs font-bold truncate" style={{ color: RARITY_CONFIG[tpl.rarity].color }}>
                                       {tpl.name}
                                     </span>
-                                    {isEquip && reqCheck && (
-                                      <span className={`text-[10px] font-mono-num ${reqOk ? 'text-[#b8a58a]' : 'text-rose-400'}`}>
-                                        {reqBadge}
+                                    {tpl.category === 'weapon' && tpl.weaponType && (
+                                      <span
+                                        className={`text-[9px] font-mono-num font-bold px-1 rounded border ${
+                                          getWeaponHandedness(tpl.weaponType, tpl.handed) === '2H'
+                                            ? 'bg-amber-950/60 border-amber-700/60 text-amber-300'
+                                            : 'bg-sky-950/60 border-sky-700/60 text-sky-300'
+                                        }`}
+                                      >
+                                        {getWeaponHandedness(tpl.weaponType, tpl.handed)}
+                                      </span>
+                                    )}
+                                    {isBag && tpl.bagSlots && (
+                                      <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-700/60 text-emerald-300">
+                                        {tpl.bagSlots} Slots
+                                      </span>
+                                    )}
+                                    {(isEquip || isBag) && reqCheck && (
+                                      <span className="text-[10px] font-mono-num flex items-center gap-1">
+                                        <span className={reqCheck.baseLvOk ? 'text-[#b8a58a]' : 'text-rose-400 font-semibold'}>
+                                          Base Lv.{reqCheck.reqBaseLv}
+                                        </span>
+                                        {reqCheck.reqSkillLv > 1 && (
+                                          <span className={reqCheck.skillLvOk ? 'text-[#b8a58a]' : 'text-rose-400 font-semibold'}>
+                                            · {reqCheck.skillLabel === 'JLv' ? `JLv.${reqCheck.reqSkillLv}` : `${reqCheck.skillLabel}${reqCheck.reqSkillLv}`}
+                                          </span>
+                                        )}
                                       </span>
                                     )}
                                   </div>
                                   {isEquip ? (
                                     <div className="text-[10px] font-mono-num text-[#c7b599] flex flex-wrap gap-x-1.5">
-                                      {tpl.atk ? <span>ATK+{tpl.atk}</span> : null}
-                                      {tpl.mag ? <span>MAG+{tpl.mag}</span> : null}
+                                      {shopAtk > 0 ? <span>ATK+{shopAtk}</span> : null}
+                                      {shopMag > 0 ? <span>MAG+{shopMag}</span> : null}
                                       {tpl.def ? <span>DEF+{tpl.def}</span> : null}
-                                      {tpl.crit ? <span>CRIT+{tpl.crit}%</span> : null}
-                                      {tpl.critDmg ? <span>CDMG+{tpl.critDmg}%</span> : null}
                                       {tpl.maxHp ? <span>HP+{tpl.maxHp}</span> : null}
                                       {tpl.maxMp ? <span>MP+{tpl.maxMp}</span> : null}
-                                      <span className="text-amber-300/90">+1-10%</span>
+                                      {tpl.guardRate ? <span className="text-sky-300">BLK {tpl.guardRate}%</span> : null}
+                                      {tpl.followUpChance ? <span className="text-amber-300">F-UP {tpl.followUpChance}%</span> : null}
+                                      {wProf && (
+                                        <span className="text-[#a8977e]">
+                                          · {wProf.isRanged ? `Rng ${wProf.reach.toFixed(1)}` : `Rch ${wProf.reach.toFixed(1)} · ${wProf.arcDeg}°`} · {wProf.baseCooldownSec.toFixed(2)}s
+                                          {wProf.speedModifier !== 0 ? ` · ${wProf.speedModifier > 0 ? `+${wProf.speedModifier}` : wProf.speedModifier} SPD` : ''}
+                                        </span>
+                                      )}
+                                      <span className="text-amber-300/90">Gacha Roll</span>
+                                    </div>
+                                  ) : isBag ? (
+                                    <div className="text-[10px] font-mono-num text-emerald-300/90 flex flex-wrap gap-x-1.5">
+                                      <span>Capacity: {tpl.bagSlots} Slots</span>
+                                      <span className="text-[#9c8a70]">· Max 30/stack</span>
+                                      <span className={reqOk ? 'text-[#b8a58a]' : 'text-rose-400 font-semibold'}>
+                                        · {reqOk ? 'Unlocked' : `Requires Base Lv.${reqCheck?.reqBaseLv}`}
+                                      </span>
                                     </div>
                                   ) : (
                                     <div className="text-[10px] text-[#9c8a70] truncate">{tpl.description}</div>
                                   )}
+                                  {tpl.category === 'subWeapon' && tpl.allowedJobs && (
+                                    <div className="text-[10px] text-cyan-300">
+                                      Sub-Weapon · {tpl.allowedJobs.map((jId) => JOBS[jId]?.name).join('/')}
+                                      {tpl.followUpSpecial ? ` · ${tpl.followUpSpecial.replace(/_/g, ' ').toUpperCase()}` : ''}
+                                    </div>
+                                  )}
                                   {wAff && (
                                     <div className={`text-[10px] ${wAff.status === 'penalty' ? 'text-rose-400' : 'text-emerald-400'}`}>
                                       {WEAPON_TYPE_LABELS[tpl.weaponType!]} · {wAff.status === 'penalty' ? 'Job Penalty' : 'Compatible'}
+                                      {wProf && wProf.twoHandPowerPct > 0 ? ` · 2H +${wProf.twoHandPowerPct}% Base Power` : ''}
                                     </div>
                                   )}
                                   {aAff && tpl.armorClass && (
-                                    <div className={`text-[10px] ${aAff.status === 'penalty' ? 'text-rose-400' : 'text-emerald-400'}`}>
-                                      {ARMOR_CLASS_LABELS[tpl.armorClass]} · {aAff.status === 'penalty' ? 'Job Penalty' : 'Compatible'}
+                                    <div className="text-[10px] space-y-0.5">
+                                      <div className={aAff.canEquip ? 'text-sky-300' : 'text-rose-400 font-semibold'}>
+                                        {ARMOR_CLASS_LABELS[tpl.armorClass]} · {aAff.classTrait}
+                                        {aAff.canEquip ? ' · Compatible' : ` · Locked (For: ${aAff.suitedLabel})`}
+                                      </div>
+                                      <div className="text-[#9c8a70]">{aAff.classDescription}</div>
                                     </div>
                                   )}
                                 </div>
@@ -2788,13 +4819,14 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                 disabled={!reqOk}
                                 title={reqCheck?.reason || `Buy for ${price} Gold`}
                                 onClick={() => buyItem(id)}
-                                className={`px-2.5 py-1 text-xs font-bold rounded shrink-0 font-mono-num ${
+                                className={`px-2.5 py-1 text-xs font-bold rounded shrink-0 font-mono-num whitespace-nowrap flex items-center gap-1 ${
                                   reqOk
                                     ? 'bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] cursor-pointer'
                                     : 'bg-[#251d15] text-rose-400/90 border border-rose-900/50 cursor-not-allowed'
                                 }`}
                               >
-                                {reqOk ? `${price}G` : 'Locked'}
+                                {!reqOk && <Lock className="w-3 h-3 shrink-0" />}
+                                {reqOk ? `${price}G` : `Need ${reqCheck?.missingLabel || 'Lv'}`}
                               </button>
                             </div>
                           );
@@ -2802,9 +4834,51 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       </div>
                     </div>
 
-                    {/* Sell Inventory with Category Filter Bar */}
+                    {/* Sell Inventory with Search, Category, Rarity & Sort Filter Bar */}
                     <div className="space-y-2">
-                      <div className="text-xs font-semibold text-[#c8b392]">Sell Equipment &amp; Items</div>
+                      <div className="flex items-center justify-between text-xs font-semibold text-[#c8b392]">
+                        <span>Sell Equipment &amp; Items</span>
+                        <span className="font-mono-num text-[11px] text-[#9b896f]">{filteredSell.length}/{player.inventory.length} shown</span>
+                      </div>
+
+                      {/* Sell Search + Rarity + Sort Bar */}
+                      <div className="flex flex-wrap items-center gap-1.5 bg-[#15100c] border border-[#2e2318] rounded p-1.5">
+                        <div className="relative flex-1 min-w-[115px]">
+                          <Search className="w-3 h-3 text-[#8a7962] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={shopSellSearch}
+                            onChange={(e) => setShopSellSearch(e.target.value)}
+                            placeholder="Search bag..."
+                            className="w-full pl-6 pr-2 py-1 text-[11px] bg-[#1e1711] border border-[#362a1e] rounded text-[#f3e6cf] placeholder-[#7a6955] focus:outline-none focus:border-[#d4a24c]"
+                          />
+                        </div>
+                        <select
+                          value={shopSellRarity}
+                          onChange={(e) => setShopSellRarity(e.target.value as ItemRarityFilter)}
+                          title="Filter Sellable Rarity"
+                          className="px-1.5 py-1 text-[10px] bg-[#1e1711] border border-[#362a1e] rounded text-[#e2d3ba] cursor-pointer focus:outline-none focus:border-[#d4a24c]"
+                        >
+                          <option value="all">All Rarity</option>
+                          <option value="common">Common</option>
+                          <option value="uncommon">Uncommon</option>
+                          <option value="rare">Rare</option>
+                          <option value="epic">Epic</option>
+                          <option value="legendary">Legendary</option>
+                        </select>
+                        <select
+                          value={shopSellSort}
+                          onChange={(e) => setShopSellSort(e.target.value as ItemSortMode)}
+                          title="Sort Bag"
+                          className="px-1.5 py-1 text-[10px] bg-[#1e1711] border border-[#362a1e] rounded text-[#e2d3ba] cursor-pointer focus:outline-none focus:border-[#d4a24c]"
+                        >
+                          <option value="default">Sort: Bag</option>
+                          <option value="price_desc">Price ↓</option>
+                          <option value="price_asc">Price ↑</option>
+                          <option value="rarity_desc">Rarity ↓</option>
+                          <option value="level_desc">Lv ↓</option>
+                        </select>
+                      </div>
 
                       <div className="flex flex-wrap gap-1 pb-1 border-b border-[#2e2318]">
                         {ITEM_FILTER_TABS.map((tab) => {
@@ -2815,6 +4889,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                   const t = ITEM_TEMPLATES[inst.templateId];
                                   return t ? getItemFilterBucket(t.category) === tab.key : false;
                                 }).length;
+                          if (tab.key !== 'all' && cnt === 0 && shopSellCategory !== tab.key) return null;
                           const active = shopSellCategory === tab.key;
                           return (
                             <button
@@ -2840,7 +4915,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                           <div className="text-xs text-[#8a7962] py-6 text-center">
                             {player.inventory.length === 0
                               ? 'Backpack is empty.'
-                              : 'No sellable items in this category.'}
+                              : 'No sellable items match your active filters.'}
                           </div>
                         )}
                         {filteredSell.map((inst) => {
@@ -2859,7 +4934,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                     {inst.name} {inst.quantity > 1 ? `x${inst.quantity}` : ''}
                                   </div>
                                   <div className="text-[10px] font-mono-num text-[#8f7d64]">
-                                    {tpl.minLevel ? `Grade Lv.${tpl.minLevel} · ` : ''}
+                                    {tpl.minLevel ? `Lv.${tpl.minLevel} · ` : ''}
                                     {RARITY_CONFIG[inst.rarity].label}
                                   </div>
                                 </div>
@@ -2995,21 +5070,24 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     <div className="font-mono-num text-amber-300 font-bold">{player.gold} Gold</div>
                   </div>
 
+                  {/* Audio Volume Sliders (Master / BGM / SFX + Mute) */}
+                  <AudioSettingsPanel compact />
+
                   <div className="space-y-2.5">
                     <div className="text-xs font-bold uppercase tracking-wider text-[#b79f7d]">
-                      Audio &amp; Save Data (Auto-saves every 10s &amp; after battles)
+                      Save Data (Auto-saves every 10s &amp; after battles)
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <button
                         onClick={() => {
                           onToggleMute();
-                          setSettingsNotice(muted ? 'Sound effects enabled.' : 'Sound effects muted.');
+                          setSettingsNotice(muted ? 'Audio enabled.' : 'Audio muted.');
                         }}
                         className="flex items-center justify-between px-4 py-3 bg-[#1d1711] hover:bg-[#281f17] border border-[#423324] rounded text-xs text-[#f0e2c8] cursor-pointer"
                       >
                         <span className="flex items-center gap-2 font-semibold">
                           {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
-                          Game Sound Effects
+                          Quick Audio Toggle
                         </span>
                         <span className={`font-mono-num font-bold ${muted ? 'text-rose-400' : 'text-emerald-400'}`}>
                           {muted ? 'MUTED' : 'ON'}
@@ -3111,8 +5189,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-[#1a140f] border border-[#3a2d1f] rounded text-[11px] text-[#cbbba0]">
                     <span>
-                      Click any button to rebind. Duplicate keys are blocked within the same mode, while{' '}
-                      <strong className="text-amber-300">Overworld and Battle keys may share the same key</strong> for comfort.
+                      <strong className="text-amber-300">Left-Click (LMB)</strong> is dedicated to Basic Attack, and{' '}
+                      <strong className="text-emerald-300">SPACE</strong> is dedicated to Interact (Talk / Chest / Mine / Harvest). Click any key below to rebind.
                     </span>
                     <button
                       onClick={() => {
@@ -3245,9 +5323,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       </p>
                     </div>
                     <div className="p-3 rounded bg-[#18130e] border border-[#32261a] space-y-1">
-                      <div className="font-bold text-rose-300">2. Combat &amp; Boss Shields</div>
+                      <div className="font-bold text-rose-300">2. Real-Time Combat &amp; Block System</div>
                       <p className="text-[11px] text-[#c4b299] leading-relaxed">
-                        Your action executes first, followed by a 1-second delay before allies and enemies strike. Guard reduces damage by 35%, clears Stun/Freeze, and restores +10 STM &amp; +5 MP. Bosses start with a cyan Boss Shield (5%–15% Max HP) that must be broken before damaging their HP.
+                        Left-click to attack and press skill hotkeys in real time. Sub-weapons with <span className="text-sky-300 font-semibold">Block Rate</span> passively trigger a <span className="text-sky-200 font-semibold">Block (-45% DMG)</span> when hit. Bosses and Mini-Bosses carry regenerating cyan Base Shields that must be broken to damage their HP.
                       </p>
                     </div>
                     <div className="p-3 rounded bg-[#18130e] border border-[#32261a] space-y-1">
@@ -3266,13 +5344,13 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       <div className="font-bold text-rose-300">5. Dangerous Enemy Attacks &amp; Counterplay</div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-[#d6c2b0] leading-relaxed">
                         <p>
-                          <span className="text-amber-300 font-semibold">Piercing Strikes:</span> Ignores 25%–45% + flat DEF (higher on Elites &amp; Bosses). Only <span className="text-cyan-300 font-semibold">50%</span> is blocked by Player Shield — the remaining <span className="text-rose-300 font-semibold">50% pierces straight to HP</span>. Guard (-35% DMG) still reduces total damage.
+                          <span className="text-amber-300 font-semibold">Block &amp; Shield Mitigation:</span> Equip shields or defensive sub-weapons for <span className="text-sky-300 font-semibold">Block Rate</span> — every successful Block cuts incoming damage by <span className="text-sky-200 font-semibold">45%</span> before your active Shield absorbs the rest.
                         </p>
                         <p>
-                          <span className="text-rose-300 font-semibold">Boss &amp; Elite Arts:</span> Signature heavy or AoE attacks (Boss every 2nd round, Elite every 3rd) that <span className="text-rose-200 font-semibold">cannot be dodged</span>. Watch the round count and Guard or heal beforehand.
+                          <span className="text-rose-300 font-semibold">Boss &amp; Elite Barrages:</span> Bosses and Elites unleash multi-projectile volleys, radial novas, and heavy charge slams. Strafe out of projectile fans and keep potions ready.
                         </p>
                         <p>
-                          <span className="text-sky-300 font-semibold">Stun, Freeze &amp; Debuffs:</span> Stun/Freeze skip your turn — <span className="text-sky-200 font-semibold">Guard</span> blocks incoming Stun/Freeze and clears them. Watch for Armor Break (-DEF), Curse (-ATK/MAG), and Bleed/Poison/Burn damage over time.
+                          <span className="text-sky-300 font-semibold">Stun, Freeze &amp; Debuffs:</span> Watch for Armor Break (-DEF), Curse (-ATK/MAG), Slow, and Bleed/Poison/Burn damage over time. Keep Antidotes and healing potions slotted on your quickbar.
                         </p>
                         <p>
                           <span className="text-purple-300 font-semibold">MP Drain, Lifesteal &amp; Buffs:</span> Casters, Undead, and Bosses can drain MP, leech HP from hits, or cast ATK/DEF self-buffs. Carry potions and eliminate casters early.

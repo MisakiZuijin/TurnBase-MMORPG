@@ -6,6 +6,7 @@ import {
   BattleEncounter,
   BattleLogLine,
   BattleVfxType,
+  BuffSource,
   ChestEntity,
   ChestTier,
   CraftingRecipe,
@@ -14,6 +15,7 @@ import {
   ItemInstance,
   ItemTemplate,
   JobId,
+  JobProfileState,
   LifeSkillKey,
   LogEntry,
   MonsterEntity,
@@ -29,14 +31,91 @@ import {
   SelectablePassiveEffect,
   SkillDef,
   StatKey,
+  Stats,
   StatusEffectType,
+  SubWeaponSpecial,
   VisualEffect,
   WeaponType,
   WorldState,
 } from '../types/game';
-import { getArmorAffinity, getWeaponAffinity, JOB_LIST, JOBS, STARTER_JOBS } from '../data/jobs';
-import { ALL_SELECTABLE_PASSIVES_MAP } from '../data/jobSkills';
-import { createItemInstance, ITEM_TEMPLATES, RARITY_CONFIG, rollCraftRarity, rollRarity } from '../data/items';
+import {
+  getArmorAffinity,
+  getWeaponAffinity,
+  getWeaponCombatProfile,
+  getWeaponHandedness,
+  JOB_LIST,
+  JOBS,
+  STARTER_JOBS,
+  WEAPON_TYPE_LABELS,
+} from '../data/jobs';
+import { ALL_SELECTABLE_PASSIVES_MAP, getSelectablePassiveEffectAtLevel } from '../data/jobSkills';
+import {
+  getAdvancementBranchById,
+  getTier2BranchesForJob,
+  getTier3BranchesForTier2,
+} from '../data/jobAdvancements';
+import {
+  BOSS_DROP_RATE_BONUS,
+  BUFF_POST_EXPIRY_COOLDOWN_MAJOR,
+  BUFF_POST_EXPIRY_COOLDOWN_MINOR,
+  CROSS_JOB_PASSIVE_MULT,
+  DEFAULT_STARTER_BAG_ID,
+  FALLBACK_BAG_SLOTS,
+  GATHER_STAMINA_COST_PCT,
+  INNATE_PASSIVE_EFFECTS,
+  InnatePassiveEffect,
+  LEVEL_UP_SKILL_POINTS,
+  LEVEL_UP_STAT_POINTS,
+  MAG_DMG_PER_INT,
+  MAX_BUFF_STACK_CAP_PCT,
+  MAX_ITEM_STACK,
+  MINI_BOSS_DROP_RATE_BONUS,
+  MONSTER_BASE_EXP_MULT,
+  MONSTER_JOB_EXP_MULT,
+  OUT_OF_BATTLE_MP_REGEN_CAP_RATIO,
+  QUEST_JOB_EXP_MULT,
+  RESOURCE_CHARGE_REGEN_MS,
+  SHIELD_BEARER_MOB_PROFILES,
+  STARTER_SKILL_POINTS,
+  STARTER_STAT_POINTS,
+  TIER_2_UNLOCK_LEVEL,
+  TIER_3_UNLOCK_LEVEL,
+  calcBaseCritAndCritDmg,
+  calcBoostedEnemyDef,
+  calcBoostedEnemyMaxHp,
+  calcEffectiveSkillStaminaCost,
+  calcEnemyDodgeChance,
+  calcMagicPowerFromStats,
+  calcMercenaryLevel,
+  calcMercenaryRentCost,
+  calcMercenaryUpgradeCost,
+  calcMobInnateBaseShield,
+  calcOutOfBattleMpRegen,
+  calcPhysicalPowerFromStats,
+  calcRequiredBaseExp,
+  calcRequiredJobExp,
+  calcSpeedStat,
+  calcVitDefense,
+  createEmptyStatAllocation,
+  getJobAdvancementRequirements,
+  getMaxHungerForJob,
+  getMaxThirstForJob,
+  getMobBehavior,
+  getResourceMaxChargesByTier,
+  isOreNodeKind,
+  rollOverworldBossRespawnDelayMs,
+  rollSoloEncounterAtkBonus,
+  scalePassiveEffect,
+} from '../data/balanceConfig';
+import {
+  createItemInstance,
+  getEffectiveItemStats,
+  ITEM_TEMPLATES,
+  RARITY_CONFIG,
+  rollCraftRarity,
+  rollRarity,
+} from '../data/items';
+import { getJobArmorIdsForLevel } from '../data/jobArmors';
 import { MONSTER_TEMPLATES } from '../data/monsters';
 import {
   applyDungeonFloor,
@@ -44,6 +123,7 @@ import {
   isTileWalkable,
   MAP_H,
   MAP_W,
+  seedProceduralRegionResources,
   spawnMonsterInstance,
   TOWN_SPAWN_X,
   TOWN_SPAWN_Y,
@@ -53,11 +133,16 @@ import { audio } from './audio';
 export const SAVE_STORAGE_KEY = 'kronik_valdris_save_v1';
 export const MAX_EQUIPPED_SKILLS = 6;
 export const MAX_EQUIPPED_PASSIVES = 4;
-export const MAX_PLAYER_LEVEL = 50;
+export const MAX_PLAYER_LEVEL = 60;
 
 export function getBaseNextExp(level: number): number {
   const lv = Math.max(1, Math.min(MAX_PLAYER_LEVEL, level));
-  return Math.round(100 + (lv - 1) * 60 + Math.pow(lv - 1, 2) * 32);
+  return calcRequiredBaseExp(lv);
+}
+
+export function getJobNextExp(jobLevel: number): number {
+  const lv = Math.max(1, Math.min(MAX_PLAYER_LEVEL, jobLevel));
+  return calcRequiredJobExp(lv);
 }
 
 export interface GameBundle {
@@ -69,6 +154,7 @@ export interface FxSink {
   floatText: (x: number, y: number, text: string, color: string, isCrit?: boolean) => void;
   vfx: (x: number, y: number, kind: VisualEffect['kind'], color: string, radius?: number) => void;
   shake: (intensity: number) => void;
+  onLevelUp?: (kind: 'base' | 'job', level: number, label: string, subtitle: string) => void;
 }
 
 export interface DerivedStats {
@@ -86,6 +172,9 @@ export interface DerivedStats {
   critDamagePct: number;
   dodgeChance: number;
   speed: number;
+  attackSpeedPenaltyPct: number;
+  heavyDefBonusPct: number;
+  armorTraits: string[];
   lifeStealPct: number;
   mpCostReductionPct: number;
   healPowerPct: number;
@@ -93,11 +182,19 @@ export interface DerivedStats {
   expBonusPct: number;
   flatHpRegen: number;
   flatMpRegen: number;
+  potionPowerPct: number;
   maxHp: number;
   maxMp: number;
   maxStamina: number;
+  maxHunger: number;
+  maxThirst: number;
   attackRange: number;
   weaponType?: WeaponType;
+  subWeaponName?: string;
+  subWeaponGuardRate: number;
+  subWeaponFollowUpChance: number;
+  subWeaponFollowUpMult: number;
+  subWeaponSpecial?: SubWeaponSpecial;
   affinityLabel: string;
   affinityStatus: 'optimal' | 'compatible' | 'penalty';
   gearPenalties: string[];
@@ -125,27 +222,153 @@ export function pushWorldFeed(world: WorldState, text: string) {
 
 export function hasPassive(player: PlayerState, jobId: JobId): boolean {
   // Active job signature passive activates once job level >= 5, OR if equipped in cross-class slots
-  if (player.activeJob === jobId && player.jobProgress[jobId].level >= 5) return true;
-  return player.equippedPassives.includes(jobId);
+  if (player.activeJob === jobId && (player.jobProgress[jobId]?.level || 1) >= 5) return true;
+  return (player.equippedPassives || []).includes(jobId);
 }
 
+export function getInnatePassiveMultiplier(player: PlayerState, jobId: JobId): number {
+  if (player.activeJob === jobId && (player.jobProgress[jobId]?.level || 1) >= 5) return 1.0;
+  if ((player.equippedPassives || []).includes(jobId)) {
+    return player.activeJob === jobId ? 1.0 : CROSS_JOB_PASSIVE_MULT;
+  }
+  return 0;
+}
+
+const STACKABLE_BUFF_TYPES: ReadonlySet<StatusEffectType> = new Set([
+  'buff_str',
+  'buff_def',
+  'buff_agi',
+  'buff_int',
+  'rage',
+]);
+
+/**
+ * Category-based Buff Stacking:
+ * - Same source category (e.g. two skills boosting STR) takes the highest value (no double-stacking).
+ * - Different source categories (e.g. Skill + Potion + Food + Party Aura) stack up to +50% cap!
+ */
 export function getStatusPower(statuses: ActiveStatus[], type: StatusEffectType): number {
-  const s = statuses.find((st) => st.type === type);
-  return s ? s.power : 0;
+  const matching = statuses.filter((st) => st.type === type && st.turns > 0);
+  if (matching.length === 0) return 0;
+  if (!STACKABLE_BUFF_TYPES.has(type)) {
+    return Math.max(...matching.map((m) => m.power));
+  }
+  const bySource = new Map<string, number>();
+  for (const st of matching) {
+    const src = st.source || 'skill';
+    bySource.set(src, Math.max(bySource.get(src) || 0, st.power));
+  }
+  let sum = 0;
+  bySource.forEach((v) => {
+    sum += v;
+  });
+  return Math.min(MAX_BUFF_STACK_CAP_PCT, sum);
 }
 
 export function hasStatus(statuses: ActiveStatus[], type: StatusEffectType): boolean {
-  return statuses.some((st) => st.type === type);
+  return statuses.some((st) => st.type === type && st.turns > 0);
 }
 
-export function applyStatus(statuses: ActiveStatus[], type: StatusEffectType, turns: number, power: number) {
+/**
+ * Single source of truth for real-time skill cooldowns & buff/debuff durations (in seconds).
+ */
+export function getSkillRealTimeCooldownSec(skill: SkillDef): number {
+  return Number(Math.max(2.0, (skill.cooldown || 2) * 2.4).toFixed(1));
+}
+
+export function getSkillRealTimeBuffSec(type: StatusEffectType, rawTurns: number): number {
+  if (type === 'stealth') return Math.max(8, Math.min(12, Math.round(rawTurns * 3)));
+  return Math.max(16, Math.min(36, Math.round(rawTurns * 5)));
+}
+
+export function getSkillRealTimeDebuffSec(type: StatusEffectType, rawTurns: number): number {
+  if (type === 'stun' || type === 'freeze') return Number(Math.max(1.5, rawTurns * 1.5).toFixed(1));
+  return Math.max(5, Math.min(15, Math.round(rawTurns * 3)));
+}
+
+export function formatRealTimeDuration(sec: number): string {
+  const safe = Math.max(0, sec);
+  if (safe >= 60) {
+    const mins = Math.floor(safe / 60);
+    const rem = Math.round(safe % 60);
+    return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+  }
+  return Number.isInteger(safe) ? `${safe}s` : `${safe.toFixed(1)}s`;
+}
+
+export function applyStatus(
+  statuses: ActiveStatus[],
+  type: StatusEffectType,
+  turns: number,
+  power: number,
+  source: BuffSource = 'skill',
+  sourceSkillId?: string
+) {
+  if (STACKABLE_BUFF_TYPES.has(type)) {
+    const existing = statuses.find((s) => s.type === type && (s.source || 'skill') === source);
+    if (existing) {
+      if (source === 'skill') {
+        // Recasting a skill buff resets it cleanly to the skill's base buff value & base duration
+        existing.power = power;
+        existing.turns = turns;
+        existing.sourceSkillId = sourceSkillId;
+      } else if (power >= existing.power) {
+        existing.power = power;
+        existing.turns = Math.max(existing.turns, turns);
+        if (sourceSkillId) existing.sourceSkillId = sourceSkillId;
+      } else {
+        existing.turns = Math.max(existing.turns, turns);
+      }
+      return;
+    }
+    statuses.push({ type, turns, power, source, sourceSkillId });
+    return;
+  }
+
   const existing = statuses.find((s) => s.type === type);
   if (existing) {
-    existing.turns = Math.max(existing.turns, turns);
-    existing.power = Math.max(existing.power, power);
+    if (source === 'skill' && (type === 'shield' || type === 'stealth')) {
+      // Recasting skill shield/stealth resets cleanly to base skill value & duration
+      existing.turns = turns;
+      existing.power = power;
+      existing.sourceSkillId = sourceSkillId;
+      existing.source = source;
+    } else {
+      existing.turns = Math.max(existing.turns, turns);
+      existing.power = Math.max(existing.power, power);
+      if (sourceSkillId) existing.sourceSkillId = sourceSkillId;
+      if (source) existing.source = source;
+    }
   } else {
-    statuses.push({ type, turns, power });
+    statuses.push({ type, turns, power, source, sourceSkillId });
   }
+}
+
+export function isBuffOnlySkill(skill: SkillDef): boolean {
+  return !!(skill.selfStatus && !skill.damageMult && !skill.healAmount && skill.special !== 'summon_skeleton');
+}
+
+export function getBuffSkillLockState(
+  player: PlayerState,
+  skill: SkillDef
+): { locked: boolean; reason?: 'active' | 'post_cooldown'; turnsLeft: number } {
+  if (!skill.selfStatus || skill.damageMult) {
+    return { locked: false, turnsLeft: 0 };
+  }
+  const activeMatch = player.statuses.find(
+    (s) =>
+      s.turns > 0 &&
+      (s.sourceSkillId === skill.id ||
+        (s.type === skill.selfStatus!.type && (s.source || 'skill') === 'skill'))
+  );
+  if (activeMatch) {
+    return { locked: true, reason: 'active', turnsLeft: activeMatch.turns };
+  }
+  const postCd = player.buffPostCooldowns?.[skill.id] || 0;
+  if (postCd > 0) {
+    return { locked: true, reason: 'post_cooldown', turnsLeft: postCd };
+  }
+  return { locked: false, turnsLeft: 0 };
 }
 
 // =========================================================================
@@ -162,21 +385,23 @@ export function getScaledPassiveEffects(
   passive: SelectablePassiveDef,
   level: number
 ): SelectablePassiveEffect {
-  const lv = Math.max(1, Math.min(passive.maxLevel || 10, level));
-  const maxLv = Math.max(2, passive.maxLevel || 10);
-  const out: SelectablePassiveEffect = {};
-  const keys = Object.keys(passive.effects) as (keyof SelectablePassiveEffect)[];
-  for (const k of keys) {
-    const v1 = passive.effects[k];
-    if (typeof v1 !== 'number') continue;
-    const vMax = passive.maxEffects?.[k] ?? v1;
-    out[k] = Math.round(v1 + ((vMax - v1) * (lv - 1)) / (maxLv - 1));
-  }
-  return out;
+  return getSelectablePassiveEffectAtLevel(passive, level);
 }
 
-export function getEquippedPassiveBonuses(player?: PlayerState): Required<SelectablePassiveEffect> {
-  const acc: Required<SelectablePassiveEffect> = {
+export interface CombinedPassiveBonuses extends Required<SelectablePassiveEffect> {
+  flatDef: number;
+  flatMaxHp: number;
+  flatMaxMp: number;
+  flatSpeed: number;
+  potionPowerPct: number;
+  craftBonusPct: number;
+  partyAuraPct: number;
+  lowHpAtkPct: number;
+  undeadBonusPct: number;
+}
+
+export function getEquippedPassiveBonuses(player?: PlayerState): CombinedPassiveBonuses {
+  const acc: CombinedPassiveBonuses = {
     atkPct: 0,
     magPct: 0,
     defPct: 0,
@@ -193,14 +418,19 @@ export function getEquippedPassiveBonuses(player?: PlayerState): Required<Select
     statusBonusPct: 0,
     flatHpRegen: 0,
     flatMpRegen: 0,
+    flatDef: 0,
+    flatMaxHp: 0,
+    flatMaxMp: 0,
+    flatSpeed: 0,
+    potionPowerPct: 0,
+    craftBonusPct: 0,
+    partyAuraPct: 0,
+    lowHpAtkPct: 0,
+    undeadBonusPct: 0,
   };
-  if (!player?.equippedPassiveIds) return acc;
-  for (const pid of player.equippedPassiveIds) {
-    const p = ALL_SELECTABLE_PASSIVES_MAP[pid];
-    if (!p) continue;
-    const lv = getPassiveLevel(player, pid);
-    if (lv <= 0) continue;
-    const ef = getScaledPassiveEffects(p, lv);
+  if (!player) return acc;
+
+  const addEffect = (ef: InnatePassiveEffect) => {
     if (ef.atkPct) acc.atkPct += ef.atkPct;
     if (ef.magPct) acc.magPct += ef.magPct;
     if (ef.defPct) acc.defPct += ef.defPct;
@@ -217,7 +447,40 @@ export function getEquippedPassiveBonuses(player?: PlayerState): Required<Select
     if (ef.statusBonusPct) acc.statusBonusPct += ef.statusBonusPct;
     if (ef.flatHpRegen) acc.flatHpRegen += ef.flatHpRegen;
     if (ef.flatMpRegen) acc.flatMpRegen += ef.flatMpRegen;
+    if (ef.flatDef) acc.flatDef += ef.flatDef;
+    if (ef.flatMaxHp) acc.flatMaxHp += ef.flatMaxHp;
+    if (ef.flatMaxMp) acc.flatMaxMp += ef.flatMaxMp;
+    if (ef.flatSpeed) acc.flatSpeed += ef.flatSpeed;
+    if (ef.potionPowerPct) acc.potionPowerPct += ef.potionPowerPct;
+    if (ef.craftBonusPct) acc.craftBonusPct += ef.craftBonusPct;
+    if (ef.partyAuraPct) acc.partyAuraPct += ef.partyAuraPct;
+    if (ef.lowHpAtkPct) acc.lowHpAtkPct += ef.lowHpAtkPct;
+    if (ef.undeadBonusPct) acc.undeadBonusPct += ef.undeadBonusPct;
+  };
+
+  // 1. Job-Locked Selectable Passives (ONLY active job's equipped passives apply)
+  for (const pid of player.equippedPassiveIds || []) {
+    const p = ALL_SELECTABLE_PASSIVES_MAP[pid];
+    if (!p || p.jobId !== player.activeJob) continue;
+    const lv = getPassiveLevel(player, pid);
+    if (lv <= 0) continue;
+    addEffect(getScaledPassiveEffects(p, lv));
   }
+
+  // 2. Signature / Innate Passives (100% for active job once JLv >= 5; 50% for cross-job inherited passives)
+  const appliedInnateJobs = new Set<JobId>();
+  if ((player.jobProgress?.[player.activeJob]?.level || 1) >= 5) {
+    appliedInnateJobs.add(player.activeJob);
+    addEffect(scalePassiveEffect(INNATE_PASSIVE_EFFECTS[player.activeJob], 1.0));
+  }
+  for (const inheritedJobId of player.equippedPassives || []) {
+    if (appliedInnateJobs.has(inheritedJobId)) continue;
+    if ((player.jobProgress?.[inheritedJobId]?.level || 1) < 5) continue;
+    appliedInnateJobs.add(inheritedJobId);
+    const mult = inheritedJobId === player.activeJob ? 1.0 : CROSS_JOB_PASSIVE_MULT;
+    addEffect(scalePassiveEffect(INNATE_PASSIVE_EFFECTS[inheritedJobId], mult));
+  }
+
   acc.mpCostReductionPct = Math.min(40, acc.mpCostReductionPct);
   return acc;
 }
@@ -244,12 +507,13 @@ export function getPassiveSummaryChips(ef: SelectablePassiveEffect): string[] {
 }
 
 export function formatStatusValue(type: StatusEffectType, power: number): string {
+  const half = Math.max(1, Math.round(power * 0.5));
   switch (type) {
-    case 'buff_str': return `ATK +${power}%`;
-    case 'buff_def': return `DEF +${power}%`;
-    case 'buff_int': return `MAG +${power}%`;
-    case 'buff_agi': return `AGI +${power}% / Dodge +${Math.round(power * 0.55)}%`;
-    case 'rage': return `Fury +${power}% ATK / -12% DEF`;
+    case 'buff_str': return `STR +${power}% / DEX +${half}%`;
+    case 'buff_def': return `VIT +${power}% / DEF +${Math.round(power * 0.45)}%`;
+    case 'buff_int': return `INT +${power}% / WIS +${half}%`;
+    case 'buff_agi': return `AGI +${power}% / DEX +${half}%`;
+    case 'rage': return `Rage STR +${power}% / -12% DEF`;
     case 'shield': return `Shield ${power} HP`;
     case 'armor_break': return `Sunder -${power}% DEF`;
     case 'curse': return `Curse -${power}% ATK/MAG`;
@@ -265,30 +529,65 @@ export function formatStatusValue(type: StatusEffectType, power: number): string
   }
 }
 
+export function formatDurationSec(sec: number): string {
+  const s = Math.max(0, Math.ceil(sec));
+  if (s >= 60) {
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return r > 0 ? `${m}m ${r}s` : `${m}m`;
+  }
+  return `${s}s`;
+}
+
+const BUFF_SOURCE_TAGS: Record<string, string> = {
+  skill: 'Skill',
+  potion: 'Potion',
+  food: 'Food',
+  party_aura: 'Aura',
+  party: 'Aura',
+};
+
 export function formatStatusBadge(st: ActiveStatus): string {
+  const dur = formatDurationSec(st.turns);
+  const srcTag =
+    STACKABLE_BUFF_TYPES.has(st.type) && st.source
+      ? ` [${BUFF_SOURCE_TAGS[st.source] || st.source}]`
+      : '';
   switch (st.type) {
-    case 'buff_str': return `ATK +${st.power}% (${st.turns}t)`;
-    case 'buff_def': return `DEF +${st.power}% (${st.turns}t)`;
-    case 'buff_int': return `MAG +${st.power}% (${st.turns}t)`;
-    case 'buff_agi': return `Dodge +${Math.round(st.power * 0.55)}% (${st.turns}t)`;
-    case 'rage': return `Fury +${st.power}% ATK (${st.turns}t)`;
-    case 'shield': return `Shield ${st.power} HP (${st.turns}t)`;
-    case 'armor_break': return `DEF -${st.power}% (${st.turns}t)`;
-    case 'curse': return `Curse -${st.power}% ATK (${st.turns}t)`;
-    case 'burn': return `Burn -${st.power}/t (${st.turns}t)`;
-    case 'poison': return `Poison -${st.power}/t (${st.turns}t)`;
-    case 'bleed': return `Bleed -${st.power}/t (${st.turns}t)`;
-    case 'stun': return `Stunned (${st.turns}t)`;
-    case 'freeze': return `Frozen (${st.turns}t)`;
-    case 'slow': return `Slow -15% (${st.turns}t)`;
-    case 'stealth': return `Stealth (${st.turns}t)`;
-    case 'taunt': return `Taunted (${st.turns}t)`;
-    case 'night_vision': return `Vision (${st.turns}t)`;
+    case 'buff_str': return `STR +${st.power}%${srcTag} (${dur})`;
+    case 'buff_def': return `VIT/DEF +${st.power}%${srcTag} (${dur})`;
+    case 'buff_int': return `INT +${st.power}%${srcTag} (${dur})`;
+    case 'buff_agi': return `AGI +${st.power}%${srcTag} (${dur})`;
+    case 'rage': return `Rage STR +${st.power}% (${dur})`;
+    case 'shield': return `Shield ${st.power} HP (${dur})`;
+    case 'armor_break': return `DEF -${st.power}% (${dur})`;
+    case 'curse': return `Curse -${st.power}% ATK (${dur})`;
+    case 'burn': return `Burn -${st.power} (${dur})`;
+    case 'poison': return `Poison -${st.power} (${dur})`;
+    case 'bleed': return `Bleed -${st.power} (${dur})`;
+    case 'stun': return `Stunned (${dur})`;
+    case 'freeze': return `Frozen (${dur})`;
+    case 'slow': return `Slow -${st.power || 18}% (${dur})`;
+    case 'stealth': return `Stealth (${dur})`;
+    case 'taunt': return `Taunted (${dur})`;
+    case 'night_vision': return `Vision (${dur})`;
   }
 }
 
 export function getSkillLevel(player: PlayerState, skillId: string): number {
   return player.skillLevels?.[skillId] || 0;
+}
+
+export function getSkillBaseOffenseStat(
+  skill: SkillDef,
+  derived: { atk: number; mag: number }
+): number {
+  const dt = skill.damageType || 'physical';
+  const stat = skill.scalingStat;
+  if (dt === 'physical') return derived.atk;
+  if (stat === 'str' || stat === 'dex' || stat === 'vit' || stat === 'agi') return derived.atk;
+  if (stat === 'luk') return Math.max(derived.atk, derived.mag);
+  return derived.mag;
 }
 
 export interface EffectiveSkillStats {
@@ -302,7 +601,9 @@ export interface EffectiveSkillStats {
   estimatedPower?: number;
   healAmount?: number;
   selfStatus?: { type: StatusEffectType; turns: number; power: number };
+  secondarySelfStatus?: { type: StatusEffectType; turns: number; power: number };
   statusApply?: { type: StatusEffectType; turns: number; power: number; chance: number };
+  secondaryStatusApply?: { type: StatusEffectType; turns: number; power: number; chance: number };
   summonBonus: number;
 }
 
@@ -313,25 +614,30 @@ export function getEffectiveSkill(skill: SkillDef, level: number, player?: Playe
   const derived = player ? getDerivedStats(player) : undefined;
   const scalingStat = skill.scalingStat;
   const scalingStatValue = scalingStat && derived ? derived[scalingStat] : 0;
+  const secondaryStat = skill.secondaryScalingStat;
+  const secondaryStatValue = secondaryStat && derived ? derived[secondaryStat] : 0;
   const ratio = skill.scalingRatio ?? 0.45;
 
   const rawMp = skill.mpCost + extra * (skill.mpPerLevel || 2);
+  const effectiveMpRed = derived ? derived.mpCostReductionPct : passives.mpCostReductionPct;
   const mpCost = rawMp > 0
-    ? Math.max(2, Math.round(rawMp * (1 - passives.mpCostReductionPct / 100)))
+    ? Math.max(2, Math.round(rawMp * (1 - effectiveMpRed / 100)))
     : 0;
 
   const damageMult = skill.damageMult
     ? Number((skill.damageMult + extra * (skill.dmgMultPerLevel || 0.1)).toFixed(2))
     : undefined;
 
-  const statFlatBonus = damageMult && scalingStatValue > 0
-    ? Math.round(scalingStatValue * ratio)
+  const statFlatBonus = damageMult
+    ? Math.round(
+        (scalingStatValue > 0 ? scalingStatValue * ratio : 0) +
+        (secondaryStatValue > 0 ? secondaryStatValue * ratio * 0.5 : 0)
+      )
     : 0;
 
   let estimatedPower: number | undefined;
   if (damageMult && derived) {
-    const isPhys = skill.damageType === 'physical';
-    const baseOff = isPhys ? derived.atk : derived.mag;
+    const baseOff = getSkillBaseOffenseStat(skill, derived);
     estimatedPower = Math.max(4, Math.round(baseOff * damageMult + statFlatBonus));
   }
 
@@ -339,42 +645,66 @@ export function getEffectiveSkill(skill: SkillDef, level: number, player?: Playe
   if (skill.healAmount) {
     const baseHeal = skill.healAmount + extra * (skill.healPerLevel || 6);
     const statHeal = scalingStatValue > 0 ? Math.round(scalingStatValue * Math.max(0.55, ratio)) : 0;
+    const magHeal =
+      derived && (scalingStat === 'wis' || scalingStat === 'int' || scalingStat === 'luk')
+        ? Math.round(derived.mag * 0.3)
+        : 0;
     const clericBonus = player && hasPassive(player, 'cleric') ? 1.15 : 1.0;
     const passiveHealMult = 1 + passives.healPowerPct / 100;
-    healAmount = Math.round((baseHeal + statHeal) * clericBonus * passiveHealMult);
+    healAmount = Math.round((baseHeal + statHeal + magHeal) * clericBonus * passiveHealMult);
   }
 
-  let selfStatus: { type: StatusEffectType; turns: number; power: number } | undefined;
-  if (skill.selfStatus) {
-    const baseP = skill.selfStatus.power + extra * (skill.powerPerLevel || 2);
+  const scaleSelfBuff = (
+    raw: { type: StatusEffectType; turns: number; power: number }
+  ): { type: StatusEffectType; turns: number; power: number } => {
+    const baseP = raw.power + extra * (skill.powerPerLevel || 2);
     let finalP = baseP;
-    if (skill.selfStatus.type === 'shield') {
-      finalP = Math.round(baseP + scalingStatValue * Math.max(1.4, ratio * 1.4));
-    } else if (['buff_str', 'buff_def', 'buff_int', 'buff_agi', 'rage'].includes(skill.selfStatus.type)) {
-      const statPctBoost = Math.round(scalingStatValue * ratio * 0.32);
-      finalP = Math.min(60, baseP + statPctBoost);
+    if (raw.type === 'shield') {
+      finalP = Math.round(baseP + scalingStatValue * Math.max(0.85, ratio * 0.95));
+    } else if (raw.type === 'buff_str' || raw.type === 'buff_int' || raw.type === 'rage') {
+      const tonedBase = Math.max(4, Math.round(baseP * 0.82));
+      const statPctBoost = Math.round(scalingStatValue * ratio * 0.12);
+      finalP = Math.min(26, tonedBase + statPctBoost);
+    } else if (raw.type === 'buff_def') {
+      const tonedBase = Math.max(5, Math.round(baseP * 0.82));
+      const statPctBoost = Math.round(scalingStatValue * ratio * 0.16);
+      finalP = Math.min(32, tonedBase + statPctBoost);
+    } else if (raw.type === 'buff_agi') {
+      const tonedBase = Math.max(4, Math.round(baseP * 0.72));
+      const statPctBoost = Math.round(scalingStatValue * ratio * 0.1);
+      finalP = Math.min(22, tonedBase + statPctBoost);
     }
-    const extraTurns = skill.selfStatus.type === 'stealth' ? 0 : Math.floor(extra / 4);
-    selfStatus = { ...skill.selfStatus, turns: skill.selfStatus.turns + extraTurns, power: finalP };
-  }
+    const extraTurns = raw.type === 'stealth' ? 0 : Math.floor(extra / 4);
+    return { ...raw, turns: raw.turns + extraTurns, power: finalP };
+  };
 
-  let statusApply: { type: StatusEffectType; turns: number; power: number; chance: number } | undefined;
-  if (skill.statusApply) {
-    const baseP = skill.statusApply.power + extra * (skill.powerPerLevel || 2);
+  const selfStatus = skill.selfStatus ? scaleSelfBuff(skill.selfStatus) : undefined;
+  const secondarySelfStatus = skill.secondarySelfStatus ? scaleSelfBuff(skill.secondarySelfStatus) : undefined;
+
+  const scaleDebuff = (
+    raw: { type: StatusEffectType; turns: number; power: number; chance: number }
+  ): { type: StatusEffectType; turns: number; power: number; chance: number } => {
+    const baseP = raw.power + extra * (skill.powerPerLevel || 2);
     let finalP = baseP;
-    if (skill.statusApply.type === 'armor_break' || skill.statusApply.type === 'curse') {
+    if (raw.type === 'armor_break' || raw.type === 'curse') {
       finalP = Math.min(45, baseP + Math.round(scalingStatValue * ratio * 0.28));
-    } else if (['burn', 'poison', 'bleed'].includes(skill.statusApply.type)) {
+    } else if (['burn', 'poison', 'bleed'].includes(raw.type)) {
       finalP = Math.round(baseP + scalingStatValue * ratio * 0.35);
     }
-    const chance = Math.min(0.95, Number((skill.statusApply.chance + passives.statusBonusPct / 100).toFixed(2)));
-    statusApply = { ...skill.statusApply, power: finalP, chance };
-  }
+    const normalizedBaseChance = raw.chance > 1 ? raw.chance / 100 : raw.chance;
+    const chance = Math.min(0.95, Number((normalizedBaseChance + passives.statusBonusPct / 100).toFixed(2)));
+    return { ...raw, power: finalP, chance };
+  };
+
+  const statusApply = skill.statusApply ? scaleDebuff(skill.statusApply) : undefined;
+  const secondaryStatusApply = skill.secondaryStatusApply ? scaleDebuff(skill.secondaryStatusApply) : undefined;
+
+  const staminaCost = calcEffectiveSkillStaminaCost(skill, rank);
 
   return {
     level: rank,
     mpCost,
-    staminaCost: skill.staminaCost,
+    staminaCost,
     damageMult,
     statFlatBonus,
     scalingStat,
@@ -382,7 +712,9 @@ export function getEffectiveSkill(skill: SkillDef, level: number, player?: Playe
     estimatedPower,
     healAmount,
     selfStatus,
+    secondarySelfStatus,
     statusApply,
+    secondaryStatusApply,
     summonBonus: extra * (skill.powerPerLevel || 5) + Math.round(scalingStatValue * 0.4),
   };
 }
@@ -426,11 +758,23 @@ export function canUpgradeSkill(
   return { canUpgrade: true, currentLevel, nextLevel: currentLevel + 1 };
 }
 
+export function getAllActiveJobSkills(player: PlayerState, jobId: JobId = player.activeJob): SkillDef[] {
+  const baseSkills = JOBS[jobId]?.skills || [];
+  const prof = player.jobData?.[jobId];
+  const t2 = getAdvancementBranchById(prof?.tier2BranchId);
+  const t3 = getAdvancementBranchById(prof?.tier3BranchId);
+  return [
+    ...baseSkills,
+    ...(t2 ? t2.bonusSkills : []),
+    ...(t3 ? t3.bonusSkills : []),
+  ];
+}
+
 export function ensureJobStarterSkill(player: PlayerState, jobId: JobId) {
   if (!player.skillLevels) player.skillLevels = {};
   if (!player.equippedSkillIds) player.equippedSkillIds = [];
+  const allSkills = getAllActiveJobSkills(player, jobId);
   const job = JOBS[jobId];
-  // Unlock Tier 1 Offense + Tier 1 Tactical starter skills so every newly switched job is immediately fun
   const tier1Skills = job.skills.filter((s) => s.treeTier === 1);
   const starterPicks = tier1Skills.length >= 2 ? tier1Skills.slice(0, 2) : job.skills.slice(0, 2);
   starterPicks.forEach((sk) => {
@@ -438,12 +782,11 @@ export function ensureJobStarterSkill(player: PlayerState, jobId: JobId) {
       player.skillLevels[sk.id] = 1;
     }
   });
-  // Ensure equippedSkillIds holds valid learned skills for this job
   const validJobEquipped = player.equippedSkillIds.filter(
-    (id) => job.skills.some((s) => s.id === id) && (player.skillLevels[id] || 0) > 0
+    (id) => allSkills.some((s) => s.id === id) && (player.skillLevels[id] || 0) > 0
   );
   if (validJobEquipped.length === 0) {
-    const learnedForJob = job.skills
+    const learnedForJob = allSkills
       .filter((s) => (player.skillLevels[s.id] || 0) > 0)
       .slice(0, MAX_EQUIPPED_SKILLS)
       .map((s) => s.id);
@@ -454,22 +797,22 @@ export function ensureJobStarterSkill(player: PlayerState, jobId: JobId) {
 }
 
 export function getEquippedBattleSkills(player: PlayerState): SkillDef[] {
-  const job = JOBS[player.activeJob];
+  const allSkills = getAllActiveJobSkills(player);
   const equippedIds = (player.equippedSkillIds || []).filter(
-    (id) => job.skills.some((s) => s.id === id) && (player.skillLevels?.[id] || 0) > 0
+    (id) => allSkills.some((s) => s.id === id) && (player.skillLevels?.[id] || 0) > 0
   );
   if (equippedIds.length > 0) {
     return equippedIds
       .slice(0, MAX_EQUIPPED_SKILLS)
-      .map((id) => job.skills.find((s) => s.id === id)!)
+      .map((id) => allSkills.find((s) => s.id === id)!)
       .filter(Boolean);
   }
-  return job.skills.filter((s) => (player.skillLevels?.[s.id] || 0) > 0).slice(0, MAX_EQUIPPED_SKILLS);
+  return allSkills.filter((s) => (player.skillLevels?.[s.id] || 0) > 0).slice(0, MAX_EQUIPPED_SKILLS);
 }
 
 export function toggleEquipSkill(player: PlayerState, skillId: string): { ok: boolean; msg: string } {
-  const job = JOBS[player.activeJob];
-  const skill = job.skills.find((s) => s.id === skillId);
+  const allSkills = getAllActiveJobSkills(player);
+  const skill = allSkills.find((s) => s.id === skillId);
   if (!skill || getSkillLevel(player, skillId) <= 0) {
     audio.error();
     return { ok: false, msg: 'Unlock this skill first before equipping it.' };
@@ -611,43 +954,91 @@ export function unlockSelectablePassive(
 export function checkGearRequirements(
   player: PlayerState,
   tpl: ItemTemplate
-): { ok: boolean; reqBaseLv: number; reqSkillLv: number; skillLabel: string; curSkillLv: number; reason?: string } {
+): {
+  ok: boolean;
+  baseLvOk: boolean;
+  skillLvOk: boolean;
+  jobOk: boolean;
+  reqBaseLv: number;
+  reqSkillLv: number;
+  skillLabel: string;
+  curBaseLv: number;
+  curSkillLv: number;
+  missingLabel: string;
+  reason?: string;
+} {
   const reqBaseLv = tpl.minLevel || 1;
   const reqSkillLv = tpl.requiredSkillLevel || 1;
   const isWeapon = tpl.category === 'weapon' && !!tpl.weaponType;
-  const skillLabel = isWeapon
-    ? `${tpl.weaponType!.toUpperCase()} Mastery`
-    : 'Job Lv';
+  const wTypeCap = tpl.weaponType
+    ? tpl.weaponType.charAt(0).toUpperCase() + tpl.weaponType.slice(1)
+    : '';
+  const skillLabel = isWeapon ? `${wTypeCap} M.` : 'JLv';
+  const curBaseLv = player.baseLevel || 1;
   const curSkillLv = isWeapon
     ? player.weaponMastery[tpl.weaponType!]?.level || 1
     : player.jobProgress[player.activeJob]?.level || 1;
 
-  if (player.baseLevel < reqBaseLv) {
-    return {
-      ok: false,
-      reqBaseLv,
-      reqSkillLv,
-      skillLabel,
-      curSkillLv,
-      reason: `Requires Base Lv.${reqBaseLv} (Current: Lv.${player.baseLevel})`,
-    };
+  const isArmorSlot = ['armor', 'helm', 'boots', 'accessory'].includes(tpl.category);
+  const armorAffCheck =
+    isArmorSlot && (tpl.recommendedJobs || (tpl.armorClass && tpl.armorClass !== 'all'))
+      ? getArmorAffinity(player.activeJob, tpl.armorClass, tpl.recommendedJobs)
+      : null;
+
+  const allowedJobOk = !tpl.allowedJobs || tpl.allowedJobs.length === 0 || tpl.allowedJobs.includes(player.activeJob);
+  const armorJobOk = !armorAffCheck || armorAffCheck.canEquip;
+  const jobOk = allowedJobOk && armorJobOk;
+  const baseLvOk = curBaseLv >= reqBaseLv;
+  const skillLvOk = reqSkillLv <= 1 || curSkillLv >= reqSkillLv;
+
+  const missingParts: string[] = [];
+  const reasons: string[] = [];
+
+  if (!allowedJobOk && tpl.allowedJobs) {
+    const allowedNames = tpl.allowedJobs.map((j) => JOBS[j]?.name || j).join(', ');
+    missingParts.push('Wrong Job');
+    reasons.push(`Class Restricted: Requires ${allowedNames}`);
+  } else if (!armorJobOk && armorAffCheck) {
+    missingParts.push('Wrong Job');
+    reasons.push(`Armor Restricted: Requires ${armorAffCheck.suitedLabel}`);
   }
-  if (curSkillLv < reqSkillLv) {
-    return {
-      ok: false,
-      reqBaseLv,
-      reqSkillLv,
-      skillLabel,
-      curSkillLv,
-      reason: `Requires ${skillLabel} Lv.${reqSkillLv} (Current: Lv.${curSkillLv})`,
-    };
+  if (!baseLvOk) {
+    missingParts.push(`Base Lv.${reqBaseLv}`);
+    reasons.push(`Requires Base Lv.${reqBaseLv} (Current: Lv.${curBaseLv})`);
   }
-  return { ok: true, reqBaseLv, reqSkillLv, skillLabel, curSkillLv };
+  if (!skillLvOk) {
+    const reqTxt = isWeapon ? `${wTypeCap} Mastery Lv.${reqSkillLv}` : `Job Lv.${reqSkillLv}`;
+    const curTxt = isWeapon ? `Lv.${curSkillLv}` : `JLv.${curSkillLv}`;
+    missingParts.push(isWeapon ? `${wTypeCap} M.${reqSkillLv}` : `JLv.${reqSkillLv}`);
+    reasons.push(`Requires ${reqTxt} (Current: ${curTxt})`);
+  }
+
+  return {
+    ok: jobOk && baseLvOk && skillLvOk,
+    baseLvOk,
+    skillLvOk,
+    jobOk,
+    reqBaseLv,
+    reqSkillLv,
+    skillLabel,
+    curBaseLv,
+    curSkillLv,
+    missingLabel: missingParts.join(' · '),
+    reason: reasons.length > 0 ? reasons.join(' & ') : undefined,
+  };
 }
 
 export function toggleEquipSelectablePassive(player: PlayerState, passiveId: string): { ok: boolean; msg: string } {
   const passive = ALL_SELECTABLE_PASSIVES_MAP[passiveId];
-  if (!passive || !(player.unlockedPassiveIds || []).includes(passiveId)) {
+  if (!passive) {
+    audio.error();
+    return { ok: false, msg: 'Passive not found.' };
+  }
+  if (passive.jobId !== player.activeJob) {
+    audio.error();
+    return { ok: false, msg: `Job-Locked: ${passive.name} can only be equipped as a ${JOBS[passive.jobId].name}.` };
+  }
+  if (!(player.unlockedPassiveIds || []).includes(passiveId)) {
     audio.error();
     return { ok: false, msg: 'Unlock this passive first.' };
   }
@@ -674,10 +1065,148 @@ export function toggleEquipSelectablePassive(player: PlayerState, passiveId: str
   return { ok: true, msg: `Equipped passive: ${passive.name}!` };
 }
 
+export function createFreshJobProfile(jobId: JobId): JobProfileState {
+  const job = JOBS[jobId];
+  const starterTier1 = job.skills.filter((s) => s.treeTier === 1).slice(0, 2);
+  const skillLevels: Record<string, number> = {};
+  starterTier1.forEach((s) => {
+    skillLevels[s.id] = 1;
+  });
+  return {
+    baseLevel: 1,
+    baseExp: 0,
+    baseNextExp: getBaseNextExp(1),
+    jobLevel: 1,
+    jobExp: 0,
+    jobNextExp: getJobNextExp(1),
+    statAllocation: createEmptyStatAllocation(),
+    statPoints: STARTER_STAT_POINTS,
+    skillPoints: STARTER_SKILL_POINTS,
+    skillLevels,
+    equippedSkillIds: starterTier1.map((s) => s.id),
+    unlockedPassiveIds: [],
+    passiveLevels: {},
+    equippedPassiveIds: [],
+    initialized: true,
+  };
+}
+
+export function computeStatsForJobProfile(jobId: JobId, profile: JobProfileState): Stats {
+  const base = JOBS[jobId].baseStats;
+  const alloc = profile.statAllocation || createEmptyStatAllocation();
+  const t2 = getAdvancementBranchById(profile.tier2BranchId);
+  const t3 = getAdvancementBranchById(profile.tier3BranchId);
+  const out: Stats = {
+    str: base.str + (alloc.str || 0) + (t2?.statBonuses.str || 0) + (t3?.statBonuses.str || 0),
+    dex: base.dex + (alloc.dex || 0) + (t2?.statBonuses.dex || 0) + (t3?.statBonuses.dex || 0),
+    int: base.int + (alloc.int || 0) + (t2?.statBonuses.int || 0) + (t3?.statBonuses.int || 0),
+    vit: base.vit + (alloc.vit || 0) + (t2?.statBonuses.vit || 0) + (t3?.statBonuses.vit || 0),
+    agi: base.agi + (alloc.agi || 0) + (t2?.statBonuses.agi || 0) + (t3?.statBonuses.agi || 0),
+    wis: base.wis + (alloc.wis || 0) + (t2?.statBonuses.wis || 0) + (t3?.statBonuses.wis || 0),
+    luk: base.luk + (alloc.luk || 0) + (t2?.statBonuses.luk || 0) + (t3?.statBonuses.luk || 0),
+  };
+  return out;
+}
+
+export function syncActiveJobToProfile(player: PlayerState) {
+  if (!player.jobData) player.jobData = {} as Record<JobId, JobProfileState>;
+  const jid = player.activeJob;
+  const existing = player.jobData[jid] || createFreshJobProfile(jid);
+  const base = JOBS[jid].baseStats;
+  const t2 = getAdvancementBranchById(existing.tier2BranchId);
+  const t3 = getAdvancementBranchById(existing.tier3BranchId);
+  const alloc: Stats = {
+    str: Math.max(0, player.stats.str - base.str - (t2?.statBonuses.str || 0) - (t3?.statBonuses.str || 0)),
+    dex: Math.max(0, player.stats.dex - base.dex - (t2?.statBonuses.dex || 0) - (t3?.statBonuses.dex || 0)),
+    int: Math.max(0, player.stats.int - base.int - (t2?.statBonuses.int || 0) - (t3?.statBonuses.int || 0)),
+    vit: Math.max(0, player.stats.vit - base.vit - (t2?.statBonuses.vit || 0) - (t3?.statBonuses.vit || 0)),
+    agi: Math.max(0, player.stats.agi - base.agi - (t2?.statBonuses.agi || 0) - (t3?.statBonuses.agi || 0)),
+    wis: Math.max(0, player.stats.wis - base.wis - (t2?.statBonuses.wis || 0) - (t3?.statBonuses.wis || 0)),
+    luk: Math.max(0, player.stats.luk - base.luk - (t2?.statBonuses.luk || 0) - (t3?.statBonuses.luk || 0)),
+  };
+  const jp = player.jobProgress[jid] || { level: 1, exp: 0, nextExp: getJobNextExp(1) };
+  player.jobData[jid] = {
+    ...existing,
+    baseLevel: player.baseLevel,
+    baseExp: player.baseExp,
+    baseNextExp: player.baseNextExp,
+    jobLevel: jp.level,
+    jobExp: jp.exp,
+    jobNextExp: jp.nextExp,
+    statAllocation: alloc,
+    statPoints: player.statPoints,
+    skillPoints: player.skillPoints,
+    skillLevels: { ...player.skillLevels },
+    equippedSkillIds: [...player.equippedSkillIds],
+    unlockedPassiveIds: [...player.unlockedPassiveIds],
+    passiveLevels: { ...player.passiveLevels },
+    equippedPassiveIds: [...player.equippedPassiveIds],
+    initialized: true,
+  };
+}
+
+export function previewJobSwitch(
+  player: PlayerState,
+  targetJobId: JobId
+): {
+  before: DerivedStats;
+  after: DerivedStats;
+  mainLevel: number;
+  targetBaseLevel: number;
+  targetJobLevel: number;
+  targetStatPoints: number;
+  targetSkillPoints: number;
+  isNewProfile: boolean;
+} {
+  const before = getDerivedStats(player);
+  const existing = player.jobData?.[targetJobId];
+  const isNewProfile = !existing?.initialized;
+  const targetProfile = existing?.initialized ? existing : createFreshJobProfile(targetJobId);
+
+  const mockEquipment = { ...player.equipment };
+  if (mockEquipment.subWeapon) {
+    const subTpl = ITEM_TEMPLATES[mockEquipment.subWeapon.templateId];
+    if (subTpl?.allowedJobs && !subTpl.allowedJobs.includes(targetJobId)) {
+      delete mockEquipment.subWeapon;
+    }
+  }
+
+  const simulatedPlayer: PlayerState = {
+    ...player,
+    activeJob: targetJobId,
+    baseLevel: targetProfile.baseLevel,
+    baseExp: targetProfile.baseExp,
+    baseNextExp: targetProfile.baseNextExp,
+    stats: computeStatsForJobProfile(targetJobId, targetProfile),
+    statPoints: targetProfile.statPoints,
+    skillPoints: targetProfile.skillPoints,
+    skillLevels: targetProfile.skillLevels,
+    equippedSkillIds: targetProfile.equippedSkillIds,
+    unlockedPassiveIds: targetProfile.unlockedPassiveIds,
+    passiveLevels: targetProfile.passiveLevels,
+    equippedPassiveIds: targetProfile.equippedPassiveIds,
+    equipment: mockEquipment,
+    maxHunger: getMaxHungerForJob(targetJobId),
+    maxThirst: getMaxThirstForJob(targetJobId),
+  };
+
+  const after = getDerivedStats(simulatedPlayer);
+  return {
+    before,
+    after,
+    mainLevel: player.mainLevel || player.baseLevel,
+    targetBaseLevel: targetProfile.baseLevel,
+    targetJobLevel: targetProfile.jobLevel,
+    targetStatPoints: targetProfile.statPoints,
+    targetSkillPoints: targetProfile.skillPoints,
+    isNewProfile,
+  };
+}
+
 export function canUnlockOrSwitchJob(
   player: PlayerState,
   targetJobId: JobId,
-  inSafeZone: boolean
+  atGuildMaster: boolean
 ): { ok: boolean; isUnlocked: boolean; cost: number; missingReasons: string[] } {
   const job = JOBS[targetJobId];
   const isUnlocked = (player.unlockedJobs || [player.activeJob]).includes(targetJobId);
@@ -688,12 +1217,13 @@ export function canUnlockOrSwitchJob(
   if (player.activeJob === targetJobId) {
     return { ok: false, isUnlocked: true, cost: 0, missingReasons: ['Currently Active'] };
   }
-  if (!inSafeZone) {
-    missingReasons.push('Visit Valdris Village (Safe Zone)');
+  if (!atGuildMaster) {
+    missingReasons.push('Speak with Commander Eldrin (Top-Right of Valdris Village)');
   }
   if (!isUnlocked) {
-    if (player.baseLevel < job.minBaseLevel) {
-      missingReasons.push(`Base Lv. ${job.minBaseLevel}+ (You: Lv.${player.baseLevel})`);
+    const effectiveLv = Math.max(player.mainLevel || 1, player.baseLevel);
+    if (effectiveLv < job.minBaseLevel) {
+      missingReasons.push(`Main Lv. ${job.minBaseLevel}+ (You: Lv.${effectiveLv})`);
     }
     if (job.requiredJobs && job.requiredJobs.length > 0) {
       for (const req of job.requiredJobs) {
@@ -719,14 +1249,18 @@ export function canUnlockOrSwitchJob(
 export function unlockOrSwitchJob(
   player: PlayerState,
   world: WorldState,
-  targetJobId: JobId
+  targetJobId: JobId,
+  viaGuildMaster = false
 ): { ok: boolean; msg: string } {
-  const region = world.regions[player.regionId];
-  const check = canUnlockOrSwitchJob(player, targetJobId, region.isSafeZone);
+  const atGuildMaster = viaGuildMaster && player.regionId === 'desa_awal';
+  const check = canUnlockOrSwitchJob(player, targetJobId, atGuildMaster);
   if (!check.ok) {
     audio.error();
     return { ok: false, msg: check.missingReasons[0] || 'Cannot change job.' };
   }
+
+  // 1. Save outgoing job's dedicated base level, stat allocation, skills & passives
+  syncActiveJobToProfile(player);
 
   const job = JOBS[targetJobId];
   player.gold -= check.cost;
@@ -735,9 +1269,63 @@ export function unlockOrSwitchJob(
   if (wasLocked) {
     player.unlockedJobs.push(targetJobId);
   }
+
+  // 2. Load target job's independent profile (or initialize fresh with 10 Stat Pts & 5 Skill Pts)
+  if (!player.jobData[targetJobId]?.initialized) {
+    player.jobData[targetJobId] = createFreshJobProfile(targetJobId);
+  }
+  const targetProf = player.jobData[targetJobId];
   player.activeJob = targetJobId;
-  player.equippedSkillIds = [];
+  player.baseLevel = targetProf.baseLevel;
+  player.baseExp = targetProf.baseExp;
+  player.baseNextExp = targetProf.baseNextExp;
+  player.jobProgress[targetJobId] = {
+    level: targetProf.jobLevel,
+    exp: targetProf.jobExp,
+    nextExp: targetProf.jobNextExp,
+  };
+  player.stats = computeStatsForJobProfile(targetJobId, targetProf);
+  player.statPoints = targetProf.statPoints;
+  player.skillPoints = targetProf.skillPoints;
+  player.skillLevels = { ...targetProf.skillLevels };
+  player.equippedSkillIds = [...targetProf.equippedSkillIds];
+  player.unlockedPassiveIds = [...targetProf.unlockedPassiveIds];
+  player.passiveLevels = { ...targetProf.passiveLevels };
+  player.equippedPassiveIds = [...targetProf.equippedPassiveIds];
+
+  // Unequip class-restricted Sub-Weapon & incompatible Armor cleanly back to inventory on job switch
+  if (player.equipment.subWeapon) {
+    const subTpl = ITEM_TEMPLATES[player.equipment.subWeapon.templateId];
+    if (subTpl?.allowedJobs && !subTpl.allowedJobs.includes(targetJobId)) {
+      player.inventory.push(player.equipment.subWeapon);
+      delete player.equipment.subWeapon;
+    }
+  }
+  (['armor', 'helm', 'boots', 'accessory'] as EquipSlot[]).forEach((eqSlot) => {
+    const eqInst = player.equipment[eqSlot];
+    if (!eqInst) return;
+    const eqTpl = ITEM_TEMPLATES[eqInst.templateId];
+    if (!eqTpl) return;
+    if (eqTpl.recommendedJobs || (eqTpl.armorClass && eqTpl.armorClass !== 'all')) {
+      const aCheck = getArmorAffinity(targetJobId, eqTpl.armorClass, eqTpl.recommendedJobs);
+      if (!aCheck.canEquip) {
+        player.inventory.push(eqInst);
+        delete player.equipment[eqSlot];
+      }
+    }
+  });
+
   ensureJobStarterSkill(player, targetJobId);
+
+  // Update Job-specific Max Hunger / Max Thirst proportionally
+  const oldMaxHunger = player.maxHunger || 100;
+  const oldMaxThirst = player.maxThirst || 100;
+  const newMaxHunger = getMaxHungerForJob(targetJobId);
+  const newMaxThirst = getMaxThirstForJob(targetJobId);
+  player.maxHunger = newMaxHunger;
+  player.maxThirst = newMaxThirst;
+  player.hunger = Math.min(newMaxHunger, Math.round((player.hunger / Math.max(1, oldMaxHunger)) * newMaxHunger));
+  player.thirst = Math.min(newMaxThirst, Math.round((player.thirst / Math.max(1, oldMaxThirst)) * newMaxThirst));
 
   const d = getDerivedStats(player);
   player.maxHp = d.maxHp;
@@ -748,9 +1336,310 @@ export function unlockOrSwitchJob(
 
   audio.levelUp();
   const msg = wasLocked
-    ? `Unlocked & switched to ${job.name} (${check.cost} Gold)!`
-    : `Switched class to ${job.name} (${check.cost} Gold).`;
+    ? `Unlocked & switched to ${job.name} (Job Base Lv.${player.baseLevel}, +${STARTER_STAT_POINTS} Stat Pts, +${STARTER_SKILL_POINTS} SP)!`
+    : `Switched to ${job.name} (Loaded Job Base Lv.${player.baseLevel} · JLv.${targetProf.jobLevel}).`;
   pushLog(world, `Guild: ${msg}`, 'system');
+  return { ok: true, msg };
+}
+
+export function getJobAdvancementStatus(
+  player: PlayerState,
+  tier: 2 | 3
+) {
+  const jobId = player.activeJob;
+  const prof = player.jobData?.[jobId];
+  const spec = getJobAdvancementRequirements(jobId, tier);
+  const requiredLevel = tier === 2 ? TIER_2_UNLOCK_LEVEL : TIER_3_UNLOCK_LEVEL;
+  const levelOk = player.baseLevel >= requiredLevel;
+  const prereqOk = tier === 2 ? !prof?.tier2BranchId : !!prof?.tier2BranchId && !prof?.tier3BranchId;
+  const trialPassed = tier === 2 ? !!prof?.tier2TrialPassed : !!prof?.tier3TrialPassed;
+  const discount = hasPassive(player, 'bard') ? 0.85 : 1.0;
+  const goldCost = Math.round(spec.goldCost * discount);
+  const goldOk = player.gold >= goldCost;
+  const items = spec.requiredItems.map((req) => {
+    const owned = countItem(player, req.itemId);
+    const tpl = ITEM_TEMPLATES[req.itemId];
+    return {
+      itemId: req.itemId,
+      name: tpl?.name || req.itemId,
+      required: req.qty,
+      owned,
+      ok: owned >= req.qty,
+    };
+  });
+  const allItemsOk = items.every((it) => it.ok);
+  const missingReasons: string[] = [];
+  if (!prereqOk) {
+    missingReasons.push(tier === 2 ? 'Tier 2 already awakened' : 'Must awaken Tier 2 first');
+  }
+  if (!levelOk) {
+    missingReasons.push(
+      tier === 2
+        ? `Requires Job Base Lv.${TIER_2_UNLOCK_LEVEL} (Current: Lv.${player.baseLevel})`
+        : 'Requires Secret Mastery Level (Lv. ???)'
+    );
+  }
+  if (!trialPassed) {
+    missingReasons.push(`Pass ${spec.trialExaminerTitle} Duel (${spec.trialExaminerName})`);
+  }
+  if (!goldOk) {
+    missingReasons.push(`Requires ${goldCost} Gold (Have ${player.gold}G)`);
+  }
+  items.forEach((it) => {
+    if (!it.ok) missingReasons.push(`Needs ${it.required}x ${it.name} (Have ${it.owned})`);
+  });
+
+  return {
+    spec,
+    goldCost,
+    requiredLevel,
+    levelOk,
+    prereqOk,
+    trialPassed,
+    goldOk,
+    items,
+    allItemsOk,
+    canStartTrial: prereqOk && levelOk && !trialPassed,
+    canAdvance: prereqOk && levelOk && trialPassed && goldOk && allItemsOk,
+    missingReasons,
+  };
+}
+
+/**
+ * Starts an official Guild Promotion / Ascension Trial combat exam against the Examiner.
+ * Defeating the examiner unlocks Tier 2 or Tier 3 evolution; losing safely returns you to town.
+ */
+export function createGuildTrialEncounter(
+  player: PlayerState,
+  world: WorldState,
+  tier: 2 | 3
+): { ok: boolean; msg: string; encounter?: BattleEncounter } {
+  if (player.regionId !== 'desa_awal') {
+    audio.error();
+    return { ok: false, msg: 'Speak with Commander Eldrin in Valdris Village to begin a Guild Trial.' };
+  }
+  const st = getJobAdvancementStatus(player, tier);
+  if (!st.prereqOk) {
+    audio.error();
+    return { ok: false, msg: tier === 2 ? 'Tier 2 already awakened for this Job.' : 'Awaken Tier 2 first.' };
+  }
+  if (!st.levelOk) {
+    audio.error();
+    return {
+      ok: false,
+      msg: tier === 2
+        ? `Requires Job Base Lv.${TIER_2_UNLOCK_LEVEL} to challenge the Tier 2 Promotion Exam.`
+        : 'You are not yet ready for the Secret Tier 3 Ascension Trial.',
+    };
+  }
+  if (st.trialPassed) {
+    return { ok: false, msg: `You have already passed the Tier ${tier} Trial for ${JOBS[player.activeJob].name}!` };
+  }
+
+  const spec = st.spec;
+  const lv = spec.trialExaminerLevel;
+  const maxHp = tier === 2 ? 780 + lv * 18 : 1650 + lv * 26;
+  const atk = tier === 2 ? 48 + Math.round(lv * 1.35) : 78 + Math.round(lv * 1.6);
+  const def = tier === 2 ? 26 + Math.round(lv * 0.7) : 44 + Math.round(lv * 0.85);
+  const shield = Math.round(maxHp * (tier === 2 ? 0.1 : 0.14));
+
+  const examiner: MonsterEntity = {
+    id: `guild_trial_${tier}_${Date.now()}`,
+    templateId: tier === 2 ? 'guild_trial_t2' : 'guild_trial_t3',
+    name: `${spec.trialExaminerName} (${tier === 2 ? 'Tier 2 Exam' : 'Tier 3 Exam'})`,
+    spriteKey: spec.trialExaminerSprite,
+    x: player.x,
+    y: player.y,
+    vx: 0,
+    vy: 0,
+    level: lv,
+    tier: 'boss',
+    ai: 'boss',
+    hp: maxHp,
+    maxHp,
+    shield,
+    maxShield: shield,
+    atk,
+    mag: Math.round(atk * 0.7),
+    def,
+    agi: tier === 2 ? 22 : 30,
+    range: 1,
+    statuses: [],
+    alerted: true,
+    skillCooldown: 0,
+    hitFlash: 0,
+    homeX: player.x,
+    homeY: player.y,
+  };
+
+  const encounter: BattleEncounter = {
+    id: `battle_trial_${tier}_${Date.now()}`,
+    regionId: 'desa_awal',
+    enemies: [examiner],
+    initialEnemyCount: 1,
+    selectedEnemyId: examiner.id,
+    round: 1,
+    isGuarding: false,
+    phase: 'player_turn',
+    swiftGauge: 0,
+    guildTrial: {
+      jobId: player.activeJob,
+      tier,
+      examinerName: spec.trialExaminerName,
+    },
+    status: 'active',
+    log: [
+      makeBattleLog(
+        `GUILD TRIAL BEGINS! Defeat ${spec.trialExaminerName} to pass the ${JOBS[player.activeJob].name} Tier ${tier} Exam!`,
+        'system'
+      ),
+      makeBattleLog(
+        'Safe Guild Rules: Falling in a Trial will NOT cause Game Over or Gold loss.',
+        'system'
+      ),
+    ],
+  };
+
+  pushLog(world, `Entered ${JOBS[player.activeJob].name} Tier ${tier} Promotion Trial against ${spec.trialExaminerName}!`, 'combat');
+  return { ok: true, msg: `Trial against ${spec.trialExaminerName} started!`, encounter };
+}
+
+/**
+ * Evolves the active job into a Tier 2 (Lv. 40) or Secret Tier 3 (Lv. 60) advancement branch.
+ * Requires talking to Commander Eldrin (Guild Master), passing the Trial Exam, paying the Gold Fee,
+ * and supplying the required materials. Automatically refunds 100% of Stat & Skill Points!
+ */
+export function advanceJobTier(
+  player: PlayerState,
+  world: WorldState,
+  tier: 2 | 3,
+  branchId: string,
+  viaGuildMaster = false
+): { ok: boolean; msg: string } {
+  syncActiveJobToProfile(player);
+  if (!viaGuildMaster || player.regionId !== 'desa_awal') {
+    audio.error();
+    return {
+      ok: false,
+      msg: 'Speak with Commander Eldrin (Top-Right of Valdris Village) to complete Job Advancement.',
+    };
+  }
+  const jobId = player.activeJob;
+  const prof = player.jobData[jobId];
+  const branch = getAdvancementBranchById(branchId);
+  if (!branch || branch.parentJobId !== jobId || branch.tier !== tier) {
+    audio.error();
+    return { ok: false, msg: 'Invalid job advancement branch.' };
+  }
+
+  const st = getJobAdvancementStatus(player, tier);
+  if (tier === 2) {
+    if (prof.tier2BranchId) {
+      audio.error();
+      return { ok: false, msg: 'Already evolved into a Tier 2 specialization for this job.' };
+    }
+    if (!st.levelOk) {
+      audio.error();
+      return { ok: false, msg: `Requires Job Base Lv. ${TIER_2_UNLOCK_LEVEL} (Current: Lv. ${player.baseLevel}).` };
+    }
+  } else {
+    if (!prof.tier2BranchId) {
+      audio.error();
+      return { ok: false, msg: 'Must complete Tier 2 advancement first.' };
+    }
+    if (prof.tier3BranchId) {
+      audio.error();
+      return { ok: false, msg: 'Already evolved into a Tier 3 specialization for this job.' };
+    }
+    if (branch.parentTier2Id !== prof.tier2BranchId) {
+      audio.error();
+      return { ok: false, msg: 'This Tier 3 branch belongs to a different Tier 2 specialization.' };
+    }
+    if (!st.levelOk) {
+      audio.error();
+      return { ok: false, msg: 'Hidden evolution requirement not yet met.' };
+    }
+  }
+
+  if (!st.trialPassed) {
+    audio.error();
+    return { ok: false, msg: `You must first pass the Tier ${tier} Promotion Trial against ${st.spec.trialExaminerName}!` };
+  }
+  if (!st.goldOk) {
+    audio.error();
+    return { ok: false, msg: `Not enough Gold! Requires ${st.goldCost} Gold (Have ${player.gold}G).` };
+  }
+  if (!st.allItemsOk) {
+    const missing = st.items.find((i) => !i.ok);
+    audio.error();
+    return {
+      ok: false,
+      msg: missing ? `Missing required item: ${missing.required}x ${missing.name} (Have ${missing.owned}).` : 'Missing required advancement materials.',
+    };
+  }
+
+  // Deduct Gold Fee & Required Materials
+  player.gold -= st.goldCost;
+  st.items.forEach((it) => {
+    removeItemByTemplate(player, it.itemId, it.required);
+  });
+
+  if (tier === 2) {
+    prof.tier2BranchId = branchId;
+  } else {
+    prof.tier3BranchId = branchId;
+  }
+
+  // AUTO-RESET 100% OF STAT POINTS & SKILL POINTS ON EVOLUTION
+  const alloc = prof.statAllocation || createEmptyStatAllocation();
+  const refundedStatPts =
+    (alloc.str || 0) + (alloc.dex || 0) + (alloc.int || 0) + (alloc.vit || 0) +
+    (alloc.agi || 0) + (alloc.wis || 0) + (alloc.luk || 0);
+  prof.statAllocation = createEmptyStatAllocation();
+  player.statPoints += refundedStatPts;
+
+  // Refund all spent Skill Points (keep 2 starter skills at Lv.1 + newly granted branch skills at Lv.1)
+  const starterIds = new Set(JOBS[jobId].skills.filter((s) => s.treeTier === 1).slice(0, 2).map((s) => s.id));
+  let refundedSp = 0;
+  Object.entries(player.skillLevels || {}).forEach(([sid, lv]) => {
+    const isAdvSkill = branch.bonusSkills.some((bs) => bs.id === sid);
+    if (isAdvSkill) return;
+    const baseKeep = starterIds.has(sid) ? 1 : 0;
+    if (lv > baseKeep) refundedSp += lv - baseKeep;
+  });
+  Object.values(player.passiveLevels || {}).forEach((plv) => {
+    if (plv > 0) refundedSp += plv;
+  });
+
+  const resetSkillLevels: Record<string, number> = {};
+  starterIds.forEach((sid) => {
+    resetSkillLevels[sid] = 1;
+  });
+  const t2Branch = getAdvancementBranchById(prof.tier2BranchId);
+  const t3Branch = getAdvancementBranchById(prof.tier3BranchId);
+  [...(t2Branch?.bonusSkills || []), ...(t3Branch?.bonusSkills || [])].forEach((bs) => {
+    resetSkillLevels[bs.id] = 1;
+  });
+
+  player.skillPoints += refundedSp;
+  player.skillLevels = resetSkillLevels;
+  player.unlockedPassiveIds = [];
+  player.passiveLevels = {};
+  player.equippedPassiveIds = [];
+  player.equippedSkillIds = Object.keys(resetSkillLevels).slice(0, MAX_EQUIPPED_SKILLS);
+  player.stats = computeStatsForJobProfile(jobId, prof);
+
+  syncActiveJobToProfile(player);
+  const d = getDerivedStats(player);
+  player.maxHp = d.maxHp;
+  player.maxMp = d.maxMp;
+  player.maxStamina = d.maxStamina;
+  player.hp = player.maxHp;
+  player.mp = player.maxMp;
+
+  audio.baseLevelUp();
+  const msg = `Ascended to Tier ${tier}: ${branch.name}! Auto-refunded ${refundedStatPts} Stat Points & ${refundedSp} Skill Points!`;
+  pushLog(world, `Guild Ascension: ${msg}`, 'system');
   return { ok: true, msg };
 }
 
@@ -763,6 +1652,7 @@ export function allocatePlayerStat(player: PlayerState, stat: StatKey): { ok: bo
   const prevDerived = getDerivedStats(player);
   player.statPoints -= 1;
   player.stats[stat] += gain;
+  syncActiveJobToProfile(player);
   const nextDerived = getDerivedStats(player);
   player.maxHp = nextDerived.maxHp;
   player.maxMp = nextDerived.maxMp;
@@ -778,7 +1668,7 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
   const s = { ...player.stats };
   const passives = getEquippedPassiveBonuses(player);
 
-  // Percentage status buff powers
+  // Category-stacked percentage status buff powers (capped at +50% across sources)
   const strBuffPct = getStatusPower(player.statuses, 'buff_str');
   const defBuffPct = getStatusPower(player.statuses, 'buff_def');
   const intBuffPct = getStatusPower(player.statuses, 'buff_int');
@@ -787,12 +1677,30 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
   const cursePct = getStatusPower(player.statuses, 'curse');
   const sunderPct = getStatusPower(player.statuses, 'armor_break');
 
+  // Temporary status buffs directly boost stats (never mutates player.stats permanently!)
+  if (strBuffPct > 0) {
+    s.str += Math.max(2, Math.round(s.str * (strBuffPct / 100)));
+    s.dex += Math.max(1, Math.round(s.dex * ((strBuffPct * 0.5) / 100)));
+  }
+  if (intBuffPct > 0) {
+    s.int += Math.max(2, Math.round(s.int * (intBuffPct / 100)));
+    s.wis += Math.max(1, Math.round(s.wis * ((intBuffPct * 0.5) / 100)));
+  }
   if (agiBuffPct > 0) {
-    s.agi = Math.round(s.agi * (1 + agiBuffPct / 100));
+    s.agi += Math.max(2, Math.round(s.agi * (agiBuffPct / 100)));
+    s.dex += Math.max(1, Math.round(s.dex * ((agiBuffPct * 0.5) / 100)));
+  }
+  if (defBuffPct > 0) {
+    s.vit += Math.max(2, Math.round(s.vit * (defBuffPct / 100)));
+  }
+  if (ragePct > 0) {
+    s.str += Math.max(2, Math.round(s.str * (ragePct / 100)));
   }
 
-  const isHungry = player.hunger < 25;
-  const isThirsty = player.thirst < 25;
+  const maxHunger = player.maxHunger || getMaxHungerForJob(player.activeJob);
+  const maxThirst = player.maxThirst || getMaxThirstForJob(player.activeJob);
+  const isHungry = player.hunger < maxHunger * 0.22;
+  const isThirsty = player.thirst < maxThirst * 0.22;
 
   let equipAtk = 0;
   let equipMag = 0;
@@ -802,35 +1710,55 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
   let equipHp = 0;
   let equipMp = 0;
   let armorDodgePenalty = 0;
+  let heavyPieceCount = 0;
+  let mediumPieceCount = 0;
+  let lightPieceCount = 0;
   const gearPenalties: string[] = [];
 
   (Object.entries(player.equipment) as [EquipSlot, ItemInstance | undefined][]).forEach(([slot, inst]) => {
     if (!inst) return;
     const tpl = ITEM_TEMPLATES[inst.templateId];
     if (!tpl) return;
-    let pieceDef = (tpl.def || 0) + inst.bonusDef;
+    const effItem = getEffectiveItemStats(inst);
+    const effectMult = 1.0;
 
-    if (slot !== 'weapon' && tpl.armorClass) {
-      const armAff = getArmorAffinity(player.activeJob, tpl.armorClass);
-      if (armAff.status === 'penalty') {
-        pieceDef = Math.round(pieceDef * armAff.defMultiplier);
-        armorDodgePenalty += armAff.dodgePenalty;
-        gearPenalties.push(`${inst.name}: ${armAff.label}`);
-      }
+    if (slot !== 'weapon' && slot !== 'subWeapon' && slot !== 'bag' && tpl.armorClass) {
+      if (tpl.armorClass === 'heavy') heavyPieceCount += 1;
+      else if (tpl.armorClass === 'medium') mediumPieceCount += 1;
+      else if (tpl.armorClass === 'light') lightPieceCount += 1;
     }
 
-    equipAtk += (tpl.atk || 0) + inst.bonusAtk;
-    equipMag += (tpl.mag || 0) + inst.bonusMag;
-    equipDef += pieceDef;
-    equipCrit += (tpl.crit || 0) + inst.bonusCrit;
-    equipCritDmg += (tpl.critDmg ?? tpl.crit ?? 0) + (inst.bonusCritDmg ?? inst.bonusCrit ?? 0);
-    equipHp += (tpl.maxHp || 0) + (inst.bonusMaxHp || 0);
-    equipMp += (tpl.maxMp || 0) + (inst.bonusMaxMp || 0);
-    inst.affixes.forEach((af) => {
-      equipHp += af.maxHp || 0;
-      equipMp += af.maxMp || 0;
-    });
+    equipAtk += Math.round(effItem.atk * effectMult);
+    equipMag += Math.round(effItem.mag * effectMult);
+    equipDef += Math.round(effItem.def * effectMult);
+    equipCrit += Math.round(effItem.crit * effectMult);
+    equipCritDmg += Math.round(effItem.critDmg * effectMult);
+    equipHp += Math.round(effItem.maxHp * effectMult);
+    equipMp += Math.round(effItem.maxMp * effectMult);
   });
+
+  // Distinct Armor Category Effects:
+  // - Heavy Armor: +5% DEF, -5% to -9% Attack Speed (5% 1pc / 7% 2pc / 9% 3pc)
+  // - Medium Armor: +3% Dodge, +2 Speed
+  // - Light Armor: +6% Max MP, -5% Skill MP Cost
+  const heavyDefBonusPct = heavyPieceCount > 0 ? 5 : 0;
+  const attackSpeedPenaltyPct =
+    heavyPieceCount === 0 ? 0 : Math.min(9, 5 + (heavyPieceCount - 1) * 2);
+  const mediumDodgeBonus = mediumPieceCount > 0 ? 3 : 0;
+  const mediumSpeedBonus = mediumPieceCount > 0 ? 2 : 0;
+  const lightMaxMpBonusPct = lightPieceCount > 0 ? 6 : 0;
+  const lightMpCostRedPct = lightPieceCount > 0 ? 5 : 0;
+
+  const armorTraits: string[] = [];
+  if (heavyPieceCount > 0) {
+    armorTraits.push(`Heavy Armor: +${heavyDefBonusPct}% DEF · -${attackSpeedPenaltyPct}% Atk Spd`);
+  }
+  if (mediumPieceCount > 0) {
+    armorTraits.push(`Medium Armor: +${mediumDodgeBonus}% Dodge · +${mediumSpeedBonus} SPD`);
+  }
+  if (lightPieceCount > 0) {
+    armorTraits.push(`Light Armor: +${lightMaxMpBonusPct}% Max MP · -${lightMpCostRedPct}% MP Cost`);
+  }
 
   const weaponInst = player.equipment.weapon;
   const weaponTpl = weaponInst ? ITEM_TEMPLATES[weaponInst.templateId] : undefined;
@@ -842,44 +1770,57 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
   const masteryLv = weaponType ? player.weaponMastery[weaponType]?.level || 1 : 1;
   const masteryMult = 1 + (masteryLv - 1) * 0.055;
 
+  const subInst = player.equipment.subWeapon;
+  const subTpl = subInst ? ITEM_TEMPLATES[subInst.templateId] : undefined;
+
   const lv = player.baseLevel;
-  const physOffStat =
-    weaponType === 'bow' || weaponType === 'dagger'
-      ? Math.max(s.str, s.dex * 0.9)
-      : s.str;
-  let atk = Math.round((3 + lv * 1.45 + physOffStat * 1.35 + equipAtk) * affinity.multiplier * masteryMult);
+  // Centralized Stat Scaling: +2 Physical DMG per 1 STR, +3 Magic DMG per 1 INT, +1 DEF per 2 VIT
+  const dexPhysWeapon =
+    weaponType === 'bow' ||
+    weaponType === 'hand_crossbow' ||
+    weaponType === 'dagger' ||
+    weaponType === 'rapier' ||
+    weaponType === 'katana';
+  const physBaseFromStats = dexPhysWeapon
+    ? Math.max(calcPhysicalPowerFromStats(s.str, s.dex), Math.round(s.dex * 1.85 + s.str * 0.5))
+    : calcPhysicalPowerFromStats(s.str, s.dex);
+
+  const isMagicScalingWeapon =
+    weaponType === 'staff' ||
+    weaponType === 'wand' ||
+    weaponType === 'grimoire' ||
+    weaponType === 'scythe' ||
+    weaponType === 'mace' ||
+    weaponType === 'lute';
+
+  let atk = Math.round((4 + lv * 1.5 + physBaseFromStats + equipAtk) * affinity.multiplier * masteryMult);
+  const magicWeaponMult = isMagicScalingWeapon
+    ? affinity.multiplier * masteryMult
+    : affinity.status === 'penalty'
+      ? 0.85
+      : 1;
+  const baseGearMag =
+    (3 + lv * 1.5 + Math.floor(s.wis * 0.5) + equipMag) * magicWeaponMult;
+  // Exact +3 Magic Attack per 1 INT (never inflated to +4 by weapon affinity or passive % stacking)
+  const intMagBonus = s.int * MAG_DMG_PER_INT;
   let mag = Math.round(
-    (2 + lv * 1.45 + s.int * 1.32 + s.wis * 0.42 + equipMag) *
-      (weaponType === 'staff' || weaponType === 'grimoire' || weaponType === 'mace' || weaponType === 'lute'
-        ? affinity.multiplier * masteryMult
-        : affinity.status === 'penalty'
-          ? 0.85
-          : 1)
+    baseGearMag * (1 + (passives.magPct || 0) / 100) + intMagBonus
   );
-  const jobBaseDef = JOBS[player.activeJob]?.baseDef ?? 3;
-  let def = Math.round(4 + jobBaseDef + lv * 0.95 + Math.floor(s.vit / 5) + equipDef);
+  const jobBaseDef = JOBS[player.activeJob]?.baseDef ?? 4;
+  let def = Math.round(4 + jobBaseDef + lv * 0.95 + calcVitDefense(s.vit) + equipDef + passives.flatDef);
 
-  // Cross-class signature passives
-  if (hasPassive(player, 'knight')) def += 4;
-  if (hasPassive(player, 'blacksmith') && (weaponType === 'hammer' || weaponType === 'axe' || weaponType === 'mace')) {
-    atk += 3;
+  // Single-source-of-truth Passive % & conditional multipliers (already accounts for 50% cross-job cut)
+  if (passives.lowHpAtkPct && player.hp < player.maxHp * 0.5) {
+    atk = Math.round(atk * (1 + passives.lowHpAtkPct / 100));
   }
-  if (hasPassive(player, 'mage')) mag = Math.round(mag * 1.1);
-  if (hasPassive(player, 'berserker') && player.hp < player.maxHp * 0.5) {
-    atk = Math.round(atk * 1.15);
-  }
-
-  // Selectable passive % multipliers
   if (passives.atkPct) atk = Math.round(atk * (1 + passives.atkPct / 100));
-  if (passives.magPct) mag = Math.round(mag * (1 + passives.magPct / 100));
   if (passives.defPct) def = Math.round(def * (1 + passives.defPct / 100));
+  if (heavyDefBonusPct > 0) def = Math.round(def * (1 + heavyDefBonusPct / 100));
 
-  // Active status % buffs & debuffs
-  if (strBuffPct > 0) atk = Math.round(atk * (1 + strBuffPct / 100));
-  if (intBuffPct > 0) mag = Math.round(mag * (1 + intBuffPct / 100));
-  if (defBuffPct > 0) def = Math.round(def * (1 + defBuffPct / 100));
+  // Secondary modest multipliers (primary buff impact now flows directly through temporary STR/INT/VIT/AGI/DEX/WIS stats above!)
+  if (defBuffPct > 0) def = Math.round(def * (1 + (defBuffPct * 0.45) / 100));
   if (ragePct > 0) {
-    atk = Math.round(atk * (1 + ragePct / 100));
+    atk = Math.round(atk * (1 + (ragePct * 0.3) / 100));
     def = Math.round(def * 0.88);
   }
   if (cursePct > 0) {
@@ -894,38 +1835,37 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
   if (isHungry) atk = Math.round(atk * 0.85);
   if (isThirsty) mag = Math.round(mag * 0.85);
 
-  const statCrit = Math.max(0, (s.dex - 6) * 0.55) + Math.max(0, (s.luk - 6) * 0.6);
+  // Crit Rate & Crit DMG (Crit-focused jobs: 20 DEX/15 LUK per 1% CR, 25 DEX/20 LUK per 1% CD; Others: +10 per step)
+  const baseCritObj = calcBaseCritAndCritDmg(player.activeJob, s.dex, s.luk);
   let critChance =
-    statCrit + equipCrit + (masteryLv - 1) * 1.5 - affinity.critPenalty + passives.critChance;
-  if (hasPassive(player, 'ranger')) critChance += 8;
-  critChance = Math.max(0, Math.min(65, Math.round(critChance)));
+    baseCritObj.critChance + equipCrit + (masteryLv - 1) * 1.2 - affinity.critPenalty + passives.critChance;
+  critChance = Math.max(0, Math.min(75, Math.round(critChance)));
 
-  // Flat base Crit DMG = 125% (+25% over normal hit), scaling from DEX/LUK, Mastery, Gear & Passives at the same rate as Crit Rate
   const critDamagePct = Math.max(
     125,
-    Math.round(
-      125 +
-        statCrit +
-        equipCritDmg +
-        (masteryLv - 1) * 1.5 +
-        (hasPassive(player, 'rogue') ? 10 : 0) +
-        passives.critDamagePct
-    )
+    Math.round(baseCritObj.critDmgPct + equipCritDmg + (masteryLv - 1) * 1.5 + passives.critDamagePct)
   );
 
-  const statDodge = Math.max(0, (s.agi - 5) * 0.5) + Math.max(0, (s.luk - 7) * 0.2);
-  const agiDodgeBonus = agiBuffPct > 0 ? Math.round(agiBuffPct * 0.45) : 0;
+  const statDodge = Math.max(0, (s.agi - 4) * 0.5) + Math.max(0, (s.luk - 6) * 0.18);
+  const agiDodgeBonus = agiBuffPct > 0 ? Math.round(agiBuffPct * 0.08) : 0;
   const dodgeChance = Math.max(
     0,
-    Math.min(38, Math.round(statDodge - armorDodgePenalty + passives.dodgeChance + agiDodgeBonus))
+    Math.min(35, Math.round(statDodge - armorDodgePenalty + mediumDodgeBonus + passives.dodgeChance + agiDodgeBonus))
   );
-  // Base Speed = 10, +1 Speed per 10 AGI (modest turn speed scaling for Swift Turn Gauge)
-  const speed = 10 + Math.floor(s.agi / 10);
 
-  let maxHp = Math.round(117 + lv * 7 + s.vit * 4.8 + equipHp + (hasPassive(player, 'berserker') ? 10 : 0));
-  let maxMp = Math.round(20 + lv * 4 + s.int * 2.2 + s.wis * 2.5 + equipMp);
+  // Speed: Unique Job Base Speed (15-25) + 1 Speed per 2 AGI + Passive Flat Speed + Medium Armor + Weapon Weight Modifier
+  const weaponProfile = getWeaponCombatProfile(weaponType);
+  const speed = Math.max(
+    6,
+    calcSpeedStat(player.activeJob, s.agi, Math.round(passives.flatSpeed) + mediumSpeedBonus) + weaponProfile.speedModifier
+  );
+
+  let maxHp = Math.round(120 + lv * 8 + s.vit * 5.2 + equipHp + passives.flatMaxHp);
+  let maxMp = Math.round(28 + lv * 4.5 + s.int * 2.4 + s.wis * 2.8 + equipMp + passives.flatMaxMp);
   if (passives.maxHpPct) maxHp = Math.round(maxHp * (1 + passives.maxHpPct / 100));
-  if (passives.maxMpPct) maxMp = Math.round(maxMp * (1 + passives.maxMpPct / 100));
+  if (passives.maxMpPct || lightMaxMpBonusPct) {
+    maxMp = Math.round(maxMp * (1 + (passives.maxMpPct + lightMaxMpBonusPct) / 100));
+  }
   const maxStamina = Math.round(64 + s.vit * 1.5 + s.agi * 1.5);
 
   let attackRange = weaponTpl?.range || 1;
@@ -942,18 +1882,29 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
     critDamagePct,
     dodgeChance,
     speed,
-    lifeStealPct: passives.lifeStealPct,
-    mpCostReductionPct: passives.mpCostReductionPct,
-    healPowerPct: passives.healPowerPct,
-    goldFindPct: passives.goldFindPct,
-    expBonusPct: passives.expBonusPct,
-    flatHpRegen: passives.flatHpRegen,
-    flatMpRegen: passives.flatMpRegen,
+    attackSpeedPenaltyPct,
+    heavyDefBonusPct,
+    armorTraits,
+    lifeStealPct: Math.round(passives.lifeStealPct),
+    mpCostReductionPct: Math.min(45, Math.round(passives.mpCostReductionPct + lightMpCostRedPct)),
+    healPowerPct: Math.round(passives.healPowerPct),
+    goldFindPct: Math.round(passives.goldFindPct),
+    expBonusPct: Math.round(passives.expBonusPct),
+    flatHpRegen: Math.round(passives.flatHpRegen),
+    flatMpRegen: Math.round(passives.flatMpRegen),
+    potionPowerPct: Math.round(passives.potionPowerPct),
     maxHp,
     maxMp,
     maxStamina,
+    maxHunger,
+    maxThirst,
     attackRange,
     weaponType,
+    subWeaponName: subInst?.name,
+    subWeaponGuardRate: subTpl?.guardRate || 0,
+    subWeaponFollowUpChance: subTpl?.followUpChance || 0,
+    subWeaponFollowUpMult: subTpl?.followUpMult || 0,
+    subWeaponSpecial: subTpl?.followUpSpecial,
     affinityLabel: affinity.label,
     affinityStatus: affinity.status,
     gearPenalties,
@@ -963,11 +1914,13 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
 }
 
 export function revealFog(region: RegionState, px: number, py: number, radius: number) {
+  const cx = Math.floor(px);
+  const cy = Math.floor(py);
   for (let dy = -radius; dy <= radius; dy++) {
     for (let dx = -radius; dx <= radius; dx++) {
       if (dx * dx + dy * dy <= radius * radius + 1) {
-        const tx = px + dx;
-        const ty = py + dy;
+        const tx = cx + dx;
+        const ty = cy + dy;
         if (tx >= 0 && tx < region.width && ty >= 0 && ty < region.height) {
           region.explored[ty][tx] = true;
         }
@@ -976,26 +1929,136 @@ export function revealFog(region: RegionState, px: number, py: number, radius: n
   }
 }
 
-export function addItemToInventory(player: PlayerState, inst: ItemInstance) {
-  const tpl = ITEM_TEMPLATES[inst.templateId];
+export function getInventoryMaxSlots(player: PlayerState): number {
+  const bagInst = player.equipment?.bag;
+  if (bagInst) {
+    const tpl = ITEM_TEMPLATES[bagInst.templateId];
+    if (tpl?.bagSlots && tpl.bagSlots > 0) return tpl.bagSlots;
+  }
+  return FALLBACK_BAG_SLOTS;
+}
+
+export function canFitItemInInventory(
+  player: PlayerState,
+  templateId: string,
+  qty = 1
+): boolean {
+  const tpl = ITEM_TEMPLATES[templateId];
+  const maxSlots = getInventoryMaxSlots(player);
+  const freeSlots = Math.max(0, maxSlots - player.inventory.length);
   if (tpl?.stackable) {
-    const existing = player.inventory.find((i) => i.templateId === inst.templateId);
-    if (existing) {
-      existing.quantity += inst.quantity;
-      return;
+    let roomInStacks = 0;
+    for (const item of player.inventory) {
+      if (item.templateId === templateId && item.quantity < MAX_ITEM_STACK) {
+        roomInStacks += MAX_ITEM_STACK - item.quantity;
+      }
     }
+    const remainder = Math.max(0, qty - roomInStacks);
+    const neededNewSlots = Math.ceil(remainder / MAX_ITEM_STACK);
+    return neededNewSlots <= freeSlots;
+  }
+  return qty <= freeSlots;
+}
+
+export function addItemToInventory(
+  player: PlayerState,
+  inst: ItemInstance,
+  world?: WorldState
+): boolean {
+  const tpl = ITEM_TEMPLATES[inst.templateId];
+  const maxSlots = getInventoryMaxSlots(player);
+
+  if (tpl?.stackable) {
+    let remaining = Math.max(1, inst.quantity);
+
+    // 1. Fill existing partial stacks up to MAX_ITEM_STACK (30)
+    for (const existing of player.inventory) {
+      if (remaining <= 0) break;
+      if (existing.templateId === inst.templateId && existing.quantity < MAX_ITEM_STACK) {
+        const take = Math.min(remaining, MAX_ITEM_STACK - existing.quantity);
+        existing.quantity += take;
+        remaining -= take;
+      }
+    }
+
+    // 2. Spill overflow into new slots (each capped at 30)
+    let firstSlot = true;
+    while (remaining > 0) {
+      if (player.inventory.length >= maxSlots) {
+        if (world) {
+          pushLog(
+            world,
+            `Bag full (${player.inventory.length}/${maxSlots} slots)! Could not store ${remaining}x ${tpl.name}. Equip a larger Bag or use the Warehouse.`,
+            'system'
+          );
+        }
+        return false;
+      }
+      const chunk = Math.min(remaining, MAX_ITEM_STACK);
+      if (firstSlot && inst.quantity === chunk && remaining === chunk) {
+        inst.quantity = chunk;
+        player.inventory.push(inst);
+      } else {
+        const splitInst = createItemInstance(inst.templateId, chunk, inst.rarity);
+        player.inventory.push(splitInst);
+      }
+      firstSlot = false;
+      remaining -= chunk;
+    }
+    return true;
+  }
+
+  if (player.inventory.length >= maxSlots) {
+    if (world) {
+      pushLog(
+        world,
+        `Bag full (${player.inventory.length}/${maxSlots} slots)! Could not store ${inst.name}. Equip a larger Bag or use the Warehouse.`,
+        'system'
+      );
+    }
+    return false;
   }
   player.inventory.push(inst);
+  return true;
+}
+
+export function normalizeInventoryStacks(player: PlayerState): void {
+  const normalized: ItemInstance[] = [];
+  for (const item of player.inventory) {
+    const tpl = ITEM_TEMPLATES[item.templateId];
+    if (tpl?.stackable && item.quantity > MAX_ITEM_STACK) {
+      let rem = item.quantity;
+      item.quantity = MAX_ITEM_STACK;
+      normalized.push(item);
+      rem -= MAX_ITEM_STACK;
+      while (rem > 0) {
+        const chunk = Math.min(rem, MAX_ITEM_STACK);
+        normalized.push(createItemInstance(item.templateId, chunk, item.rarity));
+        rem -= chunk;
+      }
+    } else {
+      normalized.push(item);
+    }
+  }
+  player.inventory = normalized;
 }
 
 export function removeItemByTemplate(player: PlayerState, templateId: string, qty = 1): boolean {
-  const idx = player.inventory.findIndex((i) => i.templateId === templateId);
-  if (idx === -1) return false;
-  if (player.inventory[idx].quantity < qty) return false;
-  player.inventory[idx].quantity -= qty;
-  if (player.inventory[idx].quantity <= 0) {
-    player.inventory.splice(idx, 1);
+  if (countItem(player, templateId) < qty) return false;
+  let remaining = qty;
+  // Consume from smallest stacks first so full 30-stacks stay intact
+  const indices = player.inventory
+    .map((item, idx) => ({ item, idx }))
+    .filter((x) => x.item.templateId === templateId)
+    .sort((a, b) => a.item.quantity - b.item.quantity);
+
+  for (const entry of indices) {
+    if (remaining <= 0) break;
+    const take = Math.min(remaining, entry.item.quantity);
+    entry.item.quantity -= take;
+    remaining -= take;
   }
+  player.inventory = player.inventory.filter((i) => i.quantity > 0);
   return true;
 }
 
@@ -1011,16 +2074,16 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
 
   const jobProgress = {} as Record<JobId, { level: number; exp: number; nextExp: number }>;
   JOB_LIST.forEach((j) => {
-    jobProgress[j.id] = { level: 1, exp: 0, nextExp: 80 };
+    jobProgress[j.id] = { level: 1, exp: 0, nextExp: getJobNextExp(1) };
   });
 
-  const weaponTypes: WeaponType[] = ['sword', 'axe', 'bow', 'dagger', 'staff', 'mace', 'hammer', 'grimoire', 'lute'];
+  const weaponTypes = Object.keys(WEAPON_TYPE_LABELS) as WeaponType[];
   const weaponMastery = {} as Record<WeaponType, { level: number; exp: number; nextExp: number }>;
   weaponTypes.forEach((w) => {
     weaponMastery[w] = { level: 1, exp: 0, nextExp: 45 };
   });
 
-  const lifeSkillKeys: LifeSkillKey[] = ['cooking', 'alchemy', 'lockpicking', 'smithing', 'foraging'];
+  const lifeSkillKeys: LifeSkillKey[] = ['cooking', 'alchemy', 'lockpicking', 'smithing', 'foraging', 'mining'];
   const lifeSkills = {} as Record<LifeSkillKey, { level: number; exp: number; nextExp: number }>;
   lifeSkillKeys.forEach((k) => {
     lifeSkills[k] = { level: 1, exp: 0, nextExp: 40 };
@@ -1041,6 +2104,17 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
     initialSkillLevels[s.id] = 1;
   });
 
+  const jobData = {} as Record<JobId, JobProfileState>;
+  JOB_LIST.forEach((j) => {
+    jobData[j.id] = {
+      ...createFreshJobProfile(j.id),
+      initialized: j.id === jobId,
+    };
+  });
+
+  const maxHunger = getMaxHungerForJob(jobId);
+  const maxThirst = getMaxThirstForJob(jobId);
+
   const player: PlayerState = {
     name: name.trim() || 'Wayfarer',
     x: TOWN_SPAWN_X,
@@ -1049,11 +2123,14 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
     regionId: 'desa_awal',
     activeJob: jobId,
     unlockedJobs: [jobId],
+    mainLevel: 1,
+    mainExp: 0,
+    mainNextExp: getBaseNextExp(1),
     baseLevel: 1,
     baseExp: 0,
     baseNextExp: getBaseNextExp(1),
-    statPoints: 2,
-    skillPoints: 3,
+    statPoints: STARTER_STAT_POINTS,
+    skillPoints: STARTER_SKILL_POINTS,
     skillLevels: initialSkillLevels,
     equippedSkillIds: starterTier1.map((s) => s.id),
     unlockedPassiveIds: [],
@@ -1066,16 +2143,20 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
     maxMp: 60,
     stamina: 100,
     maxStamina: 100,
-    hunger: 92,
-    thirst: 92,
-    gold: 85,
+    hunger: Math.round(maxHunger * 0.94),
+    maxHunger,
+    thirst: Math.round(maxThirst * 0.94),
+    maxThirst,
+    gold: 120,
     jobProgress,
+    jobData,
     equippedPassives: [],
     weaponMastery,
     lifeSkills,
     equipment: {
       weapon: starterWeapon,
       armor: starterArmor,
+      bag: createItemInstance(DEFAULT_STARTER_BAG_ID, 1, 'common'),
     },
     inventory: [
       createItemInstance('pot_hp_small', 3),
@@ -1086,16 +2167,23 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
       createItemInstance('key_bronze', 1),
       createItemInstance('util_return_scroll', 1),
     ],
+    storage: [],
     quickSlots: ['pot_hp_small', 'pot_mp_small', 'food_bread', 'drink_water'],
     cooldowns: {},
+    buffPostCooldowns: {},
     statuses: [],
     allies: [],
     quests: [],
     killsTotal: 0,
     chestsOpened: 0,
     hitFlash: 0,
+    attackCd: 0,
+    lastCombatAt: 0,
+    portalCooldownUntil: 0,
+    townIntroSeen: false,
   };
 
+  syncActiveJobToProfile(player);
   const derived = getDerivedStats(player);
   player.maxHp = derived.maxHp;
   player.hp = derived.maxHp;
@@ -1109,6 +2197,8 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
     day: 1,
     hour: 8,
     minute: 0,
+    second: 0,
+    worldSeconds: 8 * 3600,
     regions,
     guildBoardQuests: [],
     worldFeed: [
@@ -1117,8 +2207,8 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
       makeLog(1, 'Warning: Obsidian Dragon Ignis still slumbers within the Volcanic Cavern Caldera.', 'world'),
     ],
     actionLog: [
-      makeLog(1, `${player.name} begins their journey as a ${job.name} in Valdris Village.`, 'system'),
-      makeLog(1, 'Tip: Check the Quest Board in the central plaza for level-scaled contracts, or visit Master Torin to Enchant gear!', 'system'),
+      makeLog(1, `${player.name} begins their journey as a ${job.name} in Valdris Village (+${STARTER_STAT_POINTS} Stat Pts, +${STARTER_SKILL_POINTS} SP ready!).`, 'system'),
+      makeLog(1, 'Tip: Visit the Armory for Sub-Weapons, the Training Altar to test DPS, or Master Torin to Enchant & Reforge gear!', 'system'),
     ],
   };
 
@@ -1130,7 +2220,7 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
 export function saveGame(bundle: GameBundle): boolean {
   try {
     const payload: GameSaveData = {
-      version: 2,
+      version: 3,
       savedAt: new Date().toISOString(),
       player: bundle.player,
       world: bundle.world,
@@ -1209,10 +2299,36 @@ export function loadGame(): GameBundle | null {
       savedReg.dungeonName = freshReg.dungeonName;
       savedReg.dungeonMaxFloors = freshReg.dungeonMaxFloors;
       savedReg.spawnTable = freshReg.spawnTable;
-      // Sync monster, NPC, and resource names to English
+      savedReg.maxMonsters = Math.max(savedReg.maxMonsters || 0, freshReg.maxMonsters || 0);
+      // Sync monster, NPC, and resource names & updated monster HP/DEF/Base Shield/Range scaling
       savedReg.monsters.forEach((m) => {
         const tpl = MONSTER_TEMPLATES[m.templateId];
-        if (tpl) m.name = tpl.name;
+        if (tpl) {
+          m.name = tpl.name;
+          m.spriteKey = tpl.spriteKey;
+          const targetLv = Math.max(1, Math.min(50, Math.round(m.level || tpl.level)));
+          const lvScale = Math.max(0.65, targetLv / Math.max(1, tpl.level));
+          const hpScale = m.level && m.level !== tpl.level ? Math.pow(lvScale, 1.12) : 1;
+          const expectedMaxHp = calcBoostedEnemyMaxHp(Math.max(18, Math.round(tpl.maxHp * hpScale)), tpl.tier);
+          if (m.maxHp < expectedMaxHp) {
+            const hpRatio = m.maxHp > 0 ? Math.min(1, m.hp / m.maxHp) : 1;
+            m.maxHp = expectedMaxHp;
+            m.hp = Math.max(1, Math.round(expectedMaxHp * hpRatio));
+          }
+          const expectedDef = calcBoostedEnemyDef(Math.max(1, Math.round(tpl.def * lvScale)), targetLv, tpl.tier);
+          if (m.def < expectedDef) {
+            m.def = expectedDef;
+          }
+          const expectedShield = calcMobInnateBaseShield(m.maxHp, tpl.tier, targetLv, m.templateId);
+          if (expectedShield > 0 && (m.maxShield || 0) < expectedShield) {
+            const shRatio = (m.maxShield || 0) > 0 ? Math.min(1, (m.shield || 0) / m.maxShield!) : 1;
+            m.maxShield = expectedShield;
+            m.shield = Math.max(1, Math.round(expectedShield * shRatio));
+          }
+          const expectedAggro = tpl.tier === 'boss' ? 9.4 : tpl.tier === 'elite' ? 7.8 : tpl.range > 1 ? 7.2 : 6.4;
+          m.aggroRange = Math.max(m.aggroRange || 0, expectedAggro);
+          m.leashRange = Math.max(m.leashRange || 0, tpl.tier === 'boss' ? 15.5 : 12.5);
+        }
       });
       savedReg.npcs.forEach((npc) => {
         const freshNpc = freshReg.npcs.find((fn) => fn.id === npc.id);
@@ -1220,12 +2336,52 @@ export function loadGame(): GameBundle | null {
           npc.name = freshNpc.name;
           npc.title = freshNpc.title;
           npc.dialogue = freshNpc.dialogue;
+          if (!freshNpc.roams) {
+            npc.x = freshNpc.x;
+            npc.y = freshNpc.y;
+          }
+        }
+      });
+      if (rid === 'desa_awal') {
+        savedReg.tiles = freshReg.tiles;
+        savedReg.torches = freshReg.torches;
+      } else if (savedReg.npcs.length > 0) {
+        // Clear any trees/rocks covering NPCs in older saved wilderness regions
+        for (const npc of savedReg.npcs) {
+          const nx = Math.round(npc.x);
+          const ny = Math.round(npc.y);
+          for (let dy = -1; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+              const tx = nx + dx;
+              const ty = ny + dy;
+              if (tx <= 0 || tx >= savedReg.width - 1 || ty <= 0 || ty >= savedReg.height - 1) continue;
+              const tile = savedReg.tiles[ty]?.[tx];
+              if (tile === 'tree' || tile === 'tree_dark' || tile === 'rock') {
+                savedReg.tiles[ty][tx] = freshReg.tiles[ty]?.[tx] || 'dirt';
+              }
+            }
+          }
+        }
+      }
+      savedReg.monsters.forEach((mob) => {
+        if (!mob.behavior) {
+          mob.behavior = getMobBehavior(mob.templateId, mob.tier);
+        }
+        if (!mob.aggroRange) mob.aggroRange = mob.tier === 'boss' ? 7.5 : mob.tier === 'elite' ? 6.2 : 5.0;
+        if (!mob.leashRange) mob.leashRange = mob.tier === 'boss' ? 12.0 : 9.5;
+        if (mob.skillShield === undefined) mob.skillShield = 0;
+        if (mob.maxSkillShield === undefined) mob.maxSkillShield = 0;
+        if ((mob.tier === 'boss' || mob.tier === 'elite') && (!mob.maxShield || mob.maxShield <= 0)) {
+          const baseSh = calcMobInnateBaseShield(mob.maxHp, mob.tier, mob.level, mob.templateId);
+          mob.maxShield = baseSh;
+          mob.shield = baseSh;
         }
       });
       savedReg.resources.forEach((res) => {
         const freshRes = freshReg.resources.find((fr) => fr.id === res.id);
         if (freshRes) res.name = freshRes.name;
       });
+      seedProceduralRegionResources(savedReg, false);
       if (!freshReg.dungeonMaxFloors) {
         freshReg.portals.forEach((p) => {
           if (savedReg.tiles[p.y]?.[p.x] !== undefined) {
@@ -1249,6 +2405,16 @@ export function loadGame(): GameBundle | null {
     if (!Array.isArray(parsed.world.guildBoardQuests)) {
       parsed.world.guildBoardQuests = [];
     }
+
+    // Backfill weaponMastery for any newly added 1H/2H weapon types
+    if (!parsed.player.weaponMastery) {
+      parsed.player.weaponMastery = {} as Record<WeaponType, { level: number; exp: number; nextExp: number }>;
+    }
+    (Object.keys(WEAPON_TYPE_LABELS) as WeaponType[]).forEach((wt) => {
+      if (!parsed.player.weaponMastery[wt]) {
+        parsed.player.weaponMastery[wt] = { level: 1, exp: 0, nextExp: 45 };
+      }
+    });
 
     if (!parsed.world.regions[parsed.player.regionId]) {
       parsed.player.regionId = 'desa_awal';
@@ -1283,14 +2449,26 @@ export function loadGame(): GameBundle | null {
     }
 
     const townNpcs = parsed.world.regions.desa_awal.npcs;
-    const freshEquipNpc = freshRegions.desa_awal.npcs.find((n) => n.id === 'npc_equip_merch');
-    if (freshEquipNpc && !townNpcs.some((n) => n.id === 'npc_equip_merch')) {
-      townNpcs.push(freshEquipNpc);
+    const ensureTownNpc = (npcId: string, prepend = false) => {
+      const freshNpc = freshRegions.desa_awal.npcs.find((n) => n.id === npcId);
+      if (freshNpc && !townNpcs.some((n) => n.id === npcId)) {
+        if (prepend) townNpcs.unshift(freshNpc);
+        else townNpcs.push(freshNpc);
+      }
+    };
+    ensureTownNpc('npc_quest_board', true);
+    ensureTownNpc('npc_equip_merch');
+    ensureTownNpc('npc_storage');
+    // Migrate Training Altar from old turn-based NPC to live real-time Training Dummy
+    parsed.world.regions.desa_awal.npcs = townNpcs.filter((n) => n.id !== 'npc_dummy');
+    const townMonsters = parsed.world.regions.desa_awal.monsters || [];
+    const freshDummy = freshRegions.desa_awal.monsters.find((m) => m.isTrainingDummy);
+    if (freshDummy && !townMonsters.some((m) => m.isTrainingDummy)) {
+      townMonsters.push(freshDummy);
     }
-    const freshQuestBoard = freshRegions.desa_awal.npcs.find((n) => n.id === 'npc_quest_board');
-    if (freshQuestBoard && !townNpcs.some((n) => n.id === 'npc_quest_board')) {
-      townNpcs.unshift(freshQuestBoard);
-    }
+    parsed.world.regions.desa_awal.monsters = townMonsters;
+    ensureTownNpc('npc_merc_guild');
+    ensureTownNpc('npc_tavern');
 
     // Ensure Quest Board has level-scaled & status-tailored contracts for the player
     if (!Array.isArray(parsed.world.guildBoardQuests)) {
@@ -1301,19 +2479,34 @@ export function loadGame(): GameBundle | null {
     }
     syncQuestBoardForPlayer(parsed.player, parsed.world);
 
-    // Migrate item names to English (preserve enchantLevel cleanly)
+    // Migrate item names & storage cleanly
     const syncItemName = (inst?: ItemInstance) => {
       if (!inst) return;
       const tpl = ITEM_TEMPLATES[inst.templateId];
       if (!tpl) return;
-      const isEquip = ['weapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category);
+      const isEquip = ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory'].includes(tpl.category);
       if (isEquip && inst.enchantLevel === undefined) inst.enchantLevel = 0;
       inst.name = inst.affixes?.length ? `${tpl.name} [${inst.affixes[0].label}]` : tpl.name;
     };
+    if (!Array.isArray(parsed.player.storage)) {
+      parsed.player.storage = [];
+    }
+    if (!parsed.player.lifeSkills.mining) {
+      parsed.player.lifeSkills.mining = { level: 1, exp: 0, nextExp: 40 };
+    }
+    if (!parsed.player.equipment.bag) {
+      parsed.player.equipment.bag = createItemInstance(DEFAULT_STARTER_BAG_ID, 1, 'common');
+    }
+    normalizeInventoryStacks(parsed.player);
+    if (typeof parsed.world.worldSeconds !== 'number') {
+      parsed.world.worldSeconds = ((parsed.world.hour || 8) * 60 + (parsed.world.minute || 0)) * 60;
+      parsed.world.second = 0;
+    }
     (parsed.player.inventory || []).forEach(syncItemName);
+    (parsed.player.storage || []).forEach(syncItemName);
     Object.values(parsed.player.equipment || {}).forEach(syncItemName);
 
-    // Migrate Skill Tree, Selectable Passives & Tiered Jobs for older saves
+    // Migrate Skill Tree, Selectable Passives, Per-Job Profiles, Main Level & Survival Caps
     if (!Array.isArray(parsed.player.unlockedJobs) || parsed.player.unlockedJobs.length === 0) {
       const unlocked = new Set<JobId>([parsed.player.activeJob]);
       STARTER_JOBS.forEach((sj) => {
@@ -1322,7 +2515,7 @@ export function loadGame(): GameBundle | null {
       parsed.player.unlockedJobs = Array.from(unlocked);
     }
     if (typeof parsed.player.skillPoints !== 'number') {
-      parsed.player.skillPoints = Math.max(3, (parsed.player.baseLevel || 1) + 2);
+      parsed.player.skillPoints = Math.max(STARTER_SKILL_POINTS, (parsed.player.baseLevel || 1) + 2);
     }
     if (!parsed.player.skillLevels || typeof parsed.player.skillLevels !== 'object') {
       parsed.player.skillLevels = {};
@@ -1344,15 +2537,81 @@ export function loadGame(): GameBundle | null {
     if (!Array.isArray(parsed.player.equippedPassiveIds)) {
       parsed.player.equippedPassiveIds = [];
     }
+    // Enforce job-locked selectable passives on migrated saves
+    parsed.player.equippedPassiveIds = parsed.player.equippedPassiveIds.filter((pid) => {
+      const def = ALL_SELECTABLE_PASSIVES_MAP[pid];
+      return def && def.jobId === parsed.player.activeJob;
+    });
+
     parsed.player.baseLevel = Math.min(MAX_PLAYER_LEVEL, Math.max(1, parsed.player.baseLevel || 1));
     parsed.player.baseNextExp = getBaseNextExp(parsed.player.baseLevel);
+    if (typeof parsed.player.mainLevel !== 'number' || parsed.player.mainLevel < parsed.player.baseLevel) {
+      parsed.player.mainLevel = parsed.player.baseLevel;
+      parsed.player.mainExp = parsed.player.baseExp || 0;
+      parsed.player.mainNextExp = getBaseNextExp(parsed.player.mainLevel);
+    }
     if (parsed.player.baseLevel >= MAX_PLAYER_LEVEL) {
       parsed.player.baseExp = 0;
     }
+
+    // Initialize missing per-job progression records
+    if (!parsed.player.jobData || typeof parsed.player.jobData !== 'object') {
+      parsed.player.jobData = {} as Record<JobId, JobProfileState>;
+    }
+    JOB_LIST.forEach((j) => {
+      if (parsed.player.jobProgress?.[j.id]) {
+        const jp = parsed.player.jobProgress[j.id];
+        jp.level = Math.max(1, jp.level || 1);
+        jp.nextExp = getJobNextExp(jp.level);
+      }
+      if (!parsed.player.jobData[j.id]) {
+        parsed.player.jobData[j.id] = {
+          ...createFreshJobProfile(j.id),
+          initialized: j.id === parsed.player.activeJob,
+        };
+      } else {
+        const jd = parsed.player.jobData[j.id];
+        jd.baseNextExp = getBaseNextExp(jd.baseLevel || 1);
+        jd.jobNextExp = getJobNextExp(jd.jobLevel || 1);
+      }
+    });
+    // Version 3 migration: +4 to all job base stats (preserve player's allocated stat points)
+    if ((parsed.version || 1) < 3 && parsed.player.stats) {
+      parsed.player.stats.str += 4;
+      parsed.player.stats.dex += 4;
+      parsed.player.stats.int += 4;
+      parsed.player.stats.vit += 4;
+      parsed.player.stats.agi += 4;
+      parsed.player.stats.wis += 4;
+      parsed.player.stats.luk += 4;
+    }
+    syncActiveJobToProfile(parsed.player);
+    tickResourceRegeneration(parsed.world, Date.now());
+
+    // Survival cap migration
+    const targetMaxHunger = getMaxHungerForJob(parsed.player.activeJob);
+    const targetMaxThirst = getMaxThirstForJob(parsed.player.activeJob);
+    if (typeof parsed.player.maxHunger !== 'number' || parsed.player.maxHunger < 100) {
+      parsed.player.maxHunger = targetMaxHunger;
+      parsed.player.hunger = Math.min(targetMaxHunger, Math.max(parsed.player.hunger || 80, Math.round(targetMaxHunger * 0.8)));
+    }
+    if (typeof parsed.player.maxThirst !== 'number' || parsed.player.maxThirst < 100) {
+      parsed.player.maxThirst = targetMaxThirst;
+      parsed.player.thirst = Math.min(targetMaxThirst, Math.max(parsed.player.thirst || 80, Math.round(targetMaxThirst * 0.8)));
+    }
+    if (!parsed.player.buffPostCooldowns || typeof parsed.player.buffPostCooldowns !== 'object') {
+      parsed.player.buffPostCooldowns = {};
+    }
+    if (parsed.player.townIntroSeen === undefined) {
+      parsed.player.townIntroSeen = true; // Existing saves skip forced intro
+    }
+
     ensureJobStarterSkill(parsed.player, parsed.player.activeJob);
 
     parsed.player.allies = (parsed.player.allies || []).slice(0, 2).map((a) => ({
       ...a,
+      level: a.level || parsed.player.mainLevel || 1,
+      upgradeRank: a.upgradeRank || 0,
       tactic: a.tactic || 'aggressive',
       skillCooldowns: a.skillCooldowns || {},
     }));
@@ -1451,7 +2710,7 @@ export function findPath(
   return [];
 }
 
-function gainWeaponMastery(player: PlayerState, world: WorldState, weaponType: WeaponType | undefined, amount: number) {
+export function gainWeaponMastery(player: PlayerState, world: WorldState, weaponType: WeaponType | undefined, amount: number) {
   if (!weaponType) return;
   const m = player.weaponMastery[weaponType];
   if (!m) return;
@@ -1465,6 +2724,9 @@ function gainWeaponMastery(player: PlayerState, world: WorldState, weaponType: W
 }
 
 export function gainLifeSkill(player: PlayerState, world: WorldState, skill: LifeSkillKey, amount: number) {
+  if (!player.lifeSkills[skill]) {
+    player.lifeSkills[skill] = { level: 1, exp: 0, nextExp: 40 };
+  }
   const ls = player.lifeSkills[skill];
   ls.exp += amount;
   const labels: Record<LifeSkillKey, string> = {
@@ -1473,6 +2735,7 @@ export function gainLifeSkill(player: PlayerState, world: WorldState, skill: Lif
     lockpicking: 'Lockpicking',
     smithing: 'Smithing',
     foraging: 'Foraging',
+    mining: 'Mining',
   };
   while (ls.exp >= ls.nextExp) {
     ls.exp -= ls.nextExp;
@@ -1510,18 +2773,33 @@ export function grantExperience(
   const finalBaseExp = Math.max(1, Math.round(baseExp * expMult));
   const finalJobExp = Math.max(1, Math.round(jobExp * expMult));
 
-  let leveled = false;
   let baseLeveled = false;
+  let jobLeveled = false;
+
+  // Global Main Level progression (never resets on job switch)
+  if ((player.mainLevel || 1) < MAX_PLAYER_LEVEL) {
+    player.mainExp = (player.mainExp || 0) + finalBaseExp;
+    player.mainNextExp = player.mainNextExp || getBaseNextExp(player.mainLevel || 1);
+    while ((player.mainLevel || 1) < MAX_PLAYER_LEVEL && player.mainExp >= player.mainNextExp) {
+      player.mainExp -= player.mainNextExp;
+      player.mainLevel = (player.mainLevel || 1) + 1;
+      player.mainNextExp = getBaseNextExp(player.mainLevel);
+    }
+  }
+
+  // Active Job Base Level progression (+2 Stat Points & +2 Skill Points per level)
   if (player.baseLevel < MAX_PLAYER_LEVEL) {
     player.baseExp += finalBaseExp;
     while (player.baseLevel < MAX_PLAYER_LEVEL && player.baseExp >= player.baseNextExp) {
       player.baseExp -= player.baseNextExp;
       player.baseLevel += 1;
       player.baseNextExp = getBaseNextExp(player.baseLevel);
-      // Grant 2 or 3 Stat Points per Base Level Up (alternating +3 on even levels, +2 on odd levels) and +1 Skill Point
-      const gainedStatPts = player.baseLevel % 2 === 0 ? 3 : 2;
-      player.statPoints += gainedStatPts;
-      player.skillPoints = (player.skillPoints || 0) + 1;
+      player.statPoints += LEVEL_UP_STAT_POINTS;
+      player.skillPoints = (player.skillPoints || 0) + LEVEL_UP_SKILL_POINTS;
+      if (player.baseLevel > (player.mainLevel || 1)) {
+        player.mainLevel = player.baseLevel;
+        player.mainNextExp = getBaseNextExp(player.mainLevel);
+      }
       const d = getDerivedStats(player);
       player.maxHp = d.maxHp;
       player.maxMp = d.maxMp;
@@ -1529,13 +2807,12 @@ export function grantExperience(
       player.hp = player.maxHp;
       player.mp = player.maxMp;
       player.stamina = player.maxStamina;
-      leveled = true;
       baseLeveled = true;
       pushLog(
         world,
         player.baseLevel >= MAX_PLAYER_LEVEL
-          ? `MAX LEVEL REACHED! Base Level is now Lv. ${MAX_PLAYER_LEVEL} (+${gainedStatPts} Stat Points, +1 Skill Point)!`
-          : `LEVEL UP! Base Level is now Lv. ${player.baseLevel} (+${gainedStatPts} Stat Points, +1 Skill Point).`,
+          ? `MAX LEVEL REACHED! ${JOBS[player.activeJob].name} Base Level is now Lv. ${MAX_PLAYER_LEVEL} (+${LEVEL_UP_STAT_POINTS} Stat Pts, +${LEVEL_UP_SKILL_POINTS} SP)!`
+          : `BASE LEVEL UP! ${JOBS[player.activeJob].name} reached Base Lv. ${player.baseLevel} (+${LEVEL_UP_STAT_POINTS} Stat Pts, +${LEVEL_UP_SKILL_POINTS} SP).`,
         'system'
       );
     }
@@ -1545,32 +2822,49 @@ export function grantExperience(
   }
 
   const jp = player.jobProgress[player.activeJob];
+  jp.nextExp = getJobNextExp(jp.level);
   jp.exp += finalJobExp;
   while (jp.exp >= jp.nextExp) {
     jp.exp -= jp.nextExp;
     jp.level += 1;
-    jp.nextExp = Math.round(jp.nextExp * 1.44);
-    player.skillPoints = (player.skillPoints || 0) + 1;
-    leveled = true;
+    jp.nextExp = getJobNextExp(jp.level);
+    player.skillPoints = (player.skillPoints || 0) + LEVEL_UP_SKILL_POINTS;
+    jobLeveled = true;
     const job = JOBS[player.activeJob];
     pushLog(
       world,
-      `${job.name} reached Job Lv. ${jp.level}! (+1 Skill Point — open Skills & Jobs (K) to unlock Active & Passive skills!)`,
+      `JOB LEVEL UP! ${job.name} reached Job Lv. ${jp.level} (+${LEVEL_UP_SKILL_POINTS} Skill Points)!`,
       'system'
     );
   }
+
+  syncActiveJobToProfile(player);
 
   if (baseLeveled) {
     const refreshed = syncQuestBoardForPlayer(player, world);
     if (refreshed) {
       pushLog(world, `Valdris Quest Board updated with new Lv. ${player.baseLevel} contracts!`, 'quest');
     }
+    audio.baseLevelUp();
+    fx?.floatText(player.x, player.y, 'BASE LEVEL UP!', '#facc15', true);
+    fx?.vfx(player.x, player.y, 'levelup', '#facc15', 1.7);
+    fx?.onLevelUp?.(
+      'base',
+      player.baseLevel,
+      'BASE LEVEL UP!',
+      `${JOBS[player.activeJob].name} Lv. ${player.baseLevel} (+${LEVEL_UP_STAT_POINTS} Stat Pts, +${LEVEL_UP_SKILL_POINTS} SP)`
+    );
   }
-
-  if (leveled) {
-    audio.levelUp();
-    fx?.floatText(player.x, player.y, 'LEVEL UP!', '#facc15', true);
-    fx?.vfx(player.x, player.y, 'levelup', '#facc15', 1.5);
+  if (jobLeveled) {
+    if (!baseLeveled) audio.jobLevelUp();
+    fx?.floatText(player.x, player.y - 0.5, 'JOB LEVEL UP!', '#38bdf8', true);
+    fx?.vfx(player.x, player.y, 'levelup', '#38bdf8', 1.4);
+    fx?.onLevelUp?.(
+      'job',
+      jp.level,
+      'JOB LEVEL UP!',
+      `${JOBS[player.activeJob].name} JLv. ${jp.level} (+${LEVEL_UP_SKILL_POINTS} Skill Points)`
+    );
   }
 }
 
@@ -1877,7 +3171,8 @@ export function claimCompletedQuest(player: PlayerState, world: WorldState, ques
   if (!q || !q.completed || q.claimed) return null;
   q.claimed = true;
   player.gold += q.rewardGold;
-  grantExperience(player, world, q.rewardExp, q.rewardJobExp);
+  const adjustedQuestJobExp = Math.max(4, Math.round(q.rewardJobExp * QUEST_JOB_EXP_MULT));
+  grantExperience(player, world, q.rewardExp, adjustedQuestJobExp);
   if (q.rewardItemId) {
     addItemToInventory(player, createItemInstance(q.rewardItemId, 1));
   }
@@ -1887,7 +3182,7 @@ export function claimCompletedQuest(player: PlayerState, world: WorldState, ques
   audio.levelUp();
   pushLog(
     world,
-    `Claimed "${q.title}": +${q.rewardGold}G, +${q.rewardExp} EXP${
+    `Claimed "${q.title}": +${q.rewardGold}G, +${q.rewardExp} Base EXP, +${adjustedQuestJobExp} Job EXP${
       q.rewardItemId ? `, +${ITEM_TEMPLATES[q.rewardItemId]?.name}` : ''
     }! A fresh contract has been posted on the Valdris Quest Board.`,
     'quest'
@@ -2085,15 +3380,38 @@ export function updateQuestProgress(player: PlayerState, world: WorldState, type
   });
 }
 
-function handleMonsterDeath(
+export function handleMonsterDeath(
   player: PlayerState,
   world: WorldState,
   region: RegionState,
   mob: MonsterEntity,
   fx?: FxSink
 ): { exp: number; jobExp: number; gold: number; drops: string[] } {
-  const tpl = MONSTER_TEMPLATES[mob.templateId];
   region.monsters = region.monsters.filter((m) => m.id !== mob.id);
+
+  // Special case: Real-time Guild Master Tier 2 / Tier 3 Promotion Trial Examiner
+  if (mob.guildTrial) {
+    const tr = mob.guildTrial;
+    const prof = player.jobData?.[tr.jobId];
+    if (prof) {
+      if (tr.tier === 2) prof.tier2TrialPassed = true;
+      else prof.tier3TrialPassed = true;
+    }
+    player.hp = player.maxHp;
+    player.mp = player.maxMp;
+    player.stamina = player.maxStamina;
+    audio.levelUp();
+    fx?.floatText(player.x, player.y - 0.6, `TIER ${tr.tier} EXAM PASSED!`, '#facc15', true);
+    pushLog(
+      world,
+      `GUILD TRIAL PASSED! You defeated ${tr.examinerName}. Speak to Commander Eldrin to complete your Tier ${tr.tier} Advancement!`,
+      'quest'
+    );
+    return { exp: 0, jobExp: 0, gold: 0, drops: [] };
+  }
+
+  const tpl = MONSTER_TEMPLATES[mob.templateId];
+  if (!tpl) return { exp: 0, jobExp: 0, gold: 0, drops: [] };
   player.killsTotal += 1;
 
   const passives = getEquippedPassiveBonuses(player);
@@ -2102,8 +3420,10 @@ function handleMonsterDeath(
   const goldEarned = Math.round(goldBase * goldMult);
   player.gold += goldEarned;
 
-  const scaledBase = calculateLevelScaledExp(tpl.expReward, player.baseLevel, mob.level);
-  const scaledJob = calculateLevelScaledExp(tpl.jobExpReward, player.baseLevel, mob.level);
+  const adjustedBaseReward = Math.max(4, Math.round(tpl.expReward * MONSTER_BASE_EXP_MULT));
+  const adjustedJobReward = Math.max(2, Math.round(tpl.jobExpReward * MONSTER_JOB_EXP_MULT));
+  const scaledBase = calculateLevelScaledExp(adjustedBaseReward, player.baseLevel, mob.level);
+  const scaledJob = calculateLevelScaledExp(adjustedJobReward, player.baseLevel, mob.level);
   const penaltyNote = scaledBase.penaltyPct > 0 ? ` [-${scaledBase.penaltyPct}% lv gap]` : '';
 
   pushLog(
@@ -2121,31 +3441,39 @@ function handleMonsterDeath(
   }
 
   const luckBonus = player.stats.luk * 0.004;
+  const tierDropBonus =
+    mob.tier === 'boss'
+      ? BOSS_DROP_RATE_BONUS
+      : mob.tier === 'elite'
+        ? MINI_BOSS_DROP_RATE_BONUS
+        : 0;
   const drops: string[] = [];
   tpl.drops.forEach((drop) => {
-    if (Math.random() < drop.chance + luckBonus) {
+    if (Math.random() < Math.min(0.98, drop.chance + luckBonus + tierDropBonus)) {
       const itemTpl = ITEM_TEMPLATES[drop.itemId];
       if (!itemTpl) return;
-      const isEquip = ['weapon', 'helm', 'armor', 'boots', 'accessory'].includes(itemTpl.category);
+      const isEquip = ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory'].includes(itemTpl.category);
       const rarity = isEquip
         ? rollRarity(player.stats.luk, itemTpl.rarity, mob.tier)
         : itemTpl.rarity;
       const inst = createItemInstance(drop.itemId, 1, rarity);
-      addItemToInventory(player, inst);
-      drops.push(`${inst.name} (${RARITY_CONFIG[inst.rarity].label})`);
-      pushLog(world, `Loot: obtained ${inst.name} [${RARITY_CONFIG[inst.rarity].label}]!`, 'loot');
-      fx?.floatText(mob.x, mob.y, `+${inst.name}`, RARITY_CONFIG[inst.rarity].color);
+      const stored = addItemToInventory(player, inst, world);
+      if (stored) {
+        drops.push(`${inst.name} (${RARITY_CONFIG[inst.rarity].label})`);
+        pushLog(world, `Loot: obtained ${inst.name} [${RARITY_CONFIG[inst.rarity].label}]!`, 'loot');
+        fx?.floatText(mob.x, mob.y, `+${inst.name}`, RARITY_CONFIG[inst.rarity].color);
+      }
     }
   });
 
-  // Rare Enchanting Material Drop:
-  // Normal Mob: 2%–4%, Mini-Boss (Elite): 10%–15%, Boss: 20%–25%
+  // Rare Enchanting Material Drop (+6% Mini-Boss / +9% Boss bonus):
+  // Normal Mob: 2%–4%, Mini-Boss (Elite): 16%–21%, Boss: 29%–34%
   const enchantDropChance =
-    mob.tier === 'boss'
+    (mob.tier === 'boss'
       ? 0.2 + Math.min(1, Math.max(0, mob.level - 4) / 40) * 0.05
       : mob.tier === 'elite'
         ? 0.1 + Math.min(1, Math.max(0, mob.level - 4) / 36) * 0.05
-        : 0.02 + Math.min(1, Math.max(0, mob.level - 1) / 35) * 0.02;
+        : 0.02 + Math.min(1, Math.max(0, mob.level - 1) / 35) * 0.02) + tierDropBonus;
 
   if (Math.random() < enchantDropChance) {
     let matId: string;
@@ -2160,10 +3488,11 @@ function handleMonsterDeath(
       matId = bonusMid ? 'mat_enchant_crystal' : 'mat_enchant_shard';
     }
     const matInst = createItemInstance(matId, 1);
-    addItemToInventory(player, matInst);
-    drops.push(`${matInst.name} [Enchant Material]`);
-    pushLog(world, `RARE DROP: obtained ${matInst.name} for Blacksmith Enchanting!`, 'loot');
-    fx?.floatText(mob.x, mob.y - 0.35, `+${matInst.name}`, '#38bdf8', true);
+    if (addItemToInventory(player, matInst, world)) {
+      drops.push(`${matInst.name} [Enchant Material]`);
+      pushLog(world, `RARE DROP: obtained ${matInst.name} for Blacksmith Enchanting!`, 'loot');
+      fx?.floatText(mob.x, mob.y - 0.35, `+${matInst.name}`, '#38bdf8', true);
+    }
   }
 
   if (mob.tier === 'boss') {
@@ -2174,13 +3503,17 @@ function handleMonsterDeath(
       const floor = region.dungeonFloor || 10;
       const rewardTier: ChestTier =
         floor >= 40 ? 'ancient' : floor >= 30 ? 'gold' : floor >= 20 ? 'silver' : 'bronze';
+      const mx = Math.round(mob.x);
+      const my = Math.round(mob.y);
+      const px = Math.round(player.x);
+      const py = Math.round(player.y);
       const candidates: [number, number][] = [
-        [mob.x, mob.y],
+        [mx, my],
         [19, 17],
         [20, 17],
         [19, 15],
         [20, 15],
-        [player.x, Math.max(2, player.y - 1)],
+        [px, Math.max(2, py - 1)],
       ];
       let cx = 19;
       let cy = 17;
@@ -2225,6 +3558,16 @@ function handleMonsterDeath(
         'loot'
       );
       fx?.floatText(cx, cy, 'Boss Chest Appeared!', '#facc15', true);
+    } else if (!region.dungeonMaxFloors && !region.isSafeZone) {
+      // Non-dungeon overworld map boss: schedule a random real-time respawn (3–8 min) at a random location!
+      region.bossTemplateId = region.bossTemplateId || mob.templateId;
+      const delayMs = rollOverworldBossRespawnDelayMs();
+      region.bossRespawnAt = Date.now() + delayMs;
+      pushLog(
+        world,
+        `${mob.name}'s aura dissipates... It will re-emerge somewhere in ${region.name} in a few minutes.`,
+        'world'
+      );
     }
   }
 
@@ -2577,18 +3920,21 @@ export function useConsumableItem(
 
   if (tpl.utilityAction === 'smoke_bomb') {
     removeItemByTemplate(player, templateId, 1);
-    applyStatus(player.statuses, 'stealth', 3, 1);
+    applyStatus(player.statuses, 'stealth', 12, 1);
     region.monsters.forEach((m) => { m.alerted = false; });
     audio.magic();
     fx?.vfx(player.x, player.y, 'smoke', '#94a3b8', 1.6);
-    fx?.floatText(player.x, player.y, 'Stealth!', '#cbd5e1');
-    pushLog(world, 'Smoke Bomb detonated! All nearby monsters lost sight of you.', 'combat');
+    fx?.floatText(player.x, player.y, 'Stealth 12s!', '#cbd5e1');
+    pushLog(world, 'Smoke Bomb detonated! All nearby monsters lost sight of you (12s Stealth).', 'combat');
     return true;
   }
 
   removeItemByTemplate(player, templateId, 1);
-  const healMult = hasPassive(player, 'cleric') ? 1.2 : 1.0;
-  const buffMult = hasPassive(player, 'alchemist') ? 1.25 : 1.0;
+  const d = getDerivedStats(player);
+  const healMult = 1 + (d.healPowerPct + (tpl.category === 'potion' ? d.potionPowerPct : 0)) / 100;
+  const buffMult = 1 + (tpl.category === 'potion' ? d.potionPowerPct : 0) / 100;
+  const maxHunger = player.maxHunger || getMaxHungerForJob(player.activeJob);
+  const maxThirst = player.maxThirst || getMaxThirstForJob(player.activeJob);
 
   if (tpl.healHp) {
     const amt = Math.round(tpl.healHp * healMult);
@@ -2596,26 +3942,38 @@ export function useConsumableItem(
     fx?.floatText(player.x, player.y, `+${amt} HP`, '#4ade80');
   }
   if (tpl.healMp) {
-    player.mp = Math.min(player.maxMp, player.mp + tpl.healMp);
-    fx?.floatText(player.x, player.y - 0.3, `+${tpl.healMp} MP`, '#60a5fa');
+    const amt = Math.round(tpl.healMp * (1 + (tpl.category === 'potion' ? d.potionPowerPct / 200 : 0)));
+    player.mp = Math.min(player.maxMp, player.mp + amt);
+    fx?.floatText(player.x, player.y - 0.3, `+${amt} MP`, '#60a5fa');
   }
   if (tpl.healStamina) {
     player.stamina = Math.min(player.maxStamina, player.stamina + tpl.healStamina);
   }
   if (tpl.hungerRestore) {
-    player.hunger = Math.min(100, player.hunger + tpl.hungerRestore);
+    player.hunger = Math.min(maxHunger, player.hunger + tpl.hungerRestore);
     fx?.floatText(player.x, player.y, `+${tpl.hungerRestore} Hunger`, '#fbbf24');
   }
   if (tpl.thirstRestore) {
-    player.thirst = Math.min(100, player.thirst + tpl.thirstRestore);
+    player.thirst = Math.min(maxThirst, player.thirst + tpl.thirstRestore);
     fx?.floatText(player.x, player.y - 0.3, `+${tpl.thirstRestore} Thirst`, '#38bdf8');
   }
   if (tpl.cureStatus) {
     player.statuses = player.statuses.filter((s) => !tpl.cureStatus!.includes(s.type));
   }
   if (tpl.applyBuff) {
-    const turns = Math.round(tpl.applyBuff.turns * buffMult);
-    applyStatus(player.statuses, tpl.applyBuff.type, turns, tpl.applyBuff.power);
+    const isFoodOrDrink = tpl.category === 'food' || tpl.category === 'drink';
+    // Balanced real-time buff durations (45s–120s food/drink, 40s–90s potions)
+    const durationSec = isFoodOrDrink
+      ? Math.max(45, Math.min(120, Math.round(tpl.applyBuff.turns * 8)))
+      : Math.max(40, Math.min(90, Math.round(tpl.applyBuff.turns * 6 * buffMult)));
+    const buffSource: BuffSource = isFoodOrDrink ? 'food' : 'potion';
+    applyStatus(player.statuses, tpl.applyBuff.type, durationSec, tpl.applyBuff.power, buffSource);
+    fx?.floatText(
+      player.x,
+      player.y - 0.6,
+      `${formatStatusValue(tpl.applyBuff.type, tpl.applyBuff.power)} (${formatRealTimeDuration(durationSec)})`,
+      '#fde047'
+    );
   }
 
   audio.potion();
@@ -2713,12 +4071,16 @@ function generateChestLoot(player: PlayerState, chest: ChestEntity): { gold: num
   const [gMin, gMax] = ranges[tier];
   const gold = Math.round((gMin + Math.floor(Math.random() * (gMax - gMin + 1))) * goldMult);
 
+  const jobChestArmors = getJobArmorIdsForLevel(
+    player.activeJob,
+    tier === 'wood' ? 1 : tier === 'bronze' ? 5 : tier === 'silver' ? 10 : tier === 'gold' ? 15 : 20
+  );
   const pools: Record<ChestTier, string[]> = {
-    wood: ['pot_hp_small', 'food_bread', 'drink_water', 'util_lockpick', 'mat_herb', 'boots_traveler'],
-    bronze: ['pot_hp_med', 'pot_buff_str', 'arm_chainmail', 'helm_iron', 'acc_shield_buckler', 'key_silver', 'util_fire_flask'],
-    silver: ['wpn_sword_silver', 'wpn_bow_elven', 'wpn_mace_sun', 'wpn_lute_royal', 'arm_robe_mystic', 'boots_wind', 'acc_ring_luck', 'pot_hp_large'],
-    gold: ['wpn_axe_obsidian', 'wpn_dagger_viper', 'wpn_staff_arcane', 'wpn_grimoire_abyss', 'wpn_hammer_titan', 'arm_plate_royal', 'helm_crown_sage', 'pot_full_elixir'],
-    ancient: ['wpn_sword_dragon', 'acc_amulet_dragon', 'arm_plate_royal', 'wpn_staff_arcane', 'pot_full_elixir'],
+    wood: ['pot_hp_small', 'food_bread', 'drink_water', 'util_lockpick', 'mat_herb', 'boots_traveler', ...jobChestArmors.slice(0, 1)],
+    bronze: ['pot_hp_med', 'pot_buff_str', 'arm_chainmail', 'helm_iron', 'acc_shield_buckler', 'key_silver', 'util_fire_flask', ...jobChestArmors],
+    silver: ['wpn_sword_silver', 'wpn_bow_elven', 'wpn_mace_sun', 'wpn_lute_royal', 'arm_robe_mystic', 'boots_wind', 'acc_ring_luck', 'pot_hp_large', ...jobChestArmors],
+    gold: ['wpn_axe_obsidian', 'wpn_dagger_viper', 'wpn_staff_arcane', 'wpn_grimoire_abyss', 'wpn_hammer_titan', 'arm_plate_royal', 'helm_crown_sage', 'pot_full_elixir', ...jobChestArmors],
+    ancient: ['wpn_sword_dragon', 'acc_amulet_dragon', 'arm_plate_royal', 'wpn_staff_arcane', 'pot_full_elixir', ...jobChestArmors],
   };
 
   const minRarity: Record<ChestTier, 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary'> = {
@@ -2810,20 +4172,218 @@ export function openChest(
   return { success: true, message: msg };
 }
 
+export function getResourceNodeMaxCharges(node: ResourceNode): number {
+  if (typeof node.maxCharges === 'number' && node.maxCharges >= 2 && node.maxCharges <= 5) {
+    return node.maxCharges;
+  }
+  const tpl = ITEM_TEMPLATES[node.itemId];
+  const inferredTier: 1 | 2 | 3 | 4 | 5 | undefined =
+    node.tier ||
+    (node.kind === 'ore_adamantite' || node.kind === 'obsidian_ore' || node.kind === 'rare_bush'
+      ? 5
+      : node.kind === 'ore_mithril'
+        ? 4
+        : node.kind === 'ore_gold' || node.kind === 'alch_bush' || node.kind === 'swamp_herb'
+          ? 3
+          : node.kind === 'ore_silver'
+            ? 2
+            : undefined);
+  return getResourceMaxChargesByTier(inferredTier, tpl?.rarity);
+}
+
+/**
+ * Ensures a resource node has rarity-scaled max charges (2–5) and applies any elapsed
+ * 30-second per-charge real-time recovery ticks. Returns true if >=1 charge recovered.
+ */
+export function syncResourceNodeCharges(node: ResourceNode, now = Date.now()): boolean {
+  const maxC = getResourceNodeMaxCharges(node);
+  node.maxCharges = maxC;
+
+  // Migrate legacy single-use nodes from older saves cleanly
+  if (typeof node.charges !== 'number') {
+    if (node.regenAt && node.regenAt > now) {
+      node.charges = 0;
+      node.nextChargeAt = Math.min(node.regenAt, now + RESOURCE_CHARGE_REGEN_MS);
+    } else {
+      node.charges = maxC;
+      node.nextChargeAt = undefined;
+    }
+    node.regenAt = undefined;
+    node.regenDurationMs = undefined;
+  }
+
+  let recovered = false;
+  if (node.charges < maxC) {
+    if (!node.nextChargeAt) {
+      node.nextChargeAt = now + RESOURCE_CHARGE_REGEN_MS;
+    } else if (now >= node.nextChargeAt) {
+      const elapsed = now - node.nextChargeAt;
+      const gained = 1 + Math.floor(elapsed / RESOURCE_CHARGE_REGEN_MS);
+      node.charges = Math.min(maxC, node.charges + gained);
+      recovered = true;
+      if (node.charges >= maxC) {
+        node.nextChargeAt = undefined;
+      } else {
+        node.nextChargeAt += gained * RESOURCE_CHARGE_REGEN_MS;
+      }
+    }
+  } else {
+    node.charges = maxC;
+    node.nextChargeAt = undefined;
+  }
+
+  node.depletedTurns = node.charges > 0 ? 0 : 1;
+  return recovered;
+}
+
+export function getResourceChargeStatus(
+  node: ResourceNode,
+  now = Date.now()
+): { charges: number; maxCharges: number; nextChargeSec: number; isRecovering: boolean } {
+  syncResourceNodeCharges(node, now);
+  const maxCharges = node.maxCharges ?? getResourceNodeMaxCharges(node);
+  const charges = Math.max(0, Math.min(maxCharges, node.charges ?? maxCharges));
+  const nextChargeSec =
+    charges < maxCharges && node.nextChargeAt && node.nextChargeAt > now
+      ? Math.ceil((node.nextChargeAt - now) / 1000)
+      : 0;
+  return {
+    charges,
+    maxCharges,
+    nextChargeSec,
+    isRecovering: charges < maxCharges,
+  };
+}
+
+export function isResourceReady(node: ResourceNode, now = Date.now()): boolean {
+  syncResourceNodeCharges(node, now);
+  return (node.charges ?? 0) > 0;
+}
+
+export function getResourceRegenRemainingSec(node: ResourceNode, now = Date.now()): number {
+  const st = getResourceChargeStatus(node, now);
+  return st.nextChargeSec;
+}
+
+export function formatCountdownMmSs(totalSec: number): string {
+  const clamped = Math.max(0, Math.ceil(totalSec));
+  const m = Math.floor(clamped / 60);
+  const s = clamped % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * Checks all regions for Ore Veins and Herb/Berry Bushes recovering charges (+1 charge every 30s).
+ */
+export function tickResourceRegeneration(world: WorldState, now = Date.now()): boolean {
+  let anyRecovered = false;
+  Object.values(world.regions).forEach((region) => {
+    region.resources.forEach((node) => {
+      if (syncResourceNodeCharges(node, now)) {
+        anyRecovered = true;
+      }
+    });
+  });
+  return anyRecovered;
+}
+
+export function getGatherStaminaCost(player: PlayerState): number {
+  const maxStm = Math.max(1, player.maxStamina || 64);
+  return Math.max(1, Math.round(maxStm * GATHER_STAMINA_COST_PCT));
+}
+
 export function gatherResource(player: PlayerState, world: WorldState, node: ResourceNode, fx?: FxSink): boolean {
-  if (node.depletedTurns > 0) {
-    pushLog(world, `${node.name} has not regrown yet (${node.depletedTurns} turns remaining).`, 'survival');
+  const now = Date.now();
+  const statusBefore = getResourceChargeStatus(node, now);
+  if (statusBefore.charges <= 0) {
+    const label = statusBefore.nextChargeSec > 0 ? formatCountdownMmSs(statusBefore.nextChargeSec) : '0:30';
+    pushLog(
+      world,
+      `${node.name} is depleted (0/${statusBefore.maxCharges} · +1 charge in ${label}).`,
+      'survival'
+    );
     return false;
   }
-  const bonusQty = Math.random() < player.lifeSkills.foraging.level * 0.12 ? 2 : 1;
-  const inst = createItemInstance(node.itemId, bonusQty);
+
+  const stmCost = getGatherStaminaCost(player);
+  if (player.stamina < stmCost) {
+    audio.error();
+    fx?.floatText(player.x, player.y - 0.5, `Need ${stmCost} STM (7.5%)`, '#fb923c');
+    pushLog(
+      world,
+      `Not enough Stamina to gather from ${node.name} (requires ${stmCost} STM · 7.5% Max STM).`,
+      'survival'
+    );
+    return false;
+  }
+
+  // Deduct 7.5% of Max Stamina per mining/harvesting action
+  player.stamina = Math.max(0, Math.round(player.stamina - stmCost));
+
+  const isOre = node.nodeCategory === 'ore' || isOreNodeKind(node.kind);
+  const tier = (node.tier || 1) as 1 | 2 | 3 | 4 | 5;
+  const skillKey: LifeSkillKey = isOre ? 'mining' : 'foraging';
+  if (!player.lifeSkills[skillKey]) {
+    player.lifeSkills[skillKey] = { level: 1, exp: 0, nextExp: 40 };
+  }
+  const skillLv = player.lifeSkills[skillKey].level;
+
+  // Base 1-2 yield with Mining / Foraging skill bonus for extra ore or herbs
+  let qty = 1;
+  if (Math.random() < 0.25 + skillLv * 0.11) qty += 1;
+  if (skillLv >= 4 && Math.random() < (skillLv - 3) * 0.08) qty += 1;
+
+  const inst = createItemInstance(node.itemId, qty);
   addItemToInventory(player, inst);
-  node.depletedTurns = 22;
-  gainLifeSkill(player, world, 'foraging', 15);
-  updateQuestProgress(player, world, 'gather', node.itemId, bonusQty);
+  updateQuestProgress(player, world, 'gather', node.itemId, qty);
+
+  // Secondary bonus material drop (e.g., extra berry from herb bush or rare shard from high-tier ore)
+  let secondaryText = '';
+  if (node.secondaryItemId && Math.random() < 0.35 + skillLv * 0.04) {
+    const secInst = createItemInstance(node.secondaryItemId, 1);
+    addItemToInventory(player, secInst);
+    updateQuestProgress(player, world, 'gather', node.secondaryItemId, 1);
+    secondaryText = ` + 1x ${secInst.name}`;
+  }
+
+  // Consume 1 charge and begin 30s per-charge recovery timer if not already ticking
+  const maxCharges = statusBefore.maxCharges;
+  const nextCharges = Math.max(0, statusBefore.charges - 1);
+  node.charges = nextCharges;
+  node.maxCharges = maxCharges;
+  if (nextCharges < maxCharges && !node.nextChargeAt) {
+    node.nextChargeAt = now + RESOURCE_CHARGE_REGEN_MS;
+  }
+  node.depletedTurns = nextCharges > 0 ? 0 : 1;
+
+  const nextSec = node.nextChargeAt ? Math.max(1, Math.ceil((node.nextChargeAt - now) / 1000)) : 30;
+  const chargeNote =
+    nextCharges > 0
+      ? `${nextCharges}/${maxCharges} left · +1 in ${formatCountdownMmSs(nextSec)}`
+      : `Depleted 0/${maxCharges} · +1 in ${formatCountdownMmSs(nextSec)}`;
+
+  const xpGain = isOre ? 14 + tier * 5 : 12 + tier * 4;
+  gainLifeSkill(player, world, skillKey, xpGain);
+
+  // Reward pop sound (tool strike SFX already synced to animation frames)
   audio.coin();
-  fx?.floatText(node.x, node.y, `+${bonusQty} ${inst.name}`, '#4ade80');
-  pushLog(world, `Gathered ${bonusQty}x ${inst.name} from ${node.name}.`, 'loot');
+  if (isOre) {
+    fx?.vfx(node.x, node.y, 'chest', '#fbbf24', 1);
+    fx?.floatText(node.x, node.y, `+${qty} ${inst.name} (-${stmCost} STM)`, '#fbbf24');
+    pushLog(
+      world,
+      `Mined ${qty}x ${inst.name}${secondaryText} from ${node.name} (-${stmCost} STM · ${chargeNote}).`,
+      'loot'
+    );
+  } else {
+    fx?.vfx(node.x, node.y, 'heal', '#4ade80', 1);
+    fx?.floatText(node.x, node.y, `+${qty} ${inst.name} (-${stmCost} STM)`, '#4ade80');
+    pushLog(
+      world,
+      `Harvested ${qty}x ${inst.name}${secondaryText} from ${node.name} (-${stmCost} STM · ${chargeNote}).`,
+      'loot'
+    );
+  }
   return true;
 }
 
@@ -2836,6 +4396,11 @@ export function craftRecipe(
   if (ls.level < recipe.minSkillLevel) {
     audio.error();
     return { ok: false, msg: `Requires ${recipe.requiredLifeSkill} Lv. ${recipe.minSkillLevel}.` };
+  }
+  const minBaseLv = recipe.minBaseLevel || 1;
+  if (player.baseLevel < minBaseLv) {
+    audio.error();
+    return { ok: false, msg: `Requires Base Lv. ${minBaseLv} (Current: Lv. ${player.baseLevel}).` };
   }
   const region = world.regions[player.regionId];
   if (recipe.requiresCampfireOrTown) {
@@ -2851,26 +4416,41 @@ export function craftRecipe(
       return { ok: false, msg: `Missing ${ITEM_TEMPLATES[ing.itemId]?.name}.` };
     }
   }
+
+  // Ensure bag space exists (or will open after consuming ingredients)
+  const outTpl = ITEM_TEMPLATES[recipe.outputItemId];
+  let qty = recipe.outputQty;
+  if ((recipe.station === 'alchemy' || recipe.station === 'refining') && hasPassive(player, 'alchemist') && Math.random() < 0.3) {
+    qty += 1;
+  }
+  const willFreeSlot = recipe.ingredients.some((ing) => countItem(player, ing.itemId) === ing.qty);
+  if (!willFreeSlot && !canFitItemInInventory(player, recipe.outputItemId, qty)) {
+    audio.error();
+    const maxSlots = getInventoryMaxSlots(player);
+    return {
+      ok: false,
+      msg: `Bag full (${player.inventory.length}/${maxSlots} slots)! Equip a larger Bag or clear space before crafting.`,
+    };
+  }
+
   for (const ing of recipe.ingredients) {
     removeItemByTemplate(player, ing.itemId, ing.qty);
   }
 
-  const outTpl = ITEM_TEMPLATES[recipe.outputItemId];
-  const isEquip = ['weapon', 'helm', 'armor', 'boots', 'accessory'].includes(outTpl.category);
+  const isEquip = ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory'].includes(outTpl.category);
   const smithBonus = recipe.station === 'smithing' && hasPassive(player, 'blacksmith') ? 15 : 0;
   const craftBonusScore = player.stats.luk + ls.level * 4 + smithBonus;
   const rarity = isEquip
     ? rollCraftRarity(craftBonusScore, recipe.craftTier || 1)
     : outTpl.rarity;
 
-  let qty = recipe.outputQty;
-  if ((recipe.station === 'alchemy' || recipe.station === 'refining') && hasPassive(player, 'alchemist') && Math.random() < 0.3) {
-    qty += 1;
-  }
-
   const created = createItemInstance(recipe.outputItemId, qty, rarity);
-  addItemToInventory(player, created);
-  gainLifeSkill(player, world, recipe.requiredLifeSkill, recipe.station === 'refining' ? 14 : 22);
+  addItemToInventory(player, created, world);
+  const lifeSkillExp =
+    recipe.station === 'refining'
+      ? 14 + recipe.minSkillLevel * 4
+      : 22 + recipe.minSkillLevel * 6 + Math.floor((recipe.minBaseLevel || 1) * 0.4);
+  gainLifeSkill(player, world, recipe.requiredLifeSkill, lifeSkillExp);
   audio.chestOpen();
   const rarityTag = isEquip ? ` (${RARITY_CONFIG[created.rarity].label})` : '';
   const msg = `Crafted ${qty}x ${created.name}${rarityTag}!`;
@@ -2887,19 +4467,21 @@ export function repositionAlliesNearPlayer(player: PlayerState, region: RegionSt
     [1, 1],
     [-1, -1],
   ];
+  const px = Math.round(player.x);
+  const py = Math.round(player.y);
   player.allies.forEach((ally, idx) => {
     for (let i = 0; i < offsets.length; i++) {
       const [ox, oy] = offsets[(idx + i) % offsets.length];
-      const nx = player.x + ox;
-      const ny = player.y + oy;
+      const nx = px + ox;
+      const ny = py + oy;
       if (nx > 0 && nx < region.width - 1 && ny > 0 && ny < region.height - 1 && isTileWalkable(region.tiles[ny][nx])) {
         ally.x = nx;
         ally.y = ny;
         return;
       }
     }
-    ally.x = player.x;
-    ally.y = player.y;
+    ally.x = px;
+    ally.y = py;
   });
 }
 
@@ -2907,20 +4489,25 @@ export function interactNearby(
   player: PlayerState,
   world: WorldState,
   fx?: FxSink
-): { acted: boolean; openedChest?: ChestEntity; talkedNpc?: NpcEntity; nothingNearby?: boolean } {
+): {
+  acted: boolean;
+  openedChest?: ChestEntity;
+  talkedNpc?: NpcEntity;
+  gatherNode?: ResourceNode;
+  nothingNearby?: boolean;
+} {
   const region = world.regions[player.regionId];
   const facingDx = player.facing === 'left' ? -1 : 1;
 
   const isWithinOneTile = (x: number, y: number) =>
-    Math.max(Math.abs(x - player.x), Math.abs(y - player.y)) <= 1;
+    Math.hypot(x - player.x, y - player.y) <= 1.75;
 
   const scoreTarget = (x: number, y: number) => {
     const dx = x - player.x;
     const dy = y - player.y;
-    if (dx === facingDx && dy === 0) return 0; // directly in front
-    const manhattan = Math.abs(dx) + Math.abs(dy);
-    if (manhattan === 1) return 1; // 4 cardinal neighbors
-    return 2; // 4 diagonal neighbors (still 1 tile around player)
+    const dist = Math.hypot(dx, dy);
+    const inFrontBonus = Math.sign(dx) === facingDx ? -0.35 : 0;
+    return dist + inFrontBonus;
   };
 
   // 1. Nearby NPC within 1 tile around player
@@ -2947,16 +4534,13 @@ export function interactNearby(
     return { acted: false, openedChest: chest };
   }
 
-  // 3. Nearby active Resource Node within 1 tile around player
-  const nearbyResources = region.resources
-    .filter((r) => r.depletedTurns === 0 && isWithinOneTile(r.x, r.y))
-    .sort((a, b) => scoreTarget(a.x, a.y) - scoreTarget(b.x, b.y));
+  // Resource Nodes are triggered exclusively by pressing SPACE (not F/E interact).
+  const nearbyResources = region.resources.filter((r) => isWithinOneTile(r.x, r.y));
   if (nearbyResources.length > 0) {
     const res = nearbyResources[0];
-    if (res.x < player.x) player.facing = 'left';
-    else if (res.x > player.x) player.facing = 'right';
-    const ok = gatherResource(player, world, res, fx);
-    return { acted: ok };
+    const isOre = res.nodeCategory === 'ore' || isOreNodeKind(res.kind);
+    fx?.floatText(res.x, res.y - 0.5, `Press SPACE to ${isOre ? 'Mine' : 'Harvest'}`, '#fde047');
+    return { acted: false };
   }
 
   return { acted: false, nothingNearby: true };
@@ -2968,7 +4552,13 @@ export function movePlayerStep(
   dx: number,
   dy: number,
   fx?: FxSink
-): { acted: boolean; openedChest?: ChestEntity; talkedNpc?: NpcEntity; battleMob?: MonsterEntity } {
+): {
+  acted: boolean;
+  openedChest?: ChestEntity;
+  talkedNpc?: NpcEntity;
+  battleMob?: MonsterEntity;
+  gatherNode?: ResourceNode;
+} {
   const region = world.regions[player.regionId];
   const nx = player.x + dx;
   const ny = player.y + dy;
@@ -2999,11 +4589,10 @@ export function movePlayerStep(
     return { acted: false, openedChest: chest };
   }
 
-  // Check resource node -> gather!
+  // Check resource node -> begin unskippable 3-second mine/harvest animation!
   const res = region.resources.find((r) => r.x === nx && r.y === ny);
-  if (res && res.depletedTurns === 0) {
-    const ok = gatherResource(player, world, res, fx);
-    return { acted: ok };
+  if (res && isResourceReady(res)) {
+    return { acted: false, gatherNode: res };
   }
 
   // Check portal (supports open-world transitions AND dynamic 10F-50F dungeon floor transitions)
@@ -3149,15 +4738,24 @@ export function advanceWorldTurn(
   });
 
   // Natural regeneration (slowed when hungry/thirsty)
+  // Out-of-battle passive MP regeneration gently recovers MP up to 50% of Max MP
   const regenFactor = d.isHungry || d.isThirsty ? 0.3 : 1.0;
+  const outOfBattleMpCap = Math.floor(player.maxMp * OUT_OF_BATTLE_MP_REGEN_CAP_RATIO);
+  const mpGain = calcOutOfBattleMpRegen(
+    player.maxMp,
+    d.wis,
+    hasPassive(player, 'mage'),
+    region.isSafeZone,
+    regenFactor,
+  );
   if (region.isSafeZone) {
     player.hp = Math.min(player.maxHp, player.hp + Math.round(6 * regenFactor));
-    player.mp = Math.min(player.maxMp, player.mp + Math.round(6 * regenFactor));
     player.stamina = Math.min(player.maxStamina, player.stamina + 8);
   } else {
     player.stamina = Math.min(player.maxStamina, player.stamina + Math.round(4 * regenFactor));
-    const mpRegen = (hasPassive(player, 'mage') ? 3 : 1) + Math.floor(d.wis / 10);
-    player.mp = Math.min(player.maxMp, player.mp + Math.round(mpRegen * regenFactor));
+  }
+  if (player.mp < outOfBattleMpCap) {
+    player.mp = Math.min(outOfBattleMpCap, player.mp + mpGain);
   }
 
   // Hunger & Thirst gradual decay (mitigated by VIT)
@@ -3190,9 +4788,10 @@ export function advanceWorldTurn(
   });
   player.statuses = player.statuses.filter((s) => s.turns > 0);
 
-  // Resource nodes respawn
+  // Real-time resource node regeneration check
+  tickResourceRegeneration(world);
   region.resources.forEach((r) => {
-    if (r.depletedTurns > 0) r.depletedTurns -= 1;
+    if (!r.regenAt && r.depletedTurns > 0) r.depletedTurns -= 1;
   });
 
   // Allies follow player on overworld
@@ -3390,10 +4989,12 @@ export function equipItem(player: PlayerState, world: WorldState, uid: string): 
   if (!tpl) return { ok: false, msg: 'Invalid item template.' };
   const slotMap: Partial<Record<string, EquipSlot>> = {
     weapon: 'weapon',
+    subWeapon: 'subWeapon',
     helm: 'helm',
     armor: 'armor',
     boots: 'boots',
     accessory: 'accessory',
+    bag: 'bag',
   };
   const slot = slotMap[tpl.category];
   if (!slot) return { ok: false, msg: 'This item cannot be equipped.' };
@@ -3404,6 +5005,48 @@ export function equipItem(player: PlayerState, world: WorldState, uid: string): 
     const msg = `Cannot equip ${inst.name}: ${req.reason}.`;
     pushLog(world, msg, 'system');
     return { ok: false, msg };
+  }
+
+  if (slot === 'bag') {
+    const nextCap = tpl.bagSlots || FALLBACK_BAG_SLOTS;
+    const prevBag = player.equipment.bag;
+    const resultingSlots = player.inventory.length - 1 + (prevBag ? 1 : 0);
+    if (resultingSlots > nextCap) {
+      audio.error();
+      const msg = `Cannot switch to ${inst.name} (${nextCap} slots): you currently carry ${resultingSlots} slots of items. Store or sell items first.`;
+      pushLog(world, msg, 'system');
+      return { ok: false, msg };
+    }
+  }
+
+  // Enforce 1H vs 2H weapon rules with Sub-Weapon slot
+  if (slot === 'subWeapon') {
+    const curWpn = player.equipment.weapon;
+    const curWpnTpl = curWpn ? ITEM_TEMPLATES[curWpn.templateId] : undefined;
+    if (curWpnTpl && getWeaponHandedness(curWpnTpl.weaponType, curWpnTpl.handed) === '2H') {
+      audio.error();
+      const msg = `Cannot equip ${inst.name}: ${curWpn!.name} is a Two-Handed (2H) weapon. Equip a 1H weapon first to pair with a Sub-Weapon.`;
+      pushLog(world, msg, 'system');
+      return { ok: false, msg };
+    }
+  }
+
+  let autoUnequipNote = '';
+  if (slot === 'weapon' && getWeaponHandedness(tpl.weaponType, tpl.handed) === '2H' && player.equipment.subWeapon) {
+    const bagCap = getInventoryMaxSlots(player);
+    const prevWpn = player.equipment.weapon;
+    // Equipping this weapon removes 1 item from inventory, puts prevWpn (if any) + subWeapon back in
+    const projectedSlots = player.inventory.length - 1 + (prevWpn ? 1 : 0) + 1;
+    if (projectedSlots > bagCap) {
+      audio.error();
+      const msg = `Bag full (${bagCap} slots): free 1 slot so ${player.equipment.subWeapon.name} can be unequipped when equipping 2H ${inst.name}.`;
+      pushLog(world, msg, 'system');
+      return { ok: false, msg };
+    }
+    const removedSub = player.equipment.subWeapon;
+    player.equipment.subWeapon = undefined;
+    player.inventory.push(removedSub);
+    autoUnequipNote = ` · Unequipped ${removedSub.name} (2H weapon)`;
   }
 
   player.inventory.splice(idx, 1);
@@ -3424,20 +5067,69 @@ export function equipItem(player: PlayerState, world: WorldState, uid: string): 
     if (aff.status === 'penalty') {
       penaltyWarn = ` (WARNING: ${aff.label})`;
     }
-  } else if (tpl.armorClass && tpl.armorClass !== 'all') {
-    const aff = getArmorAffinity(player.activeJob, tpl.armorClass);
+  } else if (slot !== 'subWeapon' && slot !== 'bag' && (tpl.recommendedJobs || (tpl.armorClass && tpl.armorClass !== 'all'))) {
+    const aff = getArmorAffinity(player.activeJob, tpl.armorClass, tpl.recommendedJobs);
     if (aff.status === 'penalty') {
-      penaltyWarn = ` (WARNING: ${aff.label})`;
+      penaltyWarn = ` (WARNING: ${aff.label} — suited for ${aff.suitedLabel})`;
     }
   }
 
   audio.uiClick();
-  const msg = `Equipped ${inst.name}${penaltyWarn}.`;
+  const bagExtra = slot === 'bag' ? ` (${tpl.bagSlots} Slots)` : '';
+  const handExtra = slot === 'weapon' ? ` [${getWeaponHandedness(tpl.weaponType, tpl.handed)}]` : '';
+  const msg = `Equipped ${inst.name}${handExtra}${bagExtra}${autoUnequipNote}${penaltyWarn}.`;
+  pushLog(world, msg, 'system');
+  return { ok: true, msg };
+}
+
+export function unequipItem(
+  player: PlayerState,
+  world: WorldState,
+  slot: EquipSlot
+): { ok: boolean; msg: string } {
+  const current = player.equipment[slot];
+  if (!current) {
+    return { ok: false, msg: 'Slot is already empty.' };
+  }
+
+  if (slot === 'bag') {
+    const resultingSlots = player.inventory.length + 1;
+    if (resultingSlots > FALLBACK_BAG_SLOTS) {
+      audio.error();
+      const msg = `Cannot unequip ${current.name}: you carry ${player.inventory.length} slots (unequipped base limit is ${FALLBACK_BAG_SLOTS} slots). Store or sell items first.`;
+      pushLog(world, msg, 'system');
+      return { ok: false, msg };
+    }
+  } else {
+    const bagCap = getInventoryMaxSlots(player);
+    if (player.inventory.length >= bagCap) {
+      audio.error();
+      const msg = `Bag full (${player.inventory.length}/${bagCap} slots): free 1 slot before unequipping ${current.name}.`;
+      pushLog(world, msg, 'system');
+      return { ok: false, msg };
+    }
+  }
+
+  player.equipment[slot] = undefined;
+  player.inventory.push(current);
+
+  const d = getDerivedStats(player);
+  player.maxHp = d.maxHp;
+  player.maxMp = d.maxMp;
+  player.maxStamina = d.maxStamina;
+  player.hp = Math.min(player.hp, player.maxHp);
+  player.mp = Math.min(player.mp, player.maxMp);
+  player.stamina = Math.min(player.stamina, player.maxStamina);
+
+  audio.uiClick();
+  const msg = `Unequipped ${current.name}.`;
   pushLog(world, msg, 'system');
   return { ok: true, msg };
 }
 
 export function restAtCampfireOrInn(player: PlayerState, world: WorldState, isInn: boolean): boolean {
+  const maxHunger = player.maxHunger || getMaxHungerForJob(player.activeJob);
+  const maxThirst = player.maxThirst || getMaxThirstForJob(player.activeJob);
   if (isInn) {
     const cost = hasPassive(player, 'bard') ? 16 : 20;
     if (player.gold < cost) {
@@ -3446,8 +5138,8 @@ export function restAtCampfireOrInn(player: PlayerState, world: WorldState, isIn
       return false;
     }
     player.gold -= cost;
-    player.hunger = 100;
-    player.thirst = 100;
+    player.hunger = maxHunger;
+    player.thirst = maxThirst;
   } else {
     player.hunger = Math.max(0, player.hunger - 8);
     player.thirst = Math.max(0, player.thirst - 8);
@@ -3552,6 +5244,349 @@ export function dismissPartyAlly(player: PlayerState, world: WorldState, allyId:
 }
 
 // =========================================================================
+// TOWN FACILITIES: STORAGE WAREHOUSE, REFORGE, SCALED MERCENARIES & TRAINING ALTAR
+// =========================================================================
+
+export function depositItemToStorage(
+  player: PlayerState,
+  world: WorldState,
+  uid: string
+): { ok: boolean; msg: string } {
+  if (!player.storage) player.storage = [];
+  const idx = player.inventory.findIndex((i) => i.uid === uid);
+  if (idx === -1) return { ok: false, msg: 'Item not found in bag.' };
+  const item = player.inventory[idx];
+  const tpl = ITEM_TEMPLATES[item.templateId];
+  player.inventory.splice(idx, 1);
+
+  if (tpl?.stackable) {
+    const existing = player.storage.find((s) => s.templateId === item.templateId);
+    if (existing) {
+      existing.quantity += item.quantity;
+    } else {
+      player.storage.push(item);
+    }
+  } else {
+    player.storage.push(item);
+  }
+  audio.uiClick();
+  const msg = `Deposited ${item.name} x${item.quantity} into Valdris Warehouse.`;
+  pushLog(world, msg, 'system');
+  return { ok: true, msg };
+}
+
+export function withdrawItemFromStorage(
+  player: PlayerState,
+  world: WorldState,
+  uid: string
+): { ok: boolean; msg: string } {
+  if (!player.storage) player.storage = [];
+  const idx = player.storage.findIndex((i) => i.uid === uid);
+  if (idx === -1) return { ok: false, msg: 'Item not found in Warehouse.' };
+  const item = player.storage[idx];
+  if (!canFitItemInInventory(player, item.templateId, item.quantity)) {
+    audio.error();
+    const maxSlots = getInventoryMaxSlots(player);
+    const msg = `Bag full (${player.inventory.length}/${maxSlots} slots)! Equip a larger Bag or free up space first.`;
+    pushLog(world, msg, 'system');
+    return { ok: false, msg };
+  }
+  player.storage.splice(idx, 1);
+  addItemToInventory(player, item, world);
+  audio.uiClick();
+  const msg = `Withdrew ${item.name} x${item.quantity} from Valdris Warehouse.`;
+  pushLog(world, msg, 'system');
+  return { ok: true, msg };
+}
+
+export function getReforgeCost(inst: ItemInstance, discountMult = 1): number {
+  const tpl = ITEM_TEMPLATES[inst.templateId];
+  const base = Math.max(45, Math.round((tpl?.baseValue || 100) * 0.42 + (tpl?.minLevel || 1) * 14));
+  return Math.max(30, Math.round(base * discountMult));
+}
+
+export function reforgeEquipmentItem(
+  player: PlayerState,
+  world: WorldState,
+  uid: string
+): { ok: boolean; msg: string; item?: ItemInstance } {
+  const discount = hasPassive(player, 'bard') ? 0.85 : 1.0;
+  let target: ItemInstance | undefined;
+  let equipSlotKey: EquipSlot | undefined;
+  let invIdx = -1;
+
+  for (const [slot, inst] of Object.entries(player.equipment) as [EquipSlot, ItemInstance | undefined][]) {
+    if (inst?.uid === uid) {
+      target = inst;
+      equipSlotKey = slot;
+      break;
+    }
+  }
+  if (!target) {
+    invIdx = player.inventory.findIndex((i) => i.uid === uid);
+    if (invIdx >= 0) target = player.inventory[invIdx];
+  }
+  if (!target) return { ok: false, msg: 'Equipment item not found.' };
+
+  const cost = getReforgeCost(target, discount);
+  if (player.gold < cost) {
+    audio.error();
+    return { ok: false, msg: `Not enough Gold to Reforge (requires ${cost}G).` };
+  }
+  player.gold -= cost;
+
+  const oldEnchant = target.enchantLevel || 0;
+  const fresh = createItemInstance(target.templateId, 1);
+  fresh.uid = target.uid;
+  fresh.enchantLevel = oldEnchant;
+
+  // Re-apply existing enchant bonuses cleanly on top of freshly reforged rarity & roll
+  if (oldEnchant > 0) {
+    const tpl = ITEM_TEMPLATES[fresh.templateId];
+    const enchPct = oldEnchant * 0.08;
+    if (tpl?.atk) fresh.bonusAtk += Math.max(oldEnchant, Math.round(tpl.atk * enchPct));
+    if (tpl?.mag) fresh.bonusMag += Math.max(oldEnchant, Math.round(tpl.mag * enchPct));
+    if (tpl?.def) fresh.bonusDef += Math.max(oldEnchant, Math.round(tpl.def * enchPct));
+    if (tpl?.maxHp) fresh.bonusMaxHp = (fresh.bonusMaxHp || 0) + Math.round(tpl.maxHp * enchPct);
+    if (tpl?.maxMp) fresh.bonusMaxMp = (fresh.bonusMaxMp || 0) + Math.round(tpl.maxMp * enchPct);
+  }
+
+  if (equipSlotKey) {
+    player.equipment[equipSlotKey] = fresh;
+    const d = getDerivedStats(player);
+    player.maxHp = d.maxHp;
+    player.maxMp = d.maxMp;
+    player.hp = Math.min(player.hp, player.maxHp);
+    player.mp = Math.min(player.mp, player.maxMp);
+  } else if (invIdx >= 0) {
+    player.inventory[invIdx] = fresh;
+  }
+
+  audio.levelUp();
+  const rarLabel = RARITY_CONFIG[fresh.rarity].label;
+  const msg = `Reforged ${fresh.name} into ${rarLabel} (+${fresh.gachaRollPct}% Roll, +${fresh.rarityAllStatPct || 0}% Rarity All-Stat)!`;
+  pushLog(world, `Blacksmith Reforge: ${msg}`, 'loot');
+  return { ok: true, msg, item: fresh };
+}
+
+export interface MercenaryOffer {
+  id: string;
+  name: string;
+  title: string;
+  jobId: JobId;
+  spriteKey: string;
+  level: number;
+  maxHp: number;
+  atk: number;
+  def: number;
+  range: number;
+  rentCost: number;
+  roleDesc: string;
+}
+
+const MERCENARY_ROSTER_SEEDS: {
+  id: string;
+  name: string;
+  title: string;
+  jobId: JobId;
+  spriteKey: string;
+  levelOffset: -1 | 0 | 1;
+  hpMult: number;
+  atkMult: number;
+  defMult: number;
+  range: number;
+  roleDesc: string;
+}[] = [
+  {
+    id: 'merc_alden', name: 'Sir Alden', title: 'Iron Vanguard', jobId: 'knight', spriteKey: 'job_knight',
+    levelOffset: 0, hpMult: 1.25, atkMult: 0.95, defMult: 1.3, range: 1,
+    roleDesc: 'Stalwart frontline tank using Shield Wall & Oath strikes.',
+  },
+  {
+    id: 'merc_sera', name: 'Sera Windrunner', title: 'Deepwood Marksman', jobId: 'ranger', spriteKey: 'job_ranger',
+    levelOffset: -1, hpMult: 0.9, atkMult: 1.18, defMult: 0.85, range: 4,
+    roleDesc: 'Agile archer peppering foes with critical volleys and traps.',
+  },
+  {
+    id: 'merc_mira', name: 'Sister Mira', title: 'Sanctuary Cleric', jobId: 'cleric', spriteKey: 'job_cleric',
+    levelOffset: 0, hpMult: 1.0, atkMult: 0.92, defMult: 1.05, range: 3,
+    roleDesc: 'Devoted healer restoring party HP and purifying debuffs.',
+  },
+  {
+    id: 'merc_kane', name: 'Kane Bloodaxe', title: 'Highland Ravager', jobId: 'berserker', spriteKey: 'job_berserker',
+    levelOffset: 1, hpMult: 1.12, atkMult: 1.28, defMult: 0.9, range: 1,
+    roleDesc: 'Veteran bruiser delivering ferocious AoE cleaves & bleeds.',
+  },
+  {
+    id: 'merc_lyra_mage', name: 'Magus Evelyn', title: 'Astral Arcanist', jobId: 'mage', spriteKey: 'job_mage',
+    levelOffset: 1, hpMult: 0.86, atkMult: 1.26, defMult: 0.82, range: 4,
+    roleDesc: 'Elemental scholar unleashing firestorms and frost crowd control.',
+  },
+];
+
+export function getScaledMercenaryOffers(player: PlayerState): MercenaryOffer[] {
+  const mainLv = Math.max(1, player.mainLevel || player.baseLevel || 1);
+  const discount = hasPassive(player, 'bard') ? 0.85 : 1.0;
+  return MERCENARY_ROSTER_SEEDS.map((seed) => {
+    const lv = calcMercenaryLevel(mainLv, seed.levelOffset);
+    const maxHp = Math.round((96 + lv * 22) * seed.hpMult);
+    const atk = Math.round((14 + lv * 4.4) * seed.atkMult);
+    const def = Math.round((8 + lv * 2.3) * seed.defMult);
+    const rentCost = Math.round(calcMercenaryRentCost(lv) * discount);
+    return {
+      id: seed.id,
+      name: seed.name,
+      title: seed.title,
+      jobId: seed.jobId,
+      spriteKey: seed.spriteKey,
+      level: lv,
+      maxHp,
+      atk,
+      def,
+      range: seed.range,
+      rentCost,
+      roleDesc: seed.roleDesc,
+    };
+  });
+}
+
+export function hireScaledMercenary(
+  player: PlayerState,
+  world: WorldState,
+  offer: MercenaryOffer
+): { ok: boolean; msg: string } {
+  if (player.allies.length >= 2) {
+    audio.error();
+    return { ok: false, msg: 'Party is full (max 3 total members including you).' };
+  }
+  if (player.allies.some((a) => a.sourceNpcId === offer.id)) {
+    audio.error();
+    return { ok: false, msg: `${offer.name} is already in your party.` };
+  }
+  if (player.gold < offer.rentCost) {
+    audio.error();
+    return { ok: false, msg: `Not enough Gold (requires ${offer.rentCost}G).` };
+  }
+  player.gold -= offer.rentCost;
+  player.allies.push({
+    id: `ally_${offer.id}_${Date.now().toString(36)}`,
+    sourceNpcId: offer.id,
+    name: offer.name,
+    spriteKey: offer.spriteKey,
+    kind: 'party_npc',
+    jobId: offer.jobId,
+    tactic: offer.jobId === 'cleric' ? 'support' : offer.jobId === 'knight' ? 'defensive' : 'aggressive',
+    level: offer.level,
+    upgradeRank: 0,
+    x: player.x,
+    y: player.y,
+    hp: offer.maxHp,
+    maxHp: offer.maxHp,
+    atk: offer.atk,
+    def: offer.def,
+    range: offer.range,
+    statuses: [],
+    skillCooldowns: {},
+    hitFlash: 0,
+  });
+  audio.levelUp();
+  const msg = `Hired ${offer.name} (Lv.${offer.level} ${JOBS[offer.jobId].name}) for ${offer.rentCost}G!`;
+  pushLog(world, `Mercenary Guild: ${msg}`, 'system');
+  return { ok: true, msg };
+}
+
+export function upgradeMercenaryGear(
+  player: PlayerState,
+  world: WorldState,
+  allyId: string
+): { ok: boolean; msg: string } {
+  const ally = player.allies.find((a) => a.id === allyId && a.kind === 'party_npc');
+  if (!ally) return { ok: false, msg: 'Mercenary not found in party.' };
+  const rank = ally.upgradeRank || 0;
+  if (rank >= 10) return { ok: false, msg: `${ally.name}'s gear is already at Max Upgrade (+10).` };
+  const targetLv = Math.max(ally.level || 1, player.mainLevel || player.baseLevel || 1);
+  const cost = Math.round(calcMercenaryUpgradeCost(targetLv, rank) * (hasPassive(player, 'bard') ? 0.85 : 1.0));
+  if (player.gold < cost) {
+    audio.error();
+    return { ok: false, msg: `Not enough Gold to upgrade ${ally.name} (requires ${cost}G).` };
+  }
+  player.gold -= cost;
+  ally.upgradeRank = rank + 1;
+  ally.level = targetLv;
+  ally.maxHp = Math.round(ally.maxHp * 1.12 + 16);
+  ally.hp = ally.maxHp;
+  ally.atk = Math.round(ally.atk * 1.12 + 3);
+  ally.def = Math.round(ally.def * 1.12 + 2);
+  audio.levelUp();
+  const msg = `Upgraded ${ally.name} to Rank +${ally.upgradeRank} (Lv.${ally.level} · HP ${ally.maxHp}, ATK ${ally.atk}, DEF ${ally.def})!`;
+  pushLog(world, `Mercenary Guild: ${msg}`, 'system');
+  return { ok: true, msg };
+}
+
+export interface TrainingDummyResult {
+  actionLabel: string;
+  mainDmg: number;
+  isCrit: boolean;
+  followUpTriggered: boolean;
+  followUpDmg: number;
+  followUpNote?: string;
+  totalDmg: number;
+  dummyDef: number;
+}
+
+export function simulateTrainingDummyStrike(
+  player: PlayerState,
+  dummyDef = 12,
+  skill?: SkillDef
+): TrainingDummyResult {
+  const d = getDerivedStats(player);
+  const isMagicWeapon = d.weaponType === 'staff' || d.weaponType === 'grimoire';
+  let mainDmg = 0;
+  let isCrit = false;
+  let actionLabel = 'Basic Attack';
+
+  if (skill) {
+    const rank = Math.max(1, getSkillLevel(player, skill.id));
+    const eff = getEffectiveSkill(skill, rank, player);
+    actionLabel = `${skill.name} Lv.${eff.level}`;
+    const isPhys = (skill.damageType || 'physical') === 'physical';
+    const baseOff = isPhys ? d.atk : d.mag;
+    isCrit = Math.random() * 100 < d.critChance;
+    const critMult = isCrit ? d.critDamagePct / 100 : 1;
+    const raw = baseOff * (eff.damageMult || 1.0) + eff.statFlatBonus;
+    mainDmg = Math.max(4, Math.round((raw - dummyDef * 0.5) * critMult * (0.95 + Math.random() * 0.1)));
+  } else {
+    const baseOff = isMagicWeapon ? d.mag : d.atk;
+    isCrit = Math.random() * 100 < d.critChance;
+    const critMult = isCrit ? d.critDamagePct / 100 : 1;
+    mainDmg = Math.max(4, Math.round((baseOff - dummyDef * 0.5) * critMult * (0.95 + Math.random() * 0.1)));
+  }
+
+  let followUpTriggered = false;
+  let followUpDmg = 0;
+  let followUpNote: string | undefined;
+  if (d.subWeaponFollowUpChance > 0 && Math.random() * 100 < d.subWeaponFollowUpChance) {
+    followUpTriggered = true;
+    const subOff = isMagicWeapon ? d.mag : d.atk;
+    followUpDmg = Math.max(3, Math.round((subOff * d.subWeaponFollowUpMult - dummyDef * 0.35) * (0.92 + Math.random() * 0.16)));
+    followUpNote = d.subWeaponSpecial
+      ? `${d.subWeaponName} (${d.subWeaponSpecial.replace('_', ' ').toUpperCase()})`
+      : d.subWeaponName;
+  }
+
+  return {
+    actionLabel,
+    mainDmg,
+    isCrit,
+    followUpTriggered,
+    followUpDmg,
+    followUpNote,
+    totalDmg: mainDmg + followUpDmg,
+    dummyDef,
+  };
+}
+
+// =========================================================================
 // COLLISION-TRIGGERED TURN-BASED BATTLE EVENT ENGINE
 // =========================================================================
 
@@ -3636,7 +5671,7 @@ export function createBattleEncounter(
     enemies.push(extra);
   }
 
-  // Boss Base Shield: scales 5% (low-level bosses) to 15% (high/endgame bosses) of Max HP, strictly never exceeding Max HP
+  // Boss Base Shield & Unique Shield-Bearer Mob Opening Guard Shield
   enemies.forEach((e) => {
     if (e.tier === 'boss' && e.maxShield === undefined) {
       const lvRatio = Math.max(0, Math.min(1, (e.level - 4) / 42));
@@ -3644,11 +5679,26 @@ export function createBattleEncounter(
       const maxShield = Math.min(e.maxHp, Math.max(6, Math.round(e.maxHp * shieldPct)));
       e.maxShield = maxShield;
       e.shield = maxShield;
+    } else if (e.tier !== 'boss' && e.maxShield === undefined) {
+      const shieldProf = SHIELD_BEARER_MOB_PROFILES[e.templateId];
+      if (shieldProf?.openingShieldPct) {
+        const maxShield = Math.min(e.maxHp, Math.max(10, Math.round(e.maxHp * shieldProf.openingShieldPct)));
+        e.maxShield = maxShield;
+        e.shield = maxShield;
+      }
     }
   });
 
+  const initialEnemyCount = enemies.length;
+  const soloAtkBonus = rollSoloEncounterAtkBonus(initialEnemyCount);
+  if (soloAtkBonus > 0 && enemies[0]) {
+    enemies[0].atk += soloAtkBonus;
+    if (enemies[0].mag > 0) enemies[0].mag += soloAtkBonus;
+  }
+
   const enemyNames = enemies.map((e) => `${e.name} (Lv.${e.level})`).join(', ');
   const bossWithShield = enemies.find((e) => e.tier === 'boss' && (e.shield || 0) > 0);
+  const shieldedMobs = enemies.filter((e) => e.tier !== 'boss' && (e.shield || 0) > 0);
   const intro =
     leadMob.tier === 'boss'
       ? `BOSS ENCOUNTER (${enemies.length} Foes)! ${enemyNames} block your path!`
@@ -3656,7 +5706,7 @@ export function createBattleEncounter(
         ? `ELITE ENCOUNTER (${enemies.length} Foes)! ${enemyNames} challenge you!`
         : enemies.length > 1
           ? `Pack Battle (${enemies.length} Foes)! ${enemyNames} surround you!`
-          : `Battle started against ${enemyNames}!`;
+          : `Solo Encounter! ${enemyNames} lunges with heightened ferocity (+${soloAtkBonus} Solo ATK)!`;
 
   pushLog(world, intro, 'combat');
 
@@ -3670,6 +5720,16 @@ export function createBattleEncounter(
       )
     );
   }
+  shieldedMobs.forEach((sm) => {
+    if (sm.maxShield) {
+      initLog.push(
+        makeBattleLog(
+          `${sm.name} enters battle guarded by a ${sm.maxShield} HP Shield!`,
+          'enemy'
+        )
+      );
+    }
+  });
   initLog.push(
     makeBattleLog(
       enemies.length > 1
@@ -3683,6 +5743,7 @@ export function createBattleEncounter(
     id: `bat_${Date.now().toString(36)}`,
     regionId: player.regionId,
     enemies,
+    initialEnemyCount,
     selectedEnemyId: leadMob.id,
     round: 1,
     isGuarding: false,
@@ -3857,20 +5918,125 @@ const MONSTER_TACTICAL_SKILLS: Record<string, MonsterSkillDef[]> = {
     { id: 'ms_malakor_oblivion', name: 'BOSS ART · Abyssal Oblivion', vfx: 'dark', motion: 'cast', color: '#c084fc', damageMult: 1.32, isAoe: true, statusApply: { type: 'curse', turns: 3, power: 28, chance: 0.9 }, drainMp: 18 },
     { id: 'ms_malakor_reap', name: 'BOSS ART · Sovereign Soul Reap', vfx: 'drain', motion: 'lunge', color: '#ef4444', damageMult: 1.24, statusApply: { type: 'armor_break', turns: 3, power: 28, chance: 0.85 }, lifestealPct: 28 },
   ],
+  meadow_boar: [
+    { id: 'ms_boar_gore', name: 'Tusk Rush', vfx: 'impact', motion: 'lunge', color: '#f97316', damageMult: 1.12, statusApply: { type: 'bleed', turns: 2, power: 5, chance: 0.72 } },
+  ],
+  spore_cap: [
+    { id: 'ms_spore_cloud', name: 'Noxious Spore Puff', vfx: 'poison', motion: 'cast', color: '#4ade80', damageMult: 0.95, statusApply: { type: 'poison', turns: 3, power: 6, chance: 0.78 } },
+  ],
+  reef_jelly: [
+    { id: 'ms_tide_shock', name: 'Tideglow Arc', vfx: 'lightning', motion: 'cast', color: '#38bdf8', damageMult: 1.04, statusApply: { type: 'slow', turns: 2, power: 1, chance: 0.75 } },
+  ],
+  harbor_brigand: [
+    { id: 'ms_halberd_sweep', name: 'Boarding Cleave', vfx: 'cleave', motion: 'lunge', color: '#fb923c', damageMult: 1.12, statusApply: { type: 'armor_break', turns: 2, power: 16, chance: 0.7 } },
+  ],
+  briar_treant: [
+    { id: 'ms_thorn_snare', name: 'Bramble Lash', vfx: 'impact', motion: 'lunge', color: '#22c55e', damageMult: 1.05, statusApply: { type: 'slow', turns: 2, power: 1, chance: 0.74 } },
+  ],
+  dusk_bat: [
+    { id: 'ms_bat_leech', name: 'Twilight Drain Bite', vfx: 'drain', motion: 'lunge', color: '#f43f5e', damageMult: 1.08, lifestealPct: 32, statusApply: { type: 'bleed', turns: 2, power: 7, chance: 0.7 } },
+  ],
+  mist_wisp: [
+    { id: 'ms_wisp_flare', name: 'Silverlight Pulse', vfx: 'dark', motion: 'cast', color: '#38bdf8', damageMult: 1.04, drainMp: 8, statusApply: { type: 'curse', turns: 2, power: 16, chance: 0.72 } },
+  ],
+  goblin_sapper: [
+    { id: 'ms_sapper_bomb', name: 'Blackpowder Lob', vfx: 'fire', motion: 'ranged', color: '#f97316', damageMult: 1.14, isAoe: true, statusApply: { type: 'burn', turns: 3, power: 8, chance: 0.76 } },
+  ],
+  orc_marauder: [
+    { id: 'ms_orc_smash', name: 'Skullbreaker Cleave', vfx: 'cleave', motion: 'lunge', color: '#ef4444', damageMult: 1.16, statusApply: { type: 'armor_break', turns: 3, power: 20, chance: 0.75 } },
+    { id: 'ms_orc_fury', name: 'Bloodtusk Roar', vfx: 'buff', motion: 'cast', color: '#f97316', damageMult: 0, selfBuff: { type: 'buff_str', turns: 3, power: 22 } },
+  ],
+  canyon_harpy: [
+    { id: 'ms_harpy_dive', name: 'Razor Talon Dive', vfx: 'slash', motion: 'ranged', color: '#38bdf8', damageMult: 1.14, statusApply: { type: 'bleed', turns: 3, power: 10, chance: 0.76 } },
+  ],
+  minotaur_brawler: [
+    { id: 'ms_mino_ram', name: 'Bullrush Gore', vfx: 'impact', motion: 'lunge', color: '#f59e0b', damageMult: 1.18, statusApply: { type: 'stun', turns: 1, power: 1, chance: 0.34 } },
+  ],
+  ruin_gargoyle: [
+    { id: 'ms_garg_dive', name: 'Obsidian Swoop', vfx: 'impact', motion: 'lunge', color: '#94a3b8', damageMult: 1.12, statusApply: { type: 'armor_break', turns: 2, power: 18, chance: 0.72 } },
+  ],
+  tomb_mimic: [
+    { id: 'ms_mimic_chomp', name: 'ELITE ART · Gilded Devour', vfx: 'impact', motion: 'lunge', color: '#facc15', damageMult: 1.24, lifestealPct: 28, statusApply: { type: 'armor_break', turns: 3, power: 22, chance: 0.8 } },
+    { id: 'ms_mimic_hex', name: 'Curse of Greed', vfx: 'dark', motion: 'cast', color: '#a855f7', damageMult: 1.0, drainMp: 12, statusApply: { type: 'curse', turns: 3, power: 20, chance: 0.78 } },
+  ],
+  mire_myconid: [
+    { id: 'ms_venom_burst', name: 'Mire Spore Burst', vfx: 'poison', motion: 'cast', color: '#4ade80', damageMult: 1.1, isAoe: true, statusApply: { type: 'poison', turns: 3, power: 14, chance: 0.8 } },
+  ],
+  marsh_leech_bat: [
+    { id: 'ms_bloodmire_fang', name: 'Sanguine Fang', vfx: 'drain', motion: 'lunge', color: '#ef4444', damageMult: 1.12, lifestealPct: 35, statusApply: { type: 'bleed', turns: 3, power: 14, chance: 0.76 } },
+  ],
+  frost_wisp: [
+    { id: 'ms_rime_lance', name: 'Rimeheart Lance', vfx: 'ice', motion: 'cast', color: '#38bdf8', damageMult: 1.1, drainMp: 10, statusApply: { type: 'freeze', turns: 1, power: 1, chance: 0.34 } },
+  ],
+  snow_harpy: [
+    { id: 'ms_glacier_shriek', name: 'Frostfeather Volley', vfx: 'ice', motion: 'ranged', color: '#7dd3fc', damageMult: 1.12, isAoe: true, statusApply: { type: 'slow', turns: 2, power: 1, chance: 0.75 } },
+  ],
+  sand_gargoyle: [
+    { id: 'ms_sunstone_slam', name: 'Sunstone Crush', vfx: 'impact', motion: 'lunge', color: '#f59e0b', damageMult: 1.14, statusApply: { type: 'armor_break', turns: 3, power: 20, chance: 0.75 } },
+  ],
+  dune_wyvern: [
+    { id: 'ms_sand_blaze', name: 'Sirocco Flame', vfx: 'fire', motion: 'ranged', color: '#f97316', damageMult: 1.14, isAoe: true, statusApply: { type: 'burn', turns: 3, power: 16, chance: 0.78 } },
+  ],
+  canopy_myconid: [
+    { id: 'ms_glowcap_miasma', name: 'Luminous Spore Gale', vfx: 'poison', motion: 'cast', color: '#4ade80', damageMult: 1.12, isAoe: true, statusApply: { type: 'poison', turns: 3, power: 20, chance: 0.8 } },
+  ],
+  storm_wisp: [
+    { id: 'ms_tempest_arc', name: 'Chain Fulmination', vfx: 'lightning', motion: 'cast', color: '#facc15', damageMult: 1.16, isAoe: true, statusApply: { type: 'stun', turns: 1, power: 1, chance: 0.32 } },
+  ],
+  crystal_gargoyle: [
+    { id: 'ms_prism_shatter', name: 'Prism Wing Dive', vfx: 'ice', motion: 'lunge', color: '#22d3ee', damageMult: 1.16, statusApply: { type: 'armor_break', turns: 3, power: 24, chance: 0.78 } },
+  ],
+  blood_bat: [
+    { id: 'ms_nightwing_feast', name: 'Nosferatu Feast', vfx: 'drain', motion: 'lunge', color: '#e11d48', damageMult: 1.18, lifestealPct: 38, statusApply: { type: 'bleed', turns: 3, power: 36, chance: 0.8 } },
+  ],
+  void_mimic: [
+    { id: 'ms_void_devour', name: 'Abyssal Maw', vfx: 'dark', motion: 'lunge', color: '#c084fc', damageMult: 1.22, drainMp: 16, lifestealPct: 30, statusApply: { type: 'curse', turns: 3, power: 26, chance: 0.82 } },
+  ],
 };
 
+function makeShieldBearerSkill(templateId: string): MonsterSkillDef | null {
+  const prof = SHIELD_BEARER_MOB_PROFILES[templateId];
+  if (!prof) return null;
+  return {
+    id: prof.skillId,
+    name: prof.skillName,
+    vfx: 'shield',
+    motion: 'cast',
+    color: prof.color,
+    damageMult: 0,
+    selfShieldPct: prof.shieldPct,
+    selfBuff: prof.defBuffPct ? { type: 'buff_def', turns: 3, power: prof.defBuffPct } : undefined,
+  };
+}
+
 function pickMonsterTacticalSkill(mob: MonsterEntity, round: number): MonsterSkillDef | null {
-  const pool = MONSTER_TACTICAL_SKILLS[mob.templateId];
-  if (!pool || pool.length === 0) return null;
+  const shieldSkill = makeShieldBearerSkill(mob.templateId);
+  const hasActiveShield = (mob.shield || 0) > 0;
+  const basePool = MONSTER_TACTICAL_SKILLS[mob.templateId] || [];
+
+  // Unique Shield-Bearer mobs prioritize raising their Shield when unshielded and off cooldown
+  if (shieldSkill && !hasActiveShield && mob.skillCooldown <= 0) {
+    const shieldChance = mob.tier === 'elite' ? 0.48 : 0.42;
+    if (Math.random() < shieldChance) {
+      mob.skillCooldown = mob.tier === 'elite' ? 3 : 3;
+      return shieldSkill;
+    }
+  }
+
+  if (basePool.length === 0) {
+    if (mob.skillCooldown > 0) mob.skillCooldown -= 1;
+    return null;
+  }
 
   if (mob.tier === 'boss') {
-    if (round % 2 === 0) return pool[0];
-    if (round % 3 === 1 && pool.length > 1) return pool[1];
+    if (round % 2 === 0) return basePool[0];
+    if (round % 3 === 1 && basePool.length > 1) return basePool[1];
     return null;
   }
   if (mob.tier === 'elite') {
-    if (round % 3 === 0) return pool[0];
-    if (round >= 2 && Math.random() < 0.35 && pool.length > 1) return pool[1];
+    if (mob.skillCooldown > 0) mob.skillCooldown -= 1;
+    if (round % 3 === 0) return basePool[0];
+    if (round >= 2 && Math.random() < 0.35 && basePool.length > 1) return basePool[1];
     return null;
   }
   // Normal monsters weave disruptive skills ~34% of turns (starting round 1 or 2)
@@ -3881,7 +6047,7 @@ function pickMonsterTacticalSkill(mob: MonsterEntity, round: number): MonsterSki
   const chance = round === 1 ? 0.25 : 0.38;
   if (Math.random() < chance) {
     mob.skillCooldown = 2;
-    return pool[Math.floor(Math.random() * pool.length)];
+    return basePool[Math.floor(Math.random() * basePool.length)];
   }
   return null;
 }
@@ -4021,58 +6187,152 @@ export function executeBattlePlayerPhase(
     });
   } else if (action.type === 'attack') {
     const isStealth = hasStatus(player.statuses, 'stealth');
-    const isCrit = isStealth || Math.random() * 100 < d.critChance;
-    const critMult = isCrit ? d.critDamagePct / 100 : 1.0;
     const isMagicWeapon = d.weaponType === 'staff' || d.weaponType === 'grimoire';
     const isRangedWeapon = d.weaponType === 'bow' || d.weaponType === 'lute';
-    const baseOffense = isMagicWeapon ? d.mag : d.atk;
-    const mobDef = getEffectiveMobDef(selectedTarget, isMagicWeapon);
+    const targetHardCC = hasStatus(selectedTarget.statuses, 'stun') || hasStatus(selectedTarget.statuses, 'freeze');
+    const mobDodgeChance = calcEnemyDodgeChance(targetHardCC, isStealth);
+    const mobDodged = mobDodgeChance > 0 && Math.random() * 100 < mobDodgeChance;
 
-    let dmg = Math.max(4, Math.round((baseOffense - mobDef * 0.5) * critMult * (0.92 + Math.random() * 0.16)));
-    if (isStealth) {
-      dmg = Math.round(dmg * 1.24);
-      player.statuses = player.statuses.filter((s) => s.type !== 'stealth');
+    if (mobDodged) {
+      audio.step();
+      addLine(`${selectedTarget.name} DODGED ${player.name}'s attack!`, 'enemy');
+      pushEvent({
+        actorSide: 'player',
+        actorId: 'player',
+        actorName: player.name,
+        label: isMagicWeapon ? 'Arcane Bolt' : isRangedWeapon ? 'Quick Shot' : 'Basic Strike',
+        motion: isMagicWeapon ? 'cast' : isRangedWeapon ? 'ranged' : 'lunge',
+        vfx: isMagicWeapon ? 'dark' : isRangedWeapon ? 'arrow' : 'slash',
+        color: '#94a3b8',
+        hits: [{ targetId: selectedTarget.id, isMiss: true, statusText: 'DODGE!', color: '#94a3b8' }],
+      });
+    } else {
+      const isCrit = isStealth || Math.random() * 100 < d.critChance;
+      const critMult = isCrit ? d.critDamagePct / 100 : 1.0;
+      const baseOffense = isMagicWeapon ? d.mag : d.atk;
+      const mobDef = getEffectiveMobDef(selectedTarget, isMagicWeapon);
+
+      let dmg = Math.max(4, Math.round((baseOffense - mobDef * 0.5) * critMult * (0.92 + Math.random() * 0.16)));
+      if (isStealth) {
+        dmg = Math.round(dmg * 1.24);
+        player.statuses = player.statuses.filter((s) => s.type !== 'stealth');
+      }
+
+      const res = applyDamageToMob(selectedTarget, dmg);
+      audio.slash();
+      gainWeaponMastery(player, world, d.weaponType, 7);
+
+      const shieldNote = res.shieldBroken
+        ? 'SHIELD BROKEN!'
+        : res.shieldAbsorbed > 0
+          ? `Shield -${res.shieldAbsorbed}`
+          : undefined;
+      const hits: BattleAnimHit[] = [
+        { targetId: selectedTarget.id, amount: dmg, isCrit, statusText: shieldNote, color: res.shieldBroken ? '#38bdf8' : undefined },
+      ];
+      if (d.lifeStealPct > 0 && res.hpDmg > 0) {
+        const leech = Math.max(1, Math.round((res.hpDmg * d.lifeStealPct) / 100));
+        player.hp = Math.min(player.maxHp, player.hp + leech);
+        hits.push({ targetId: 'player', amount: leech, isHeal: true, color: '#c084fc' });
+      }
+
+      const shieldOwnerLabel = selectedTarget.tier === 'boss' ? 'Boss Shield' : 'Shield';
+      const shieldLog =
+        res.shieldAbsorbed > 0
+          ? res.shieldBroken
+            ? ` (SHIELD BROKEN! ${res.hpDmg > 0 ? `-${res.hpDmg} HP` : '0 HP'})`
+            : ` (absorbed by ${shieldOwnerLabel})`
+          : '';
+      addLine(
+        `${player.name} strikes ${selectedTarget.name}${isCrit ? ` (CRIT ${d.critDamagePct}%!)` : ''} for ${dmg} damage${shieldLog}!`,
+        'player'
+      );
+      pushEvent({
+        actorSide: 'player',
+        actorId: 'player',
+        actorName: player.name,
+        label: isMagicWeapon ? 'Arcane Bolt' : isRangedWeapon ? 'Quick Shot' : 'Basic Strike',
+        motion: isMagicWeapon ? 'cast' : isRangedWeapon ? 'ranged' : 'lunge',
+        vfx: isMagicWeapon ? 'dark' : isRangedWeapon ? 'arrow' : 'slash',
+        color: isMagicWeapon ? '#60a5fa' : isRangedWeapon ? '#4ade80' : '#f59e0b',
+        hits,
+      });
+      processDeaths();
     }
 
-    const res = applyDamageToMob(selectedTarget, dmg);
-    audio.slash();
-    gainWeaponMastery(player, world, d.weaponType, 7);
-
-    const shieldNote = res.shieldBroken
-      ? 'SHIELD BROKEN!'
-      : res.shieldAbsorbed > 0
-        ? `Shield -${res.shieldAbsorbed}`
-        : undefined;
-    const hits: BattleAnimHit[] = [
-      { targetId: selectedTarget.id, amount: dmg, isCrit, statusText: shieldNote, color: res.shieldBroken ? '#38bdf8' : undefined },
-    ];
-    if (d.lifeStealPct > 0 && res.hpDmg > 0) {
-      const leech = Math.max(1, Math.round((res.hpDmg * d.lifeStealPct) / 100));
-      player.hp = Math.min(player.maxHp, player.hp + leech);
-      hits.push({ targetId: 'player', amount: leech, isHeal: true, color: '#c084fc' });
+    // SUB-WEAPON FOLLOW-UP ATTACK (Separate animated extra strike using smaller 25%–55% formula + special proc)
+    if (
+      !mobDodged &&
+      selectedTarget.hp > 0 &&
+      d.subWeaponFollowUpChance > 0 &&
+      Math.random() * 100 < d.subWeaponFollowUpChance
+    ) {
+      const subBase = isMagicWeapon ? d.mag : d.atk;
+      const subMobDef = getEffectiveMobDef(selectedTarget, isMagicWeapon);
+      const subCrit =
+        d.subWeaponSpecial === 'crit_focus'
+          ? Math.random() * 100 < d.critChance + 15
+          : Math.random() * 100 < d.critChance * 0.6;
+      const subDmg = Math.max(
+        3,
+        Math.round(
+          (subBase * d.subWeaponFollowUpMult - subMobDef * 0.35) *
+            (subCrit ? 1.35 : 1.0) *
+            (0.92 + Math.random() * 0.16)
+        )
+      );
+      applyDamageToMob(selectedTarget, subDmg);
+      const subHits: BattleAnimHit[] = [
+        { targetId: selectedTarget.id, amount: subDmg, isCrit: subCrit, color: '#fbbf24' },
+      ];
+      let specTag = '';
+      if (d.subWeaponSpecial === 'bleed' && selectedTarget.hp > 0) {
+        tryApplyMobStatus(selectedTarget, 'bleed', 3, Math.max(5, Math.round(subDmg * 0.35)), 0.75);
+        specTag = 'Bleed';
+      } else if (d.subWeaponSpecial === 'armor_shred' && selectedTarget.hp > 0) {
+        tryApplyMobStatus(selectedTarget, 'armor_break', 3, 18, 0.8);
+        specTag = 'Armor Shred';
+      } else if (d.subWeaponSpecial === 'curse' && selectedTarget.hp > 0) {
+        tryApplyMobStatus(selectedTarget, 'curse', 3, 18, 0.8);
+        specTag = 'Curse';
+      } else if (d.subWeaponSpecial === 'poison_coat' && selectedTarget.hp > 0) {
+        tryApplyMobStatus(selectedTarget, 'poison', 3, Math.max(5, Math.round(subDmg * 0.35)), 0.75);
+        specTag = 'Poison';
+      } else if (d.subWeaponSpecial === 'bonus_heal') {
+        const healAmt = Math.max(6, Math.round(subDmg * 0.65));
+        player.hp = Math.min(player.maxHp, player.hp + healAmt);
+        subHits.push({ targetId: 'player', amount: healAmt, isHeal: true, color: '#4ade80' });
+        specTag = `+${healAmt} HP`;
+      } else if (d.subWeaponSpecial === 'mp_spark') {
+        const mpGain = Math.max(4, Math.round(player.maxMp * 0.08));
+        player.mp = Math.min(player.maxMp, player.mp + mpGain);
+        specTag = `+${mpGain} MP`;
+      } else if (d.subWeaponSpecial === 'gold_luck') {
+        const bonusGold = 8 + selectedTarget.level * 2;
+        player.gold += bonusGold;
+        specTag = `+${bonusGold}G`;
+      } else if (d.subWeaponSpecial === 'counter_bash' && selectedTarget.hp > 0) {
+        tryApplyMobStatus(selectedTarget, 'slow', 2, 1, 0.7);
+        specTag = 'Stagger';
+      }
+      if (specTag) subHits[0].statusText = specTag;
+      audio.slash();
+      addLine(
+        `Sub-Weapon Follow-Up [${d.subWeaponName}] strikes ${selectedTarget.name} for ${subDmg} DMG${specTag ? ` (${specTag})` : ''}!`,
+        'player'
+      );
+      pushEvent({
+        actorSide: 'player',
+        actorId: 'player',
+        actorName: player.name,
+        label: `Follow-Up: ${d.subWeaponName || 'Sub-Weapon'}`,
+        motion: isMagicWeapon ? 'cast' : 'lunge',
+        vfx: isMagicWeapon ? 'holy' : 'cleave',
+        color: '#fbbf24',
+        hits: subHits,
+      });
+      processDeaths();
     }
-
-    const shieldLog =
-      res.shieldAbsorbed > 0
-        ? res.shieldBroken
-          ? ` (SHIELD BROKEN! ${res.hpDmg > 0 ? `-${res.hpDmg} HP` : '0 HP'})`
-          : ` (absorbed by Boss Shield)`
-        : '';
-    addLine(
-      `${player.name} strikes ${selectedTarget.name}${isCrit ? ` (CRIT ${d.critDamagePct}%!)` : ''} for ${dmg} damage${shieldLog}!`,
-      'player'
-    );
-    pushEvent({
-      actorSide: 'player',
-      actorId: 'player',
-      actorName: player.name,
-      label: isMagicWeapon ? 'Arcane Bolt' : isRangedWeapon ? 'Quick Shot' : 'Basic Strike',
-      motion: isMagicWeapon ? 'cast' : isRangedWeapon ? 'ranged' : 'lunge',
-      vfx: isMagicWeapon ? 'dark' : isRangedWeapon ? 'arrow' : 'slash',
-      color: isMagicWeapon ? '#60a5fa' : isRangedWeapon ? '#4ade80' : '#f59e0b',
-      hits,
-    });
-    processDeaths();
   } else if (action.type === 'guard') {
     isGuarding = true;
     player.statuses = player.statuses.filter((s) => s.type !== 'stun' && s.type !== 'freeze');
@@ -4148,6 +6408,17 @@ export function executeBattlePlayerPhase(
       return { ...battle, log: newLog.slice(-40) };
     }
     const eff = getEffectiveSkill(skill, skillRank, player);
+    const buffLock = getBuffSkillLockState(player, skill);
+    if (buffLock.locked) {
+      audio.error();
+      addLine(
+        buffLock.reason === 'active'
+          ? `${skill.name} is still active (${buffLock.turnsLeft}t remaining) and cannot be recast yet.`
+          : `${skill.name} is recovering from post-buff cooldown (${buffLock.turnsLeft}t remaining).`,
+        'system'
+      );
+      return { ...battle, log: newLog.slice(-40) };
+    }
     if (cd > 0) {
       audio.error();
       addLine(`${skill.name} is on cooldown (${cd} turn${cd > 1 ? 's' : ''}).`, 'system');
@@ -4174,9 +6445,9 @@ export function executeBattlePlayerPhase(
     if (eff.selfStatus) {
       const dur = Math.max(
         eff.selfStatus.turns,
-        Math.round(eff.selfStatus.turns * (hasPassive(player, 'alchemist') ? 1.25 : 1))
+        Math.round(eff.selfStatus.turns * (hasPassive(player, 'alchemist') ? 1.2 : 1))
       );
-      applyStatus(player.statuses, eff.selfStatus.type, dur, eff.selfStatus.power);
+      applyStatus(player.statuses, eff.selfStatus.type, dur, eff.selfStatus.power, 'skill', skill.id);
       const valText = formatStatusValue(eff.selfStatus.type, eff.selfStatus.power);
       addLine(`${player.name} activates ${skill.name} Lv.${eff.level} (${valText}, ${dur}t)!`, 'player');
       skillHits.push({ targetId: 'player', statusText: valText, color: skill.color });
@@ -4316,6 +6587,17 @@ export function executeBattlePlayerPhase(
         const hitRec: BattleAnimHit = { targetId: mob.id, color: skill.color };
 
         if (eff.damageMult) {
+          const mobHardCC = hasStatus(mob.statuses, 'stun') || hasStatus(mob.statuses, 'freeze');
+          const mobDodge = calcEnemyDodgeChance(mobHardCC, isStealth);
+          if (mobDodge > 0 && Math.random() * 100 < mobDodge) {
+            hitRec.isMiss = true;
+            hitRec.statusText = 'DODGE!';
+            hitRec.color = '#94a3b8';
+            addLine(`${mob.name} DODGED ${skill.name}!`, 'enemy');
+            skillHits.push(hitRec);
+            return;
+          }
+
           const isPhys = skill.damageType === 'physical';
           const baseStat = isPhys ? d.atk : d.mag;
           let mult = eff.damageMult;
@@ -4347,7 +6629,8 @@ export function executeBattlePlayerPhase(
             hitRec.statusText = hitRec.statusText ? `${hitRec.statusText} · +${stolen}G` : `+${stolen}G`;
           }
           const scaleNote = eff.statFlatBonus > 0 && eff.scalingStat ? ` (+${eff.statFlatBonus} ${eff.scalingStat.toUpperCase()})` : '';
-          const shieldLog = res.shieldBroken ? ' [SHIELD BROKEN!]' : res.shieldAbsorbed > 0 ? ' [Boss Shield]' : '';
+          const shieldTag = mob.tier === 'boss' ? 'Boss Shield' : 'Shield';
+          const shieldLog = res.shieldBroken ? ' [SHIELD BROKEN!]' : res.shieldAbsorbed > 0 ? ` [${shieldTag}]` : '';
           addLine(
             `${skill.name} Lv.${eff.level} hits ${mob.name}${isCrit ? ' (CRIT!)' : ''} for ${dmg} DMG${scaleNote}${shieldLog}!`,
             'player'
@@ -4475,6 +6758,44 @@ export function executeBattlePlayerPhase(
 
   if (aliveEnemies.length === 0) {
     audio.levelUp();
+    if (battle.guildTrial) {
+      const tr = battle.guildTrial;
+      const prof = player.jobData?.[tr.jobId];
+      if (prof) {
+        if (tr.tier === 2) prof.tier2TrialPassed = true;
+        else prof.tier3TrialPassed = true;
+      }
+      const trialExp = tr.tier === 2 ? 450 : 950;
+      const trialJobExp = tr.tier === 2 ? 220 : 480;
+      const trialGold = tr.tier === 2 ? 250 : 600;
+      totalVictory.exp += trialExp;
+      totalVictory.jobExp += trialJobExp;
+      totalVictory.gold += trialGold;
+      player.gold += trialGold;
+      grantExperience(player, world, trialExp, trialJobExp);
+      pushLog(
+        world,
+        `GUILD TRIAL PASSED! Defeated ${tr.examinerName} — speak with Commander Eldrin to complete your Tier ${tr.tier} Advancement!`,
+        'quest'
+      );
+      return {
+        ...battle,
+        isGuarding: false,
+        phase: 'player_turn',
+        pendingPlayerWasHardCC: false,
+        status: 'victory',
+        victorySummary: totalVictory,
+        lastTurnEvents: turnEvents,
+        turnSeq: (battle.turnSeq || 0) + 1,
+        log: [
+          ...newLog,
+          makeBattleLog(
+            `TRIAL PASSED! ${tr.examinerName} acknowledges your strength! Return to Commander Eldrin to finalize Tier ${tr.tier} Evolution.`,
+            'loot'
+          ),
+        ].slice(-40),
+      };
+    }
     return {
       ...battle,
       isGuarding: false,
@@ -4788,6 +7109,17 @@ export function executeBattleEnemyPhase(
               targets.forEach((mob) => {
                 const hitRec: BattleAnimHit = { targetId: mob.id, color: chosenSkill!.color };
                 if (chosenSkill!.damageMult) {
+                  const mobHardCC = hasStatus(mob.statuses, 'stun') || hasStatus(mob.statuses, 'freeze');
+                  const mobDodge = calcEnemyDodgeChance(mobHardCC, false);
+                  if (mobDodge > 0 && Math.random() * 100 < mobDodge) {
+                    hitRec.isMiss = true;
+                    hitRec.statusText = 'DODGE!';
+                    hitRec.color = '#94a3b8';
+                    addLine(`${mob.name} DODGED ${ally.name}'s ${chosenSkill!.name}!`, 'enemy');
+                    skillHits.push(hitRec);
+                    return;
+                  }
+
                   let mult = chosenSkill!.damageMult * tacticMult * 0.92;
                   if (chosenSkill!.damageType === 'holy' && mob.isUndead) mult *= 1.35;
                   const tgtDef = getEffectiveMobDef(mob, chosenSkill!.damageType === 'physical');
@@ -4872,6 +7204,23 @@ export function executeBattleEnemyPhase(
       }
 
       const tgt = aliveEnemies.find((e) => e.id === selectedTarget.id) || aliveEnemies[0];
+      const tgtHardCC = hasStatus(tgt.statuses, 'stun') || hasStatus(tgt.statuses, 'freeze');
+      const tgtDodge = calcEnemyDodgeChance(tgtHardCC, false);
+      if (tgtDodge > 0 && Math.random() * 100 < tgtDodge) {
+        addLine(`${tgt.name} DODGED ${ally.name}'s strike!`, 'enemy');
+        pushEvent({
+          actorSide: 'ally',
+          actorId: ally.id,
+          actorName: ally.name,
+          label: ally.range > 1 ? 'Ally Volley' : 'Ally Strike',
+          motion: ally.range > 1 ? 'ranged' : 'lunge',
+          vfx: ally.range > 1 ? 'arrow' : 'slash',
+          color: '#94a3b8',
+          hits: [{ targetId: tgt.id, isMiss: true, statusText: 'DODGE!', color: '#94a3b8' }],
+        });
+        continue;
+      }
+
       const tgtDef = getEffectiveMobDef(tgt, false);
       const mult = tactic === 'aggressive' ? 1.1 : tactic === 'defensive' ? 0.78 : 0.88;
       const dmg = Math.max(4, Math.round(allyAtk * mult - tgtDef * 0.48 + (Math.random() * 5 - 2)));
@@ -5011,19 +7360,30 @@ export function executeBattleEnemyPhase(
     const tpl = MONSTER_TEMPLATES[mob.templateId];
     const mobSkill = pickMonsterTacticalSkill(mob, battle.round);
 
-    if (mobSkill && mobSkill.selfBuff && mobSkill.damageMult === 0) {
-      applyStatus(mob.statuses, mobSkill.selfBuff.type, mobSkill.selfBuff.turns, mobSkill.selfBuff.power);
-      const valText = formatStatusValue(mobSkill.selfBuff.type, mobSkill.selfBuff.power);
-      addLine(`${mob.name} uses ${mobSkill.name}! (${valText}, ${mobSkill.selfBuff.turns}t)`, 'enemy');
+    if (mobSkill && (mobSkill.selfShieldPct || mobSkill.selfBuff) && mobSkill.damageMult === 0) {
+      const notes: string[] = [];
+      if (mobSkill.selfShieldPct && mobSkill.selfShieldPct > 0) {
+        const shieldGain = Math.min(mob.maxHp, Math.max(12, Math.round(mob.maxHp * mobSkill.selfShieldPct)));
+        mob.shield = shieldGain;
+        mob.maxShield = Math.max(mob.maxShield || 0, shieldGain);
+        notes.push(`Shield +${shieldGain} HP`);
+        audio.guardClang();
+      }
+      if (mobSkill.selfBuff) {
+        applyStatus(mob.statuses, mobSkill.selfBuff.type, mobSkill.selfBuff.turns, mobSkill.selfBuff.power);
+        notes.push(`${formatStatusValue(mobSkill.selfBuff.type, mobSkill.selfBuff.power)} (${mobSkill.selfBuff.turns}t)`);
+      }
+      const summaryText = notes.join(' · ');
+      addLine(`${mob.name} activates ${mobSkill.name}! (${summaryText})`, 'enemy');
       pushEvent({
         actorSide: 'enemy',
         actorId: mob.id,
         actorName: mob.name,
         label: mobSkill.name,
-        motion: 'cast',
-        vfx: 'buff',
+        motion: mobSkill.selfShieldPct ? 'guard' : 'cast',
+        vfx: mobSkill.selfShieldPct ? 'shield' : 'buff',
         color: mobSkill.color,
-        hits: [{ targetId: mob.id, statusText: valText, color: mobSkill.color }],
+        hits: [{ targetId: mob.id, statusText: summaryText, color: mobSkill.color }],
       });
       continue;
     }
@@ -5198,6 +7558,14 @@ export function executeBattleEnemyPhase(
         dmg = Math.max(2, Math.round(dmg * 0.9));
       }
 
+      // SUB-WEAPON BLOCK PROC (Blocks 45% of incoming damage based on Block Rate)
+      const subWeaponGuarded =
+        liveD.subWeaponGuardRate > 0 && Math.random() * 100 < liveD.subWeaponGuardRate;
+      if (subWeaponGuarded) {
+        dmg = Math.max(1, Math.round(dmg * 0.55));
+        audio.guardClang();
+      }
+
       let blockedAll = false;
       let pierceShieldAbsorbed = 0;
       let piercedThroughShield = false;
@@ -5225,6 +7593,9 @@ export function executeBattleEnemyPhase(
 
       const evtHits: BattleAnimHit[] = [];
       const extraTags: string[] = [];
+      if (subWeaponGuarded) {
+        extraTags.push(`BLOCK! (${liveD.subWeaponName || 'Sub-Weapon'} -45%)`);
+      }
 
       if (piercedThroughShield) {
         const shNote = pierceShieldAbsorbed > 0 ? `Shield -${pierceShieldAbsorbed}` : 'Shield Broken';
@@ -5235,8 +7606,13 @@ export function executeBattleEnemyPhase(
 
       if (dmg > 0) {
         player.hp = Math.max(0, player.hp - dmg);
-        audio.hit();
-        if (piercedThroughShield) {
+        if (!subWeaponGuarded) audio.hit();
+        if (subWeaponGuarded) {
+          addLine(
+            `CLANG! ${liveD.subWeaponName || 'Sub-Weapon'} BLOCKED ${mob.name}'s ${actionLabel} (-45% DMG, took ${dmg})!`,
+            'player'
+          );
+        } else if (piercedThroughShield) {
           const defNote =
             totalDefIgnored > 0 ? `, -${totalDefIgnored} DEF` : '';
           addLine(
@@ -5289,7 +7665,7 @@ export function executeBattleEnemyPhase(
       evtHits.unshift({
         targetId: 'player',
         amount: dmg > 0 ? dmg : undefined,
-        isBlock: blockedAll || isGuarding,
+        isBlock: blockedAll || isGuarding || subWeaponGuarded,
         statusText: blockedAll
           ? 'BLOCKED!'
           : extraTags.length > 0
@@ -5297,7 +7673,7 @@ export function executeBattleEnemyPhase(
             : isGuarding
               ? 'Guard -35%'
               : undefined,
-        color: blockedAll ? '#60a5fa' : '#f87171',
+        color: blockedAll || subWeaponGuarded ? '#60a5fa' : '#f87171',
       });
 
       if (isEnemyAoe) {
@@ -5394,10 +7770,16 @@ export function executeBattleEnemyPhase(
     };
   }
 
-  // === 4. END-OF-ROUND TICKS & PASSIVE REGEN ===
+  // === 4. END-OF-ROUND TICKS, POST-BUFF COOLDOWNS & PASSIVE REGEN ===
   Object.keys(player.cooldowns).forEach((k) => {
     if (player.cooldowns[k] > 0) player.cooldowns[k] -= 1;
   });
+  if (!player.buffPostCooldowns) player.buffPostCooldowns = {};
+  Object.keys(player.buffPostCooldowns).forEach((k) => {
+    if (player.buffPostCooldowns[k] > 0) player.buffPostCooldowns[k] -= 1;
+    if (player.buffPostCooldowns[k] <= 0) delete player.buffPostCooldowns[k];
+  });
+
   player.stamina = Math.min(player.maxStamina, player.stamina + 6);
   const mpRegen = (hasPassive(player, 'mage') ? 2 : 1) + Math.floor(liveD.wis / 14) + liveD.flatMpRegen;
   player.mp = Math.min(player.maxMp, player.mp + mpRegen);
@@ -5405,6 +7787,7 @@ export function executeBattleEnemyPhase(
     player.hp = Math.min(player.maxHp, player.hp + liveD.flatHpRegen);
   }
 
+  const expiringSkillBuffs: ActiveStatus[] = [];
   player.statuses.forEach((st) => {
     if (st.type === 'burn' || st.type === 'poison' || st.type === 'bleed') {
       const tickDmg = Math.min(st.power, Math.max(4, Math.round(player.maxHp * 0.1)));
@@ -5412,6 +7795,17 @@ export function executeBattleEnemyPhase(
       addLine(`You take -${tickDmg} HP from ${STATUS_LABELS[st.type].name}.`, 'enemy');
     }
     st.turns -= 1;
+    if (st.turns <= 0 && st.sourceSkillId && (st.source || 'skill') === 'skill') {
+      expiringSkillBuffs.push(st);
+    }
+  });
+  expiringSkillBuffs.forEach((st) => {
+    if (!st.sourceSkillId) return;
+    const postCd =
+      st.type === 'stealth' || st.type === 'night_vision'
+        ? BUFF_POST_EXPIRY_COOLDOWN_MINOR
+        : BUFF_POST_EXPIRY_COOLDOWN_MAJOR;
+    player.buffPostCooldowns[st.sourceSkillId] = postCd;
   });
   player.statuses = player.statuses.filter((s) => s.turns > 0);
   player.allies.forEach((a) => {
@@ -5427,6 +7821,30 @@ export function executeBattleEnemyPhase(
   }
 
   if (player.hp <= 0) {
+    if (battle.guildTrial) {
+      // Safe Guild Trial: no death penalty or Game Over
+      player.hp = Math.max(1, Math.round(player.maxHp * 0.5));
+      player.mp = Math.max(1, Math.round(player.maxMp * 0.5));
+      player.statuses = [];
+      pushLog(
+        world,
+        `Guild Trial halted by Commander Eldrin before fatal injury. Regroup and challenge ${battle.guildTrial.examinerName} again!`,
+        'system'
+      );
+      return {
+        ...battle,
+        round: battle.round + 1,
+        isGuarding: false,
+        phase: 'player_turn',
+        pendingPlayerWasHardCC: false,
+        pendingEnemyQueue: undefined,
+        pendingAllyDefensiveCover: undefined,
+        status: 'fled',
+        lastTurnEvents: turnEvents,
+        turnSeq: (battle.turnSeq || 0) + 1,
+        log: [...newLog, makeBattleLog('Trial halted safely — return to Commander Eldrin when ready.', 'system')].slice(-40),
+      };
+    }
     return {
       ...battle,
       round: battle.round + 1,
@@ -5444,6 +7862,47 @@ export function executeBattleEnemyPhase(
 
   if (aliveEnemies.length === 0) {
     audio.levelUp();
+    if (battle.guildTrial) {
+      const tr = battle.guildTrial;
+      const prof = player.jobData?.[tr.jobId];
+      if (prof) {
+        if (tr.tier === 2) prof.tier2TrialPassed = true;
+        else prof.tier3TrialPassed = true;
+      }
+      const trialExp = tr.tier === 2 ? 450 : 950;
+      const trialJobExp = tr.tier === 2 ? 220 : 480;
+      const trialGold = tr.tier === 2 ? 250 : 600;
+      totalVictory.exp += trialExp;
+      totalVictory.jobExp += trialJobExp;
+      totalVictory.gold += trialGold;
+      player.gold += trialGold;
+      grantExperience(player, world, trialExp, trialJobExp);
+      pushLog(
+        world,
+        `GUILD TRIAL PASSED! Defeated ${tr.examinerName} — speak with Commander Eldrin to complete your Tier ${tr.tier} Advancement!`,
+        'quest'
+      );
+      return {
+        ...battle,
+        round: battle.round + 1,
+        isGuarding: false,
+        phase: 'player_turn',
+        pendingPlayerWasHardCC: false,
+        pendingEnemyQueue: undefined,
+        pendingAllyDefensiveCover: undefined,
+        status: 'victory',
+        victorySummary: totalVictory,
+        lastTurnEvents: turnEvents,
+        turnSeq: (battle.turnSeq || 0) + 1,
+        log: [
+          ...newLog,
+          makeBattleLog(
+            `TRIAL PASSED! ${tr.examinerName} acknowledges your strength! Return to Commander Eldrin to finalize Tier ${tr.tier} Evolution.`,
+            'loot'
+          ),
+        ].slice(-40),
+      };
+    }
     return {
       ...battle,
       round: battle.round + 1,
@@ -5525,9 +7984,9 @@ export const STATUS_LABELS: Record<StatusEffectType, { name: string; color: stri
   shield: { name: 'Shield (HP)', color: '#60a5fa', isDebuff: false },
   stealth: { name: 'Stealth', color: '#818cf8', isDebuff: false },
   rage: { name: 'Fury (+ATK%)', color: '#ef4444', isDebuff: false },
-  buff_str: { name: 'ATK +%', color: '#f87171', isDebuff: false },
-  buff_def: { name: 'DEF +%', color: '#60a5fa', isDebuff: false },
-  buff_agi: { name: 'AGI/Dodge +%', color: '#4ade80', isDebuff: false },
-  buff_int: { name: 'MAG +%', color: '#c084fc', isDebuff: false },
+  buff_str: { name: 'STR/DEX +%', color: '#f87171', isDebuff: false },
+  buff_def: { name: 'VIT/DEF +%', color: '#60a5fa', isDebuff: false },
+  buff_agi: { name: 'AGI/DEX +%', color: '#4ade80', isDebuff: false },
+  buff_int: { name: 'INT/WIS +%', color: '#c084fc', isDebuff: false },
   night_vision: { name: 'Night Vision', color: '#fde047', isDebuff: false },
 };

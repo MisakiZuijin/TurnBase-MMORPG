@@ -36,7 +36,7 @@ export interface KeybindConfig {
   battle: Record<BattleActionKey, string>;
 }
 
-const KEYBIND_STORAGE_KEY = 'valdris_keybinds_v1';
+const KEYBIND_STORAGE_KEY = 'valdris_keybinds_v3';
 
 export const DEFAULT_KEYBINDS: KeybindConfig = {
   overworld: {
@@ -52,16 +52,16 @@ export const DEFAULT_KEYBINDS: KeybindConfig = {
     openCrafting: 'KeyB',
     openQuests: 'KeyQ',
     openWorldMap: 'KeyM',
-    quickSlot1: 'Digit5',
-    quickSlot2: 'Digit6',
-    quickSlot3: 'Digit7',
-    quickSlot4: 'Digit8',
+    quickSlot1: 'Digit7',
+    quickSlot2: 'Digit8',
+    quickSlot3: 'Digit9',
+    quickSlot4: 'Digit0',
   },
   battle: {
-    attack: 'Space',
+    attack: 'MouseLeft',
     guard: 'KeyG',
     items: 'KeyE',
-    flee: 'KeyF',
+    flee: 'ShiftLeft',
     cycleTarget: 'Tab',
     skill1: 'Digit1',
     skill2: 'Digit2',
@@ -77,7 +77,7 @@ export const OVERWORLD_ACTION_META: { action: OverworldAction; label: string; gr
   { action: 'moveDown', label: 'Move Down', group: 'Movement' },
   { action: 'moveLeft', label: 'Move Left', group: 'Movement' },
   { action: 'moveRight', label: 'Move Right', group: 'Movement' },
-  { action: 'interact', label: 'Interact (1-Tile) / Wait', group: 'Field Actions' },
+  { action: 'interact', label: 'Interact (NPC / Chest / Mine / Harvest)', group: 'Field Actions' },
   { action: 'rest', label: 'Campfire Rest', group: 'Field Actions' },
   { action: 'openCharacter', label: 'Character Stats', group: 'Menus' },
   { action: 'openInventory', label: 'Inventory & Gear', group: 'Menus' },
@@ -92,11 +92,6 @@ export const OVERWORLD_ACTION_META: { action: OverworldAction; label: string; gr
 ];
 
 export const BATTLE_ACTION_META: { action: BattleActionKey; label: string; group: string }[] = [
-  { action: 'attack', label: 'Basic Attack', group: 'Combat Commands' },
-  { action: 'guard', label: 'Guard (-35% DMG)', group: 'Combat Commands' },
-  { action: 'items', label: 'Toggle Combat Items', group: 'Combat Commands' },
-  { action: 'flee', label: 'Attempt Flee', group: 'Combat Commands' },
-  { action: 'cycleTarget', label: 'Switch Enemy Target', group: 'Combat Commands' },
   { action: 'skill1', label: 'Equipped Skill 1', group: 'Skill Bar' },
   { action: 'skill2', label: 'Equipped Skill 2', group: 'Skill Bar' },
   { action: 'skill3', label: 'Equipped Skill 3', group: 'Skill Bar' },
