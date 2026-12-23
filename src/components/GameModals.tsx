@@ -72,6 +72,7 @@ import {
   craftRecipe,
   depositItemToStorage,
   dismissPartyAlly,
+  dropItemFromInventory,
   enchantEquipmentItem,
   equipItem,
   formatRealTimeDuration,
@@ -80,6 +81,7 @@ import {
   getDerivedStats,
   getEffectiveSkill,
   getEnchantPreview,
+  getEquippedActionSlots,
   getEquippedBattleSkills,
   getEquippedPassiveBonuses,
   getJobAdvancementStatus,
@@ -108,8 +110,11 @@ import {
   restAtCampfireOrInn,
   setAllyTactic,
   syncQuestBoardForPlayer,
+  THROWABLE_SLOT_PREFIX,
   toggleEquipSelectablePassive,
   toggleEquipSkill,
+  toggleEquipThrowableToSkillSlot,
+  trashItemFromInventory,
   unequipItem,
   unlockOrSwitchJob,
   unlockSelectablePassive,
@@ -118,7 +123,7 @@ import {
   upgradeSkill,
   withdrawItemFromStorage,
 } from '../engine/gameLogic';
-import { getSpriteDataUrl } from '../engine/sprites';
+import { getPlayerHeroSpriteKey, getSpriteDataUrl } from '../engine/sprites';
 import { audio } from '../engine/audio';
 import {
   BATTLE_ACTION_META,
@@ -133,6 +138,8 @@ import { AudioSettingsPanel } from './AudioSettingsPanel';
 import { TrainingAltarPanel } from './TrainingAltarPanel';
 import { WorldMapGraph } from './WorldMapGraph';
 import {
+  AlertTriangle,
+  ArrowDownToLine,
   ArrowUpCircle,
   BookOpen,
   Check,
@@ -147,6 +154,7 @@ import {
   Sparkles,
   Star,
   Swords,
+  Trash2,
   Volume2,
   VolumeX,
   X,
@@ -179,12 +187,12 @@ interface GameModalsProps {
 
 const STAT_META: Record<StatKey, { label: string; title: string; desc: string }> = {
   str: { label: 'STR', title: 'Strength', desc: 'Grants +2 Physical ATK per 1 STR and boosts physical skill damage.' },
-  dex: { label: 'DEX', title: 'Dexterity', desc: 'Crit jobs (Assassin/Ranger/Minstrel): +1% CR per 20 DEX & +1% CD per 25 DEX (Other jobs: 30 DEX CR / 35 DEX CD). Also scales bow/dagger precision.' },
+  dex: { label: 'DEX', title: 'Dexterity', desc: 'Crit jobs (Assassin/Ranger/Minstrel/Ronin): +1% CR per 20 DEX & +1% CD per 25 DEX (Other jobs: 30 DEX CR / 35 DEX CD). Also scales bow/katana/dagger precision.' },
   int: { label: 'INT', title: 'Intelligence', desc: 'Grants +3 Magic Power per 1 INT, scaling spells, staves, and Max MP.' },
-  vit: { label: 'VIT', title: 'Vitality', desc: 'Grants +1 DEF per 2 VIT, raises Max HP, and hardens physical resilience.' },
-  agi: { label: 'AGI', title: 'Agility', desc: 'Grants +1 Speed per 2 AGI (added to Job Base Speed 15–25), Dodge chance, Flee rate, and Max Stamina.' },
+  vit: { label: 'VIT', title: 'Vitality', desc: 'Grants +1 DEF per 2 VIT, raises Max HP, and adds +2.5 Max Stamina per VIT.' },
+  agi: { label: 'AGI', title: 'Agility', desc: 'Grants +1 Speed per 3 AGI (every 4 Speed adds +1% Move Speed; every 10 Speed reduces Attack CD by 0.05s and Dash Regen by 0.1s), Dodge chance, and Max Stamina.' },
   wis: { label: 'WIS', title: 'Wisdom', desc: 'Increases MP recovery, healing power, magic resistance, and buff potency.' },
-  luk: { label: 'LUK', title: 'Luck', desc: 'Crit jobs (Assassin/Ranger/Minstrel): +1% CR per 15 LUK & +1% CD per 20 LUK (Other jobs: 25 LUK CR / 30 LUK CD). Also boosts loot fortune.' },
+  luk: { label: 'LUK', title: 'Luck', desc: 'Crit jobs (Assassin/Ranger/Minstrel/Ronin): +1% CR per 15 LUK & +1% CD per 20 LUK (Other jobs: 25 LUK CR / 30 LUK CD). Also boosts loot fortune.' },
 };
 
 const LIFE_SKILL_LABELS: Record<LifeSkillKey, string> = {
@@ -415,6 +423,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const [confirmExit, setConfirmExit] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [trashConfirmItem, setTrashConfirmItem] = useState<ItemInstance | null>(null);
 
   useEffect(() => {
     setInvCategory('all');
@@ -449,6 +458,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
     setCraftJobFilter('mine');
     setCraftUnlockedOnly(false);
     setEquipNotice(null);
+    setTrashConfirmItem(null);
     setSkillNotice(null);
     setPartyNotice(null);
     setConfirmDismissId(null);
@@ -661,6 +671,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   };
 
   // Organize Active Job's 15-Skill Tree (3 Branches × 5 Tiers)
+  const equippedActionSlots = getEquippedActionSlots(player);
   const equippedBattleSkills = getEquippedBattleSkills(player);
   const equippedSkillSet = new Set(equippedBattleSkills.map((s) => s.id));
   const activePassiveBonuses = getEquippedPassiveBonuses(player);
@@ -811,7 +822,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3.5">
                     <img
-                      src={getSpriteDataUrl(`job_${player.activeJob}`)}
+                      src={getSpriteDataUrl(getPlayerHeroSpriteKey(player))}
                       alt={player.name}
                       className="w-12 h-14 pixelated bg-[#130f0c] p-1 rounded border border-[#4a3723] shrink-0"
                     />
@@ -1643,8 +1654,30 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                   onClick={() => onUseInventoryItem(inst.templateId)}
                                   className="px-2 py-1 text-xs font-semibold bg-emerald-700 hover:bg-emerald-600 text-white rounded cursor-pointer"
                                 >
-                                  {tpl.throwable ? 'Battle' : 'Use'}
+                                  {tpl.throwable ? 'Throw' : 'Use'}
                                 </button>
+                                {tpl.throwable && (() => {
+                                  const inSkillBar = (player.equippedSkillIds || []).includes(
+                                    `${THROWABLE_SLOT_PREFIX}${inst.templateId}`
+                                  );
+                                  return (
+                                    <button
+                                      onClick={() => {
+                                        const res = toggleEquipThrowableToSkillSlot(player, inst.templateId);
+                                        setEquipNotice(res.msg);
+                                        onMutate();
+                                      }}
+                                      title="Equip this throwable potion directly into Skill Bar Slots 1–6"
+                                      className={`px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer whitespace-nowrap ${
+                                        inSkillBar
+                                          ? 'bg-amber-600 border-amber-400 text-[#140f0a] hover:bg-amber-500'
+                                          : 'bg-[#1c1610] border-emerald-700/70 text-emerald-300 hover:border-emerald-400'
+                                      }`}
+                                    >
+                                      {inSkillBar ? 'In Skill Bar ✓' : 'Skill Slot'}
+                                    </button>
+                                  );
+                                })()}
                                 <div className="flex items-center gap-0.5 bg-[#15110d] border border-[#34281c] rounded p-0.5" title="Choose sidebar quick-slot">
                                   {quickSlotLabels.map((lbl, sIdx) => {
                                     const isAssignedHere = player.quickSlots[sIdx] === inst.templateId;
@@ -1670,6 +1703,29 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                 </div>
                               </div>
                             )}
+                            <button
+                              title="Drop onto the ground nearby (can be picked back up)"
+                              onClick={() => {
+                                const res = dropItemFromInventory(player, world, inst.uid);
+                                setEquipNotice(res.msg);
+                                onMutate();
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[#241c14] hover:bg-[#36291c] text-[#d6c6ac] border border-[#4a3927] rounded cursor-pointer"
+                            >
+                              <ArrowDownToLine className="w-3 h-3 text-amber-300" />
+                              Drop
+                            </button>
+                            <button
+                              title="Permanently trash & destroy this item"
+                              onClick={() => {
+                                audio.uiClick();
+                                setTrashConfirmItem(inst);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-800/70 rounded cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Trash
+                            </button>
                           </div>
                         </div>
                       );
@@ -1678,6 +1734,75 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Dedicated Trash Permanent-Destruction Warning Modal */}
+              {trashConfirmItem && (() => {
+                const trashTpl = ITEM_TEMPLATES[trashConfirmItem.templateId];
+                const trashRarity = RARITY_CONFIG[trashConfirmItem.rarity] || RARITY_CONFIG.common;
+                return (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
+                    <div className="w-full max-w-md bg-[#18120d] border border-rose-700/80 rounded-lg shadow-2xl p-4 space-y-3.5">
+                      <div className="flex items-start gap-2.5">
+                        <div className="p-2 rounded bg-rose-950/80 border border-rose-800/70 shrink-0">
+                          <AlertTriangle className="w-5 h-5 text-rose-400" />
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="text-sm font-bold text-rose-300">Permanently Trash Item?</h4>
+                          <p className="text-xs text-[#cbbba0] mt-1 leading-relaxed">
+                            Trashing will <span className="text-rose-300 font-semibold">permanently destroy</span> this item and it cannot be recovered. If you might want it back later, choose <span className="text-amber-300 font-semibold">Drop</span> instead so it stays on the ground.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2.5 p-2.5 rounded bg-[#120e0a] border border-[#3a2c1e]">
+                        {trashTpl && (
+                          <img
+                            src={getSpriteDataUrl(trashTpl.spriteKey)}
+                            alt={trashConfirmItem.name}
+                            className="w-8 h-8 object-contain shrink-0"
+                            style={{ imageRendering: 'pixelated' }}
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate" style={{ color: trashRarity.color }}>
+                            {trashConfirmItem.name}
+                            {(trashConfirmItem.enchantLevel || 0) > 0 ? ` +${trashConfirmItem.enchantLevel}` : ''}
+                            {trashConfirmItem.quantity > 1 ? ` ×${trashConfirmItem.quantity}` : ''}
+                          </div>
+                          <div className="text-[11px] text-[#9e8c72]">
+                            {trashRarity.label}
+                            {trashTpl?.minLevel ? ` · Lv.${trashTpl.minLevel}` : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          onClick={() => {
+                            audio.uiClick();
+                            setTrashConfirmItem(null);
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold rounded bg-[#261d15] hover:bg-[#35281c] text-[#e6d7bc] border border-[#4a3927] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          onClick={() => {
+                            const res = trashItemFromInventory(player, world, trashConfirmItem.uid);
+                            setEquipNotice(res.msg);
+                            setTrashConfirmItem(null);
+                            onMutate();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded bg-rose-700 hover:bg-rose-600 text-white cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Destroy Permanently
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1736,7 +1861,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       <div className="flex items-center gap-2">
                         <Swords className="w-4 h-4 text-amber-300" />
                         <span className="text-xs font-bold text-[#f7ebd4]">
-                          {activeJob.name} Loadout ({equippedBattleSkills.length}/{MAX_EQUIPPED_SKILLS})
+                          {activeJob.name} Loadout ({equippedActionSlots.length}/{MAX_EQUIPPED_SKILLS})
                         </span>
                       </div>
                       <span className="text-[11px] font-mono-num text-[#9c8a70]">
@@ -1745,7 +1870,38 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-1.5">
                       {Array.from({ length: MAX_EQUIPPED_SKILLS }).map((_, idx) => {
-                        const sk = equippedBattleSkills[idx];
+                        const slot = equippedActionSlots[idx];
+                        if (slot?.kind === 'throwable') {
+                          const qty = countItem(player, slot.templateId);
+                          return (
+                            <div
+                              key={idx}
+                              className="rounded border px-2 py-1.5 flex flex-col justify-between min-h-[54px] bg-[#192218] border-emerald-700/70"
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[9px] font-mono-num font-bold text-emerald-300">[{idx + 1}]</span>
+                                <button
+                                  onClick={() => {
+                                    const res = toggleEquipThrowableToSkillSlot(player, slot.templateId);
+                                    setSkillNotice(res.msg);
+                                    onMutate();
+                                  }}
+                                  title="Remove Throwable Flask from Skill Slot"
+                                  className="text-[9px] text-[#9e8c72] hover:text-rose-300 cursor-pointer"
+                                >
+                                  ×
+                                </button>
+                              </div>
+                              <div className="text-[11px] font-bold text-emerald-200 truncate">
+                                {slot.template.name}
+                              </div>
+                              <div className="text-[9px] font-mono-num text-emerald-300/90">
+                                Flask · x{qty}
+                              </div>
+                            </div>
+                          );
+                        }
+                        const sk = slot?.kind === 'skill' ? slot.skill : undefined;
                         const rank = sk ? getSkillLevel(player, sk.id) : 0;
                         const eff = sk ? getEffectiveSkill(sk, rank, player) : null;
                         return (
@@ -1954,19 +2110,22 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                   </span>
                                 </div>
                               </div>
-                              <p className="text-[11px] text-[#b4a288] mt-1 leading-snug">
-                                {formatPassiveEffects(scaledEffects, 1) || p.description}
-                              </p>
-                              <div className="flex flex-wrap gap-1 mt-1.5">
-                                {chips.map((c, idx) => (
-                                  <span
-                                    key={idx}
-                                    className="px-1.5 py-0.5 text-[10px] font-mono-num font-semibold rounded bg-[#251d14] text-amber-200 border border-[#4a3723]"
-                                  >
-                                    {c}
-                                  </span>
-                                ))}
-                              </div>
+                              {chips.length > 0 ? (
+                                <div className="flex flex-wrap gap-1 mt-1.5">
+                                  {chips.map((c, idx) => (
+                                    <span
+                                      key={idx}
+                                      className="px-1.5 py-0.5 text-[10px] font-mono-num font-semibold rounded bg-[#251d14] text-amber-200 border border-[#4a3723]"
+                                    >
+                                      {c}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="text-[11px] text-[#b4a288] mt-1 leading-snug">
+                                  {p.description}
+                                </p>
+                              )}
                               {nextChips.length > 0 && (
                                 <div className="mt-1 text-[10px] font-mono-num text-sky-300">
                                   Lv.{curLv + 1}: {nextChips.join(' · ')}
@@ -2384,7 +2543,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                               >
                                 <div className="flex items-start gap-3">
                                   <img
-                                    src={getSpriteDataUrl(`job_${j.id}`)}
+                                    src={getSpriteDataUrl(getPlayerHeroSpriteKey({ activeJob: j.id, jobData: player.jobData }))}
                                     alt={j.name}
                                     className="w-12 h-14 pixelated bg-[#110d0a] p-1 rounded border border-[#3a2d1f] shrink-0"
                                   />
@@ -3486,7 +3645,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                       >
                                         <div className="flex items-start gap-2.5">
                                           <img
-                                            src={getSpriteDataUrl(`job_${j.id}`)}
+                                            src={getSpriteDataUrl(getPlayerHeroSpriteKey({ activeJob: j.id, jobData: player.jobData }))}
                                             alt={j.name}
                                             className="w-11 h-12 pixelated bg-[#110d0a] p-1 rounded border border-[#3a2d1f] shrink-0"
                                           />
@@ -5072,6 +5231,104 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
                   {/* Audio Volume Sliders (Master / BGM / SFX + Mute) */}
                   <AudioSettingsPanel compact />
+
+                  {/* Auto-Potion Survival Settings */}
+                  {(() => {
+                    const ap = player.autoPotion || {
+                      hpEnabled: true,
+                      hpThresholdPct: 45,
+                      mpEnabled: true,
+                      mpThresholdPct: 35,
+                    };
+                    const updateAutoPot = (patch: Partial<typeof ap>) => {
+                      player.autoPotion = { ...ap, ...patch };
+                      onMutate();
+                    };
+                    return (
+                      <div className="p-3.5 bg-[#1a140f] border border-[#3a2d1f] rounded space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                              Auto-Potion Survival System
+                            </div>
+                            <div className="text-[11px] text-[#9f8c72] mt-0.5">
+                              Automatically drinks HP or MP potions from your bag when vitals drop below your chosen threshold.
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* HP Auto-Potion Control */}
+                        <div className="p-2.5 bg-[#130f0c] border border-[#2f2419] rounded space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-rose-300">Auto HP Potion</span>
+                            <button
+                              onClick={() => {
+                                audio.uiClick();
+                                updateAutoPot({ hpEnabled: !ap.hpEnabled });
+                              }}
+                              className={`px-2.5 py-0.5 rounded text-[11px] font-bold cursor-pointer border transition-colors ${
+                                ap.hpEnabled
+                                  ? 'bg-emerald-950/70 border-emerald-500/70 text-emerald-200'
+                                  : 'bg-[#201912] border-[#423324] text-[#9e8c72]'
+                              }`}
+                            >
+                              {ap.hpEnabled ? 'ENABLED' : 'DISABLED'}
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <input
+                              type="range"
+                              min={15}
+                              max={85}
+                              step={5}
+                              disabled={!ap.hpEnabled}
+                              value={ap.hpThresholdPct}
+                              onChange={(e) => updateAutoPot({ hpThresholdPct: Number(e.target.value) })}
+                              className="flex-1 accent-rose-500 cursor-pointer disabled:opacity-40"
+                            />
+                            <span className="font-mono-num text-xs font-bold text-rose-200 w-16 text-right">
+                              &le; {ap.hpThresholdPct}% HP
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* MP Auto-Potion Control */}
+                        <div className="p-2.5 bg-[#130f0c] border border-[#2f2419] rounded space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-sky-300">Auto MP Potion</span>
+                            <button
+                              onClick={() => {
+                                audio.uiClick();
+                                updateAutoPot({ mpEnabled: !ap.mpEnabled });
+                              }}
+                              className={`px-2.5 py-0.5 rounded text-[11px] font-bold cursor-pointer border transition-colors ${
+                                ap.mpEnabled
+                                  ? 'bg-emerald-950/70 border-emerald-500/70 text-emerald-200'
+                                  : 'bg-[#201912] border-[#423324] text-[#9e8c72]'
+                              }`}
+                            >
+                              {ap.mpEnabled ? 'ENABLED' : 'DISABLED'}
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <input
+                              type="range"
+                              min={15}
+                              max={85}
+                              step={5}
+                              disabled={!ap.mpEnabled}
+                              value={ap.mpThresholdPct}
+                              onChange={(e) => updateAutoPot({ mpThresholdPct: Number(e.target.value) })}
+                              className="flex-1 accent-sky-500 cursor-pointer disabled:opacity-40"
+                            />
+                            <span className="font-mono-num text-xs font-bold text-sky-200 w-16 text-right">
+                              &le; {ap.mpThresholdPct}% MP
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <div className="space-y-2.5">
                     <div className="text-xs font-bold uppercase tracking-wider text-[#b79f7d]">

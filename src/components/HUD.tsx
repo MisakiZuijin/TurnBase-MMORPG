@@ -15,7 +15,7 @@ import {
   getBaseNextExp,
   getDerivedStats,
   getEffectiveSkill,
-  getEquippedBattleSkills,
+  getEquippedActionSlots,
   getInventoryMaxSlots,
   getResourceChargeStatus,
   getResourceRegenRemainingSec,
@@ -25,10 +25,10 @@ import {
   MAX_PLAYER_LEVEL,
   STATUS_LABELS,
 } from '../engine/gameLogic';
-import { getPlayerRegenState } from '../engine/realtimeEngine';
-import { isOreNodeKind } from '../data/balanceConfig';
+import { getPlayerRegenState, getSubWeaponActiveSkillInfo } from '../engine/realtimeEngine';
+import { calcDashRegenSec, isOreNodeKind, JOB_MAX_DASH_CHARGES } from '../data/balanceConfig';
 import { renderMinimap } from '../engine/renderer';
-import { getSpriteDataUrl } from '../engine/sprites';
+import { getPlayerHeroSpriteKey, getSpriteDataUrl } from '../engine/sprites';
 import { KeybindConfig, formatKeyCode } from '../engine/keybinds';
 import {
   Backpack,
@@ -50,6 +50,7 @@ import {
   Save,
   ScrollText,
   Settings,
+  Shield,
   SlidersHorizontal,
   Sprout,
   Swords,
@@ -58,6 +59,7 @@ import {
   Utensils,
   Volume2,
   VolumeX,
+  Wind,
   X,
 } from 'lucide-react';
 
@@ -73,6 +75,8 @@ interface HUDProps {
   onSave: () => void;
   onOpenModal: (m: ActiveModal) => void;
   onBasicAttack: () => void;
+  onSubWeaponSkill: () => void;
+  onDash: () => void;
   onSelectSkill: (skill: SkillDef) => void;
   onUseQuickSlot: (templateId: string) => void;
   onAssignQuickSlot?: (slotIdx: number, templateId: string | null) => void;
@@ -103,6 +107,8 @@ export const HUD: React.FC<HUDProps> = ({
   onSave,
   onOpenModal,
   onBasicAttack,
+  onSubWeaponSkill,
+  onDash,
   onSelectSkill,
   onUseQuickSlot,
   onAssignQuickSlot,
@@ -188,8 +194,8 @@ export const HUD: React.FC<HUDProps> = ({
   const trackedQuest = claimableQuests[0] || activeQuests[0] || null;
 
   const learnedSkillsCount = job.skills.filter((sk) => getSkillLevel(player, sk.id) > 0).length;
-  const equippedSkills = getEquippedBattleSkills(player);
-  const equippedSkillsCount = equippedSkills.length;
+  const equippedActionSlots = getEquippedActionSlots(player);
+  const equippedSkillsCount = equippedActionSlots.length;
   const bagMaxSlots = getInventoryMaxSlots(player);
   const bagUsedSlots = player.inventory.length;
   const activeLogList = logTab === 'action' ? world.actionLog : world.worldFeed;
@@ -244,7 +250,7 @@ export const HUD: React.FC<HUDProps> = ({
               className="w-7 h-8 bg-[#1b1510] border border-[#4d3b27] hover:border-[#d4a24c] rounded flex items-center justify-center shrink-0 cursor-pointer"
             >
               <img
-                src={getSpriteDataUrl(`job_${player.activeJob}`)}
+                src={getSpriteDataUrl(getPlayerHeroSpriteKey(player))}
                 alt={player.name}
                 className="w-5 h-6 pixelated"
               />
@@ -306,11 +312,11 @@ export const HUD: React.FC<HUDProps> = ({
             </div>
           </div>
 
-          {/* Live Out-of-Combat Regen / Campfire 2.5x Indicator */}
-          <div className="flex items-center justify-between pt-0.5 border-t border-[#292017] text-[9px] font-mono-num">
-            <span className="flex items-center gap-1">
+          {/* Live Out-of-Combat Regen / Campfire 2.5x + Auto-Potion Indicator */}
+          <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-[#292017] text-[9px] font-mono-num">
+            <span className="flex items-center gap-1 truncate">
               <HeartPulse
-                className={`w-2.5 h-2.5 ${
+                className={`w-2.5 h-2.5 shrink-0 ${
                   regenState.inCombat
                     ? 'text-rose-400'
                     : regenState.campfireBoost
@@ -319,16 +325,58 @@ export const HUD: React.FC<HUDProps> = ({
                 }`}
               />
               {regenState.inCombat ? (
-                <span className="text-rose-300">
-                  In Combat · Regen {regenState.remainingSec.toFixed(1)}s
+                <span className="text-rose-300 truncate">
+                  Combat · {regenState.remainingSec.toFixed(1)}s
                 </span>
               ) : regenState.campfireBoost ? (
-                <span className="text-amber-300 font-bold">Campfire Regen 2.5x</span>
+                <span className="text-amber-300 font-bold truncate">Campfire 2.5x</span>
               ) : (
-                <span className="text-emerald-300">Regen Active</span>
+                <span className="text-emerald-300 truncate">Regen Active</span>
               )}
             </span>
+            <button
+              onClick={() => onOpenModal('settings')}
+              title={`Auto-Potion Settings (HP: ${player.autoPotion?.hpEnabled ? `${player.autoPotion.hpThresholdPct}%` : 'OFF'} · MP: ${player.autoPotion?.mpEnabled ? `${player.autoPotion.mpThresholdPct}%` : 'OFF'})`}
+              className={`px-1 py-px rounded border text-[8px] font-bold shrink-0 cursor-pointer transition-colors ${
+                player.autoPotion?.hpEnabled || player.autoPotion?.mpEnabled
+                  ? 'border-emerald-600/60 bg-emerald-950/50 text-emerald-300 hover:border-emerald-400'
+                  : 'border-[#33271b] bg-[#16110c] text-[#7c6b54] hover:text-[#cbbba0]'
+              }`}
+            >
+              {player.autoPotion?.hpEnabled || player.autoPotion?.mpEnabled ? 'AUTO POT' : 'POT OFF'}
+            </button>
           </div>
+
+          {/* Non-clickable Shift Dash Charge Indicator */}
+          {(() => {
+            const maxDash = JOB_MAX_DASH_CHARGES[player.activeJob] || 1;
+            const charges = player.dashCharges ?? maxDash;
+            const dashRegenSec = calcDashRegenSec(derived.speed);
+            const dashRem = charges < maxDash ? Math.max(0.1, dashRegenSec - (player.dashRegenAccum || 0)) : 0;
+            const dashKeyLbl = formatKeyCode(ow.dash || 'ShiftLeft');
+            return (
+              <div
+                className="flex items-center justify-between gap-1 pt-0.5 border-t border-[#292017] text-[9px] font-mono-num"
+                title={`Press [${dashKeyLbl}] to Dash (${charges}/${maxDash} · Regen ${dashRegenSec.toFixed(1)}s/charge)`}
+              >
+                <span className="flex items-center gap-1 text-cyan-300/90">
+                  <Wind className="w-2.5 h-2.5 shrink-0" />
+                  <span>Dash [{dashKeyLbl}]</span>
+                </span>
+                <span className="flex items-center gap-1">
+                  {Array.from({ length: maxDash }).map((_, i) => (
+                    <span
+                      key={i}
+                      className={`w-2.5 h-1.5 rounded-sm ${i < charges ? 'bg-cyan-300' : 'bg-[#2a231c]'}`}
+                    />
+                  ))}
+                  {dashRem > 0 && (
+                    <span className="text-[8.5px] text-cyan-200/85 ml-0.5">{dashRem.toFixed(1)}s</span>
+                  )}
+                </span>
+              </div>
+            );
+          })()}
 
           {/* Compact inline alerts & statuses (only shown when active) */}
           {(player.statuses.length > 0 ||
@@ -554,6 +602,19 @@ export const HUD: React.FC<HUDProps> = ({
                     >
                       {qty}
                     </span>
+                    {(() => {
+                      const itemCd = tpl.throwable
+                        ? player.throwableCd || 0
+                        : tpl.category === 'potion'
+                          ? player.potionCd || 0
+                          : 0;
+                      if (itemCd <= 0.05) return null;
+                      return (
+                        <div className="absolute inset-0 bg-black/72 rounded flex items-center justify-center font-mono-num text-[9.5px] font-bold text-amber-300">
+                          {itemCd.toFixed(1)}s
+                        </div>
+                      );
+                    })()}
                   </>
                 ) : (
                   <span className="text-[11px] font-bold text-[#6e5d49]">+</span>
@@ -1053,18 +1114,65 @@ export const HUD: React.FC<HUDProps> = ({
             <span className="text-[7px] font-bold text-[#f3e6cf] leading-none">ATK</span>
           </button>
 
+          {/* Right-Click Sub-Weapon Active Skill (3.5-5.0s CD; Passive Block stays automatic) */}
+          {(() => {
+            const subInfo = getSubWeaponActiveSkillInfo(player);
+            const offhandTpl = player.equipment.subWeapon ? ITEM_TEMPLATES[player.equipment.subWeapon.templateId] : null;
+            const subCd = player.subWeaponCd || 0;
+            const onSubCd = subCd > 0.05;
+            const blockPct = derived.subWeaponGuardRate || 0;
+            return (
+              <button
+                onClick={onSubWeaponSkill}
+                title={
+                  subInfo.available
+                    ? `[Right-Click] ${subInfo.name} (${subInfo.cooldownSec.toFixed(1)}s CD) — ${subInfo.desc}${blockPct > 0 ? ` · Passive Block: ${blockPct}% (-45% DMG)` : ''}`
+                    : subInfo.desc
+                }
+                className={`relative w-11 h-9 rounded border flex flex-col items-center justify-center px-0.5 cursor-pointer transition-colors overflow-hidden shrink-0 ${
+                  !subInfo.available
+                    ? 'bg-[#100c09] border-[#2d2319] opacity-50'
+                    : onSubCd
+                    ? 'bg-[#120e0b] border-[#33271b] opacity-75'
+                    : 'bg-[#181f28] border-sky-500/60 hover:border-sky-300 hover:bg-[#202a36]'
+                }`}
+              >
+                <span className="absolute top-0 left-0.5 text-[7px] font-mono-num text-sky-300/90 leading-none pt-0.5">
+                  RMB
+                </span>
+                {offhandTpl ? (
+                  <img
+                    src={getSpriteDataUrl(offhandTpl.spriteKey)}
+                    alt={offhandTpl.name}
+                    className="w-4 h-4 pixelated mt-1"
+                  />
+                ) : (
+                  <Shield className="w-3.5 h-3.5 text-slate-500 mt-1" />
+                )}
+                <span className="text-[7px] font-bold text-[#dbeafe] leading-none truncate max-w-[38px]">
+                  {subInfo.available ? subInfo.name.split(' ')[0] : 'SUB'}
+                </span>
+                {onSubCd && (
+                  <div className="absolute inset-0 bg-black/72 flex items-center justify-center font-mono-num text-[10px] font-bold text-sky-300">
+                    {subCd.toFixed(1)}s
+                  </div>
+                )}
+              </button>
+            );
+          })()}
+
           <div className="w-px h-6 bg-[#3a2d1f] mx-0.5" />
 
-          {/* 1-6 Equipped Real-Time Skills */}
+          {/* 1-6 Equipped Real-Time Skills & Throwable Potions */}
           {Array.from({ length: MAX_EQUIPPED_SKILLS }).map((_, idx) => {
-            const sk = equippedSkills[idx];
+            const slot = equippedActionSlots[idx];
             const keyLbl = formatKeyCode(skillKeyCodes[idx] || `Digit${idx + 1}`);
-            if (!sk) {
+            if (!slot) {
               return (
                 <button
                   key={idx}
                   onClick={() => onOpenModal('jobs')}
-                  title={`Slot ${keyLbl}: Empty — Open Skills (${formatKeyCode(ow.openSkills)}) to equip`}
+                  title={`Slot ${keyLbl}: Empty — Equip a Skill or Throwable Flask`}
                   className="relative w-10 h-9 rounded border border-[#2a2118] bg-[#0f0c0a]/80 hover:border-[#4b3b29] flex items-center justify-center cursor-pointer opacity-55"
                 >
                   <span className="absolute top-0 left-0.5 text-[7px] font-mono-num text-[#7c6b54] leading-none pt-0.5">
@@ -1074,6 +1182,42 @@ export const HUD: React.FC<HUDProps> = ({
                 </button>
               );
             }
+            if (slot.kind === 'throwable') {
+              const qty = countItem(player, slot.templateId);
+              const tCd = player.throwableCd || 0;
+              const onCd = tCd > 0.05;
+              const disabled = onCd || qty <= 0;
+              return (
+                <button
+                  key={`item:${slot.templateId}`}
+                  onClick={() => onUseQuickSlot(slot.templateId)}
+                  title={`[${keyLbl}] ${slot.template.name} (x${qty}) — Throw toward cursor (4–5s CD) · ${slot.template.description}`}
+                  className={`relative w-11 h-9 rounded border flex flex-col items-center justify-center px-0.5 transition-colors cursor-pointer overflow-hidden ${
+                    disabled
+                      ? 'bg-[#120e0b] border-[#2e241b] opacity-60'
+                      : 'bg-[#1f1712] border-emerald-600/60 hover:border-emerald-300 hover:bg-[#2a2016]'
+                  }`}
+                >
+                  <span className="absolute top-0 left-0.5 text-[7px] font-mono-num text-emerald-300/90 leading-none pt-0.5">
+                    {keyLbl}
+                  </span>
+                  <img
+                    src={getSpriteDataUrl(slot.template.spriteKey)}
+                    alt={slot.template.name}
+                    className={`w-4 h-4 pixelated mt-0.5 ${qty <= 0 ? 'opacity-40 grayscale' : ''}`}
+                  />
+                  <span className={`text-[7px] font-mono-num font-bold leading-none ${qty <= 0 ? 'text-rose-400' : 'text-emerald-200'}`}>
+                    x{qty}
+                  </span>
+                  {onCd && (
+                    <div className="absolute inset-0 bg-black/72 flex items-center justify-center font-mono-num text-[10px] font-bold text-orange-300">
+                      {tCd.toFixed(1)}s
+                    </div>
+                  )}
+                </button>
+              );
+            }
+            const sk = slot.skill;
             const skLv = getSkillLevel(player, sk.id);
             const eff = getEffectiveSkill(sk, Math.max(1, skLv), player);
             const cd = player.cooldowns[sk.id] || 0;

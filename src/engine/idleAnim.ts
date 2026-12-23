@@ -32,7 +32,9 @@ function getMonsterArchetype(spriteKey: string): 'slime' | 'beast' | 'undead_flo
 
 function extractJobId(spriteKey: string): JobId | null {
   if (!spriteKey.startsWith('job_')) return null;
-  return spriteKey.slice(4) as JobId;
+  const raw = spriteKey.slice(4);
+  const clean = raw.includes('__') ? raw.split('__')[0] : raw;
+  return clean as JobId;
 }
 
 /**
@@ -163,6 +165,15 @@ export function computeIdleTransform(
           offsetY = -beat * 0.06;
           scaleY = 1 + beat * 0.045;
           scaleX = 1 - beat * 0.03;
+          break;
+        }
+        case 'ronin': {
+          // Calm low iaido draw-stance crouch & crisp steel sheath snap
+          const snap = qp > 0.55 && qp < 0.78 ? Math.sin(((qp - 0.55) / 0.23) * Math.PI) : 0;
+          scaleY -= bell * 0.065;
+          scaleX += bell * 0.045;
+          tiltRad = bell * 0.055 - snap * 0.11;
+          offsetX += snap * 0.055;
           break;
         }
       }
@@ -533,6 +544,30 @@ export function drawIdleQuirkVfx(
         const ny = bottomY - drawH * (0.68 + lp * 0.52);
         ctx.fillStyle = i === 1 ? `rgba(253, 224, 71, ${Math.sin(lp * Math.PI)})` : `rgba(244, 114, 182, ${Math.sin(lp * Math.PI)})`;
         ctx.fillText(notes[i], nx, ny);
+      }
+      break;
+    }
+
+    case 'ronin': {
+      // Drifting crimson sakura petals + sharp horizontal iaido blade flash
+      for (let i = 0; i < 3; i++) {
+        const lp = clamp01(p * 1.45 - i * 0.16);
+        if (lp <= 0 || lp >= 1) continue;
+        const px = cx - facingSign * drawW * 0.3 + lp * facingSign * drawW * 0.72 + Math.sin(lp * 7 + i) * 3;
+        const py = bottomY - drawH * (0.78 - lp * 0.45) + Math.cos(lp * 5 + i) * 2;
+        ctx.fillStyle = i === 1 ? `rgba(253, 164, 175, ${Math.sin(lp * Math.PI)})` : `rgba(244, 63, 94, ${Math.sin(lp * Math.PI)})`;
+        ctx.fillRect(px - 2, py - 1.5, 4, 3);
+      }
+      if (p > 0.5 && p < 0.84) {
+        const gp = Math.sin(((p - 0.5) / 0.34) * Math.PI);
+        const gx = cx + facingSign * drawW * 0.24;
+        const gy = bottomY - drawH * 0.44;
+        ctx.strokeStyle = `rgba(255, 255, 255, ${gp * 0.95})`;
+        ctx.lineWidth = Math.max(1.5, drawW * 0.045);
+        ctx.beginPath();
+        ctx.moveTo(gx - drawW * 0.24, gy + 2);
+        ctx.lineTo(gx + drawW * 0.24, gy - 2);
+        ctx.stroke();
       }
       break;
     }

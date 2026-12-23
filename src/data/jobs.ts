@@ -411,6 +411,44 @@ export const JOBS: Record<JobId, JobDef> = {
       unlockJobLevel: 5,
     },
   },
+
+  ronin: {
+    id: 'ronin',
+    name: 'Ronin',
+    title: 'Masterless Wind Blade',
+    role: 'Iaido Duelist, Yumi Archer & Polearm Skirmisher',
+    tier: 1,
+    minBaseLevel: 1,
+    unlockCost: 0,
+    switchCost: 80,
+    description:
+      'Disciplined wandering swordmaster fluent in Katana, One-Handed Sword, War Spear, and Longbow. Pairs main blades with Wakizashi, Tanto, or Iron Tessen for lethal iaido strikes and wind-step mobility.',
+    recommendedStats: ['dex', 'str', 'agi', 'luk'],
+    statGuide:
+      'Focus DEX & LUK for high Crit Rate & Crit DMG, STR for katana/spear raw power, and AGI for Speed & rapid Dash/Attack recovery.',
+    statAllocationWeights: { str: 1, dex: 1, int: 1, vit: 1, agi: 1, wis: 1, luk: 1 },
+    preferredWeapons: ['katana', 'sword', 'bow', 'spear'],
+    compatibleWeapons: ['katana', 'sword', 'bow', 'spear', 'dagger', 'rapier', 'hand_crossbow'],
+    preferredArmorClasses: ['medium', 'light'],
+    baseStats: { str: 11, dex: 13, int: 7, vit: 10, agi: 13, wis: 8, luk: 11 },
+    baseDef: 4,
+    baseSpeed: JOB_BASE_SPEED.ronin,
+    maxHungerBonus: JOB_SURVIVAL_BONUS.ronin.hunger,
+    maxThirstBonus: JOB_SURVIVAL_BONUS.ronin.thirst,
+    growth: { dex: 1, str: 1 },
+    starterWeaponId: 'wpn_katana_lv1',
+    accentColor: '#fb7185',
+    branchNames: JOB_BRANCH_NAMES.ronin,
+    skills: JOB_ACTIVE_SKILLS.ronin,
+    selectablePassives: JOB_SELECTABLE_PASSIVES.ronin,
+    passive: {
+      id: 'pas_ronin',
+      jobId: 'ronin',
+      name: 'Way of the Ronin',
+      description: formatPassiveEffects(INNATE_PASSIVE_EFFECTS.ronin, 1),
+      unlockJobLevel: 5,
+    },
+  },
 };
 
 export const JOB_LIST: JobDef[] = Object.values(JOBS);
@@ -424,7 +462,7 @@ export const WEAPON_TYPE_HANDEDNESS: Record<WeaponType, WeaponHandedness> = {
   hand_crossbow: '1H',
   bow: '2H',
   dagger: '1H',
-  katana: '2H',
+  katana: '1H',
   wand: '1H',
   staff: '2H',
   mace: '1H',
@@ -450,7 +488,7 @@ export const WEAPON_TYPE_LABELS: Record<WeaponType, string> = {
   hand_crossbow: 'Hand Crossbow (1H)',
   bow: 'Longbow (2H)',
   dagger: 'Dagger (1H)',
-  katana: 'Katana (2H)',
+  katana: 'Katana (1H)',
   wand: 'Arcane Wand (1H)',
   staff: 'Greatstaff (2H)',
   mace: 'Mace (1H)',
@@ -482,6 +520,7 @@ export const WEAPON_COMBAT_PROFILES: Record<WeaponType, WeaponCombatProfile> = {
   dagger:        { handed: '1H', isRanged: false, reach: 1.18, arcDeg: 68,  baseCooldownSec: 0.31, twoHandPowerPct: 0, speedModifier: 2,  slashDurationMs: 145, slashThickness: 4.5, tempoLabel: 'Very Fast' },
   rapier:        { handed: '1H', isRanged: false, reach: 1.82, arcDeg: 44,  baseCooldownSec: 0.38, twoHandPowerPct: 0, speedModifier: 2,  slashDurationMs: 155, slashThickness: 4.2, tempoLabel: 'Fast' },
   hatchet:       { handed: '1H', isRanged: false, reach: 1.38, arcDeg: 88,  baseCooldownSec: 0.41, twoHandPowerPct: 0, speedModifier: 1,  slashDurationMs: 175, slashThickness: 5.5, tempoLabel: 'Fast' },
+  katana:        { handed: '1H', isRanged: false, reach: 1.88, arcDeg: 112, baseCooldownSec: 0.45, twoHandPowerPct: 0, speedModifier: 1,  slashDurationMs: 190, slashThickness: 5.8, tempoLabel: 'Swift' },
   sword:         { handed: '1H', isRanged: false, reach: 1.62, arcDeg: 102, baseCooldownSec: 0.46, twoHandPowerPct: 0, speedModifier: 0,  slashDurationMs: 195, slashThickness: 6.0, tempoLabel: 'Balanced' },
   mace:          { handed: '1H', isRanged: false, reach: 1.54, arcDeg: 92,  baseCooldownSec: 0.50, twoHandPowerPct: 0, speedModifier: 0,  slashDurationMs: 205, slashThickness: 6.4, tempoLabel: 'Steady' },
   hand_crossbow: { handed: '1H', isRanged: true,  reach: 4.9,  arcDeg: 0,   baseCooldownSec: 0.41, projSpeed: 17.2, projRadius: 0.34, twoHandPowerPct: 0, speedModifier: 1, slashDurationMs: 160, slashThickness: 4.5, tempoLabel: 'Fast' },
@@ -489,7 +528,6 @@ export const WEAPON_COMBAT_PROFILES: Record<WeaponType, WeaponCombatProfile> = {
   grimoire:      { handed: '1H', isRanged: true,  reach: 5.3,  arcDeg: 0,   baseCooldownSec: 0.48, projSpeed: 13.4, projRadius: 0.44, twoHandPowerPct: 0, speedModifier: 0, slashDurationMs: 185, slashThickness: 5.0, tempoLabel: 'Balanced' },
 
   // 2-Handed Weapons: Higher Base ATK/MAG (+22%..+30%), longer/wider reach, NERFED Attack & Move Speed
-  katana:        { handed: '2H', isRanged: false, reach: 2.06, arcDeg: 118, baseCooldownSec: 0.58, twoHandPowerPct: 22, speedModifier: -3, slashDurationMs: 220, slashThickness: 6.2, tempoLabel: 'Moderate' },
   spear:         { handed: '2H', isRanged: false, reach: 2.60, arcDeg: 50,  baseCooldownSec: 0.64, twoHandPowerPct: 24, speedModifier: -4, slashDurationMs: 225, slashThickness: 5.4, tempoLabel: 'Deliberate' },
   greatsword:    { handed: '2H', isRanged: false, reach: 2.27, arcDeg: 146, baseCooldownSec: 0.72, twoHandPowerPct: 26, speedModifier: -6, slashDurationMs: 265, slashThickness: 8.2, tempoLabel: 'Slow · Heavy' },
   axe:           { handed: '2H', isRanged: false, reach: 2.14, arcDeg: 154, baseCooldownSec: 0.75, twoHandPowerPct: 28, speedModifier: -6, slashDurationMs: 270, slashThickness: 8.6, tempoLabel: 'Slow · Heavy' },
@@ -631,9 +669,9 @@ export function getArmorAffinity(
       : cls === 'heavy'
         ? 'Paladin, Berserker, Runesmith'
         : cls === 'medium'
-          ? 'Paladin, Berserker, Runesmith, Ranger, Assassin, Cleric, Minstrel, Alchemist'
+          ? 'Paladin, Berserker, Runesmith, Ranger, Assassin, Ronin, Cleric, Minstrel, Alchemist'
           : cls === 'light'
-            ? 'Arcanist, Necromancer, Cleric, Alchemist, Minstrel, Ranger, Assassin'
+            ? 'Arcanist, Necromancer, Cleric, Alchemist, Minstrel, Ranger, Assassin, Ronin'
             : 'All Jobs';
 
   const job = JOBS[jobId];

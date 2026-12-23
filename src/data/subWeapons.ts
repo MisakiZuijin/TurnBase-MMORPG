@@ -539,6 +539,56 @@ const SUB_WEAPON_ARCHETYPES: SubWeaponArchetype[] = [
     followUpSpecial: 'counter_bash',
     roleSummary: '12% Block Rate (-45% DMG) armored case with 36% resonant bash',
   },
+
+  // ==================== RONIN (3 Archetypes: Wakizashi, Tanto, Iron Tessen) ====================
+  {
+    job: 'ronin',
+    lv5Id: 'sub_ronin_wakizashi',
+    key: 'wakizashi',
+    baseName: 'Daisho Wakizashi',
+    tierNoun: 'Iaido Wakizashi',
+    subWeaponKind: 'light_parry',
+    spriteKey: 'icon_katana',
+    baseAtk: 7,
+    baseDef: 2,
+    guardRate: 9,
+    followUpChance: 52,
+    followUpMult: 0.48,
+    followUpSpecial: 'bleed',
+    roleSummary: '9% Block Rate (-45% DMG) paired short-katana with 52% bleeding iaido riposte',
+  },
+  {
+    job: 'ronin',
+    lv5Id: 'sub_ronin_tanto',
+    key: 'tanto',
+    baseName: 'Shadowstrike Tanto',
+    tierNoun: 'Kensei Tanto',
+    subWeaponKind: 'offensive',
+    spriteKey: 'item_sub_dagger',
+    baseAtk: 8,
+    guardRate: 0,
+    followUpChance: 62,
+    followUpMult: 0.56,
+    followUpSpecial: 'crit_focus',
+    roleSummary: '62% lethal off-hand tanto thrust with bonus critical strike precision',
+  },
+  {
+    job: 'ronin',
+    lv5Id: 'sub_ronin_iron_tessen',
+    key: 'iron_tessen',
+    baseName: 'Iron War Tessen',
+    tierNoun: 'Steel Tessen Fan',
+    subWeaponKind: 'medium_guard',
+    spriteKey: 'item_sub_buckler',
+    baseDef: 6,
+    baseAtk: 4,
+    baseHp: 18,
+    guardRate: 13,
+    followUpChance: 40,
+    followUpMult: 0.40,
+    followUpSpecial: 'counter_bash',
+    roleSummary: '13% Block Rate (-45% DMG) iron war fan with 40% wind-deflection counter bash',
+  },
 ];
 
 // All 10 brackets starting at Lv. 5 in uniform +5 level steps!
@@ -564,7 +614,11 @@ for (const b of SUB_BRACKETS) {
     const name = b.lv === 5 ? arch.baseName : `${b.prefix}${arch.tierNoun}`;
     const guardRate = arch.guardRate > 0 ? Math.min(28, arch.guardRate + b.guardBonus) : 0;
     const followUpChance = arch.followUpChance > 0 ? Math.min(75, arch.followUpChance + b.followBonus) : 0;
-    const followUpMult = arch.followUpMult > 0 ? Number((arch.followUpMult + b.multBonus).toFixed(2)) : 0;
+    const baseFollowMult = arch.followUpMult > 0 ? Math.min(0.45, Math.max(0.35, arch.followUpMult)) : 0;
+    const followUpMult =
+      baseFollowMult > 0
+        ? Math.min(0.5, Math.max(0.35, Number((baseFollowMult + b.multBonus * 0.55).toFixed(2))))
+        : 0;
 
     SUB_WEAPON_TEMPLATES[id] = {
       id,

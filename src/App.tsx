@@ -11,7 +11,12 @@ import {
 } from './types/game';
 import { JOBS } from './data/jobs';
 import { ITEM_TEMPLATES } from './data/items';
-import { isOreNodeKind, LEVEL_UP_SKILL_POINTS, LEVEL_UP_STAT_POINTS } from './data/balanceConfig';
+import {
+  isOreNodeKind,
+  JOB_MAX_DASH_CHARGES,
+  LEVEL_UP_SKILL_POINTS,
+  LEVEL_UP_STAT_POINTS,
+} from './data/balanceConfig';
 import {
   clearSavedGame,
   createNewGame,
@@ -19,13 +24,14 @@ import {
   FxSink,
   GameBundle,
   gatherResource,
-  getEquippedBattleSkills,
+  getEquippedActionSlots,
   getGatherStaminaCost,
   getResourceChargeStatus,
   hasSavedGame,
   interactNearby,
   isResourceReady,
   loadGame,
+  pickupNearbyGroundLoot,
   pushLog,
   respawnPlayerInTown,
   saveGame,
@@ -36,8 +42,11 @@ import {
   createRealtimeState,
   cycleTrainingDummyArmor,
   performRealtimeBasicAttack,
+  performRealtimeDash,
+  performRealtimeSubWeaponSkill,
   RealtimeState,
   spawnRealtimeGuildTrial,
+  throwRealtimePotion,
   tickRealtimeWorld,
   tryTriggerRealtimePortal,
 } from './engine/realtimeEngine';
@@ -261,6 +270,49 @@ export default function App() {
     [fxSink, getAimPoint, syncHud]
   );
 
+  const handleSubWeaponSkill = useCallback(
+    (overrideAim?: { x: number; y: number }) => {
+      if (
+        screenRef.current !== 'PLAYING' ||
+        activeModalRef.current ||
+        tutorialModeRef.current ||
+        townIntroRef.current ||
+        gatheringRef.current
+      ) {
+        return;
+      }
+      const { player, world } = gameRef.current;
+      const aim = overrideAim || getAimPoint();
+      const fired = performRealtimeSubWeaponSkill(player, world, aim.x, aim.y, fxSink(), rtStateRef.current);
+      if (fired) syncHud();
+    },
+    [fxSink, getAimPoint, syncHud]
+  );
+
+  const handleDash = useCallback(() => {
+    if (
+      screenRef.current !== 'PLAYING' ||
+      activeModalRef.current ||
+      tutorialModeRef.current ||
+      townIntroRef.current ||
+      gatheringRef.current
+    ) {
+      return;
+    }
+    const { player, world } = gameRef.current;
+    const ow = keybindsRef.current.overworld;
+    const keys = heldKeysRef.current;
+    let mx = 0;
+    let my = 0;
+    if (keys.has(ow.moveUp) || keys.has('ArrowUp')) my -= 1;
+    if (keys.has(ow.moveDown) || keys.has('ArrowDown')) my += 1;
+    if (keys.has(ow.moveLeft) || keys.has('ArrowLeft')) mx -= 1;
+    if (keys.has(ow.moveRight) || keys.has('ArrowRight')) mx += 1;
+    const aim = getAimPoint();
+    const ok = performRealtimeDash(player, world, { x: mx, y: my }, aim.x, aim.y, fxSink(), rtStateRef.current);
+    if (ok) syncHud();
+  }, [fxSink, getAimPoint, syncHud]);
+
   const handleCastSkill = useCallback(
     (skill: SkillDef, overrideAim?: { x: number; y: number }) => {
       if (
@@ -370,6 +422,7 @@ export default function App() {
         renderStateRef.current.rtProjectiles = rtStateRef.current.projectiles;
         renderStateRef.current.rtSlashArcs = rtStateRef.current.slashArcs;
         renderStateRef.current.rtHazardZones = rtStateRef.current.hazardZones;
+        renderStateRef.current.rtDashAfterimages = rtStateRef.current.dashAfterimages;
 
         if (tick.playerDied) {
           clearHeldMovement();
@@ -381,7 +434,18 @@ export default function App() {
           setActiveModal(null);
           setScreen('GAME_OVER');
         } else {
-          if (tick.dirtyHud || tick.inCombat || gameRef.current.player.statuses.length > 0 || Object.keys(gameRef.current.player.cooldowns).length > 0) {
+          const curP = gameRef.current.player;
+          const maxDash = JOB_MAX_DASH_CHARGES[curP.activeJob] || 1;
+          if (
+            tick.dirtyHud ||
+            tick.inCombat ||
+            curP.statuses.length > 0 ||
+            Object.keys(curP.cooldowns).length > 0 ||
+            (curP.subWeaponCd || 0) > 0 ||
+            (curP.potionCd || 0) > 0 ||
+            (curP.throwableCd || 0) > 0 ||
+            (curP.dashCharges ?? maxDash) < maxDash
+          ) {
             pendingHudDirty = true;
           }
           hudSyncAccum += dt;
@@ -559,6 +623,12 @@ export default function App() {
       return;
     }
 
+    // Check nearby ground loot drops first (picks up or shows Bag Full feedback)
+    if (pickupNearbyGroundLoot(player, world, 2.2, fxSink(), false)) {
+      syncHud();
+      return;
+    }
+
     // Check nearby resource nodes for Mining / Harvesting
     const region = world.regions[player.regionId];
     const nearNodes = region.resources
@@ -609,7 +679,9 @@ export default function App() {
       if (!tpl) return;
       const { player, world } = gameRef.current;
       const aim = getAimPoint();
-      const ok = useConsumableItem(player, world, templateId, Math.round(aim.x), Math.round(aim.y), fxSink());
+      const ok = tpl.throwable
+        ? throwRealtimePotion(player, world, templateId, aim.x, aim.y, fxSink(), rtStateRef.current)
+        : useConsumableItem(player, world, templateId, Math.round(aim.x), Math.round(aim.y), fxSink());
       if (ok) syncHud();
     },
     [fxSink, getAimPoint, syncHud]
@@ -738,6 +810,13 @@ export default function App() {
 
       if (activeModal) return;
 
+      // DASH (ShiftLeft or bound dash key)
+      if (code === ow.dash || (ow.dash === 'ShiftLeft' && code === 'ShiftRight')) {
+        e.preventDefault();
+        handleDash();
+        return;
+      }
+
       // SPACE (or bound interact key): EXCLUSIVELY for Interaction (NPC / Chest / Mine / Harvest)
       if (code === 'Space' || code === ow.interact) {
         e.preventDefault();
@@ -745,13 +824,16 @@ export default function App() {
         return;
       }
 
-      // 1-6 Active Skills
+      // 1-6 Active Skills & Equipped Throwable Flasks
       const skIdx = skillCodes.indexOf(code);
       if (skIdx >= 0) {
         e.preventDefault();
-        const equipped = getEquippedBattleSkills(gameRef.current.player);
-        const sk = equipped[skIdx];
-        if (sk) handleCastSkill(sk);
+        const actionSlots = getEquippedActionSlots(gameRef.current.player);
+        const slot = actionSlots[skIdx];
+        if (slot) {
+          if (slot.kind === 'skill') handleCastSkill(slot.skill);
+          else handleUseItemTemplate(slot.templateId);
+        }
         return;
       }
 
@@ -787,6 +869,7 @@ export default function App() {
     clearTargeting,
     handleBasicAttack,
     handleCastSkill,
+    handleDash,
     handleInteractNearby,
     handleRestCampfire,
     handleUseItemTemplate,
@@ -824,6 +907,18 @@ export default function App() {
 
     // Left-Click is EXCLUSIVELY for Basic Attack aimed directly at the cursor! (SPACE handles all interactions)
     handleBasicAttack(worldPos);
+  };
+
+  const handleCanvasContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    if (screen !== 'PLAYING' || activeModal || townIntroActive || gatheringAction) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const worldPos = screenToWorldPos(e.clientX, e.clientY, rect, renderStateRef.current);
+    mouseWorldRef.current = worldPos;
+    // Right-Click triggers the equipped Sub-Weapon Active Skill (3.5–5.0s CD; Block remains passive!)
+    handleSubWeaponSkill(worldPos);
   };
 
   const handleTownIntroFocusChange = useCallback((focus: CameraFocusTarget | null) => {
@@ -949,6 +1044,7 @@ export default function App() {
           renderStateRef.current.previewPath = [];
         }}
         onClick={handleCanvasClick}
+        onContextMenu={handleCanvasContextMenu}
         className="block w-full h-full pixelated cursor-crosshair"
       />
 
@@ -985,6 +1081,8 @@ export default function App() {
               setActiveModal(m);
             }}
             onBasicAttack={() => handleBasicAttack()}
+            onSubWeaponSkill={() => handleSubWeaponSkill()}
+            onDash={handleDash}
             onSelectSkill={(sk) => handleCastSkill(sk)}
             onUseQuickSlot={handleUseItemTemplate}
             onAssignQuickSlot={(slotIdx, templateId) => {

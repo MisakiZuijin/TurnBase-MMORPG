@@ -62,6 +62,7 @@ const JOB_OFFENSE_MULT: Partial<Record<JobId, number>> = {
   rogue: 1.08,
   ranger: 1.06,
   berserker: 1.06,
+  ronin: 1.07,
 };
 
 function computeSkillRange(jobId: JobId, s: SkillSeed): number {
@@ -95,6 +96,14 @@ function computeSkillRange(jobId: JobId, s: SkillSeed): number {
   // Runesmith forge waves & lightning runes
   if (jobId === 'blacksmith') {
     if (s.id === 'bs_t2' || s.id === 'bs_t3' || s.id === 'bs_t4') return 6;
+    if (s.aoe) return 3;
+    return 2;
+  }
+  // Ronin hybrid iaido blades, yari thrusts, and yumi bow volleys
+  if (jobId === 'ronin') {
+    if (s.id === 'rn_t2' || s.id === 'rn_t4' || s.id === 'rn_t5') return 7;
+    if (s.id === 'rn_t1' || s.id === 'rn_t3') return 4; // Yari spear thrust / wind lance
+    if (s.id === 'rn_o4' || s.id === 'rn_o5') return 4; // Iaido blade wave
     if (s.aoe) return 3;
     return 2;
   }
@@ -234,6 +243,7 @@ export const JOB_BRANCH_NAMES: Record<JobId, Record<SkillTreeBranch, string>> = 
   necromancer: { offense: 'Soul Harvest', tactical: 'Bone Legion', mastery: 'Abyssal Curses' },
   blacksmith: { offense: 'Anvil Crush', tactical: 'Molten Forge', mastery: 'Runic Ward' },
   bard: { offense: 'Battle Hymns', tactical: 'Discordant Notes', mastery: 'Gilded Fortune' },
+  ronin: { offense: 'Iaido Blade', tactical: 'Yumi & Yari', mastery: 'Kaze Stance' },
 };
 
 export const JOB_ACTIVE_SKILLS: Record<JobId, SkillDef[]> = {
@@ -429,6 +439,28 @@ export const JOB_ACTIVE_SKILLS: Record<JobId, SkillDef[]> = {
     { id: 'bd_m4', branch: 'mastery', tier: 4, prereq: 'bd_m3', name: 'Golden Jackpot', desc: 'High-stakes lucky strike scaling steeply with LUK + Gold steal.', mp: 14, stm: 5, cd: 3, dmg: 1.34, type: 'physical', stat: 'luk', ratio: 1.25, special: 'gold_steal', color: '#f59e0b' },
     { id: 'bd_m5', branch: 'mastery', tier: 5, prereq: 'bd_m4', name: 'Encore of Legends', desc: 'Dazzling starlight performance blasting all foes with LUK.', mp: 19, stm: 6, cd: 4, aoe: 2, dmg: 1.36, type: 'holy', stat: 'luk', ratio: 1.3, special: 'gold_steal', color: '#fde047' },
   ]),
+
+  // ========================== 11. RONIN (15 SKILLS) ==========================
+  ronin: buildSkills('ronin', [
+    // Iaido Blade (Offense)
+    { id: 'rn_o1', branch: 'offense', tier: 1, name: 'Iai Flash', desc: 'Lightning-fast katana unsheathe slash scaling with DEX & STR.', mp: 5, stm: 4, cd: 1, dmg: 1.06, type: 'physical', stat: 'dex', stat2: 'str', ratio: 0.9, bonusCrit: 10, color: '#fb7185' },
+    { id: 'rn_o2', branch: 'offense', tier: 2, prereq: 'rn_o1', name: 'Crimson Draw', desc: 'Twin cross-cut inflicting deep Bleed scaled by DEX.', mp: 8, stm: 5, cd: 2, dmg: 1.14, type: 'physical', stat: 'dex', ratio: 0.96, status: { type: 'bleed', turns: 3, power: 10, chance: 0.85 }, color: '#f43f5e' },
+    { id: 'rn_o3', branch: 'offense', tier: 3, prereq: 'rn_o2', name: 'Crescent Sweep', desc: 'Wide moon-arc katana wave cleaving nearby foes.', mp: 11, stm: 6, cd: 2, aoe: 2, dmg: 1.02, type: 'physical', stat: 'str', stat2: 'dex', ratio: 0.94, color: '#fda4af' },
+    { id: 'rn_o4', branch: 'offense', tier: 4, prereq: 'rn_o3', name: 'Gale Severance', desc: 'Compressed wind-blade slash piercing armor (-20% DEF).', mp: 14, stm: 7, cd: 3, dmg: 1.36, type: 'physical', stat: 'dex', ratio: 1.22, status: { type: 'armor_break', turns: 3, power: 20, chance: 0.85 }, color: '#e11d48' },
+    { id: 'rn_o5', branch: 'offense', tier: 5, prereq: 'rn_o4', name: 'Sakura Tempest', desc: 'Whirling blossom storm slicing all foes with Bleed & high Crit.', mp: 19, stm: 9, cd: 4, aoe: 2, dmg: 1.42, type: 'physical', stat: 'dex', stat2: 'agi', ratio: 1.32, bonusCrit: 18, status: { type: 'bleed', turns: 3, power: 12, chance: 0.9 }, color: '#f472b6' },
+    // Yumi & Yari (Tactical)
+    { id: 'rn_t1', branch: 'tactical', tier: 1, name: 'Yari Thrust', desc: 'Long-reach spear lunge that pierces guard & Slows the foe.', mp: 6, stm: 4, cd: 2, dmg: 1.0, type: 'physical', stat: 'str', ratio: 0.86, status: { type: 'slow', turns: 3, power: 16, chance: 0.8 }, color: '#38bdf8' },
+    { id: 'rn_t2', branch: 'tactical', tier: 2, prereq: 'rn_t1', name: 'Kyudo Piercer', desc: 'Disciplined war-bow arrow flying far with sharp DEX precision.', mp: 8, stm: 4, cd: 2, dmg: 1.12, type: 'physical', stat: 'dex', ratio: 0.95, bonusCrit: 12, color: '#7dd3fc' },
+    { id: 'rn_t3', branch: 'tactical', tier: 3, prereq: 'rn_t2', name: 'Dragonfang Spear', desc: 'Vaulting spear strike shattering armor (-22% DEF) & Stun chance.', mp: 11, stm: 6, cd: 3, dmg: 1.18, type: 'physical', stat: 'str', stat2: 'dex', ratio: 1.02, status: { type: 'armor_break', turns: 3, power: 22, chance: 0.8 }, status2: { type: 'stun', turns: 1, power: 1, chance: 0.4 }, color: '#0ea5e9' },
+    { id: 'rn_t4', branch: 'tactical', tier: 4, prereq: 'rn_t3', name: 'Thunderbolt Arrow', desc: 'Storm-charged yumi shaft bursting across foes with lightning.', mp: 14, stm: 6, cd: 3, aoe: 2, dmg: 1.14, type: 'lightning', stat: 'dex', ratio: 1.05, status: { type: 'stun', turns: 1, power: 1, chance: 0.42 }, color: '#facc15' },
+    { id: 'rn_t5', branch: 'tactical', tier: 5, prereq: 'rn_t4', name: 'Heavenly Volley', desc: 'Unleashes a hail of spirit arrows & wind lances across all foes.', mp: 18, stm: 8, cd: 4, aoe: 2, dmg: 1.36, type: 'physical', stat: 'dex', stat2: 'str', ratio: 1.28, status: { type: 'armor_break', turns: 3, power: 22, chance: 0.85 }, color: '#bae6fd' },
+    // Kaze Stance (Mastery)
+    { id: 'rn_m1', branch: 'mastery', tier: 1, name: 'Stillwater Focus', desc: 'Calm battle breath granting +11% ATK for 25s (scales with DEX).', mp: 6, stm: 2, cd: 3, target: 'self', stat: 'dex', ratio: 0.4, self: { type: 'buff_str', turns: 5, power: 11 }, pwrStep: 1, color: '#fbbf24' },
+    { id: 'rn_m2', branch: 'mastery', tier: 2, prereq: 'rn_m1', name: 'Kaze Footwork', desc: 'Wind-stride stance raising AGI & movement rhythm (scales with AGI).', mp: 7, stm: 3, cd: 3, target: 'self', stat: 'agi', ratio: 0.4, self: { type: 'buff_agi', turns: 5, power: 12 }, pwrStep: 2, color: '#2dd4bf' },
+    { id: 'rn_m3', branch: 'mastery', tier: 3, prereq: 'rn_m2', name: 'Iron Will Breath', desc: 'Center mind & body to restore HP (WIS/VIT) and cleanse ailments.', mp: 9, stm: 2, cd: 3, target: 'self', stat: 'wis', ratio: 1.05, heal: 24, healStep: 7, special: 'purify', color: '#4ade80' },
+    { id: 'rn_m4', branch: 'mastery', tier: 4, prereq: 'rn_m3', name: 'Tessen Deflection', desc: 'Protective wind-ward raising a VIT/DEX Shield (+56 base) & DEF.', mp: 12, stm: 3, cd: 4, target: 'self', stat: 'vit', ratio: 1.0, self: { type: 'shield', turns: 5, power: 56 }, self2: { type: 'buff_def', turns: 5, power: 16 }, pwrStep: 9, color: '#94a3b8' },
+    { id: 'rn_m5', branch: 'mastery', tier: 5, prereq: 'rn_m4', name: 'Phantom Draw', desc: 'Step through mist into Stealth + decisive blade focus.', mp: 16, stm: 5, cd: 4, target: 'self', stat: 'agi', ratio: 0.45, self: { type: 'stealth', turns: 3, power: 35 }, self2: { type: 'buff_str', turns: 5, power: 14 }, color: '#f43f5e' },
+  ]),
 };
 
 // =========================================================================
@@ -536,6 +568,16 @@ export const JOB_SELECTABLE_PASSIVES: Record<JobId, SelectablePassiveDef[]> = {
     { id: 'p_bd_6', name: 'Silver Tongue', desc: '+12% Physical ATK & +12% Magic MAG', jlv: 3, cat: 'offense', fx: { atkPct: 12, magPct: 12 } },
     { id: 'p_bd_7', name: 'Encore Tempo', desc: '+10% Dodge, +10% Crit & +20% Crit Damage', jlv: 4, cat: 'offense', fx: { dodgeChance: 10, critChance: 10, critDamagePct: 20 } },
     { id: 'p_bd_8', name: 'Legend of Valdris', desc: '+15% All Offenses, +25% Gold & +15% EXP', jlv: 5, cat: 'utility', fx: { atkPct: 15, magPct: 15, goldFindPct: 25, expBonusPct: 15 } },
+  ]),
+  ronin: buildPassives('ronin', [
+    { id: 'p_rn_1', name: 'Keen Iaido Edge', desc: '+12% Physical ATK', jlv: 1, cat: 'offense', fx: { atkPct: 12 } },
+    { id: 'p_rn_2', name: 'Razor Precision', desc: '+10% Crit Rate', jlv: 1, cat: 'offense', fx: { critChance: 10 } },
+    { id: 'p_rn_3', name: 'Windstep Poise', desc: '+8% Dodge & +6% Crit Rate', jlv: 2, cat: 'defense', fx: { dodgeChance: 8, critChance: 6 } },
+    { id: 'p_rn_4', name: 'Lethal Unsheathe', desc: '+24% Crit Damage', jlv: 2, cat: 'offense', fx: { critDamagePct: 24 } },
+    { id: 'p_rn_5', name: 'Wandering Endurance', desc: '+14% Max HP & +3 HP regen/s', jlv: 3, cat: 'defense', fx: { maxHpPct: 14, flatHpRegen: 3 } },
+    { id: 'p_rn_6', name: 'Calm Spirit', desc: '-16% Skill MP Cost & +2 MP regen/s', jlv: 3, cat: 'arcane', fx: { mpCostReductionPct: 16, flatMpRegen: 2 } },
+    { id: 'p_rn_7', name: 'Daisho Mastery', desc: '+14% Physical ATK & +8% Lifesteal', jlv: 4, cat: 'offense', fx: { atkPct: 14, lifeStealPct: 8 } },
+    { id: 'p_rn_8', name: 'Sovereign Kensei', desc: '+15% ATK, +10% Crit Rate & +20% Crit Damage', jlv: 5, cat: 'offense', fx: { atkPct: 15, critChance: 10, critDamagePct: 20 } },
   ]),
 };
 

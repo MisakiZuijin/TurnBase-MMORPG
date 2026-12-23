@@ -12,6 +12,7 @@ import {
   CraftingRecipe,
   EquipSlot,
   GameSaveData,
+  GroundLootEntity,
   ItemInstance,
   ItemTemplate,
   JobId,
@@ -64,6 +65,7 @@ import {
   GATHER_STAMINA_COST_PCT,
   INNATE_PASSIVE_EFFECTS,
   InnatePassiveEffect,
+  JOB_MAX_DASH_CHARGES,
   LEVEL_UP_SKILL_POINTS,
   LEVEL_UP_STAT_POINTS,
   MAG_DMG_PER_INT,
@@ -97,11 +99,13 @@ import {
   calcSpeedStat,
   calcVitDefense,
   createEmptyStatAllocation,
+  getConsumablePotionCooldownSec,
   getJobAdvancementRequirements,
   getMaxHungerForJob,
   getMaxThirstForJob,
   getMobBehavior,
   getResourceMaxChargesByTier,
+  getThrowablePotionCooldownSec,
   isOreNodeKind,
   rollOverworldBossRespawnDelayMs,
   rollSoloEncounterAtkBonus,
@@ -120,6 +124,7 @@ import { MONSTER_TEMPLATES } from '../data/monsters';
 import {
   applyDungeonFloor,
   createInitialRegions,
+  enforceSingleBossAndMiniBoss,
   isTileWalkable,
   MAP_H,
   MAP_W,
@@ -133,7 +138,7 @@ import { audio } from './audio';
 export const SAVE_STORAGE_KEY = 'kronik_valdris_save_v1';
 export const MAX_EQUIPPED_SKILLS = 6;
 export const MAX_EQUIPPED_PASSIVES = 4;
-export const MAX_PLAYER_LEVEL = 60;
+export const MAX_PLAYER_LEVEL = 100;
 
 export function getBaseNextExp(level: number): number {
   const lv = Math.max(1, Math.min(MAX_PLAYER_LEVEL, level));
@@ -513,19 +518,19 @@ export function formatStatusValue(type: StatusEffectType, power: number): string
     case 'buff_def': return `VIT +${power}% / DEF +${Math.round(power * 0.45)}%`;
     case 'buff_int': return `INT +${power}% / WIS +${half}%`;
     case 'buff_agi': return `AGI +${power}% / DEX +${half}%`;
-    case 'rage': return `Rage STR +${power}% / -12% DEF`;
-    case 'shield': return `Shield ${power} HP`;
-    case 'armor_break': return `Sunder -${power}% DEF`;
-    case 'curse': return `Curse -${power}% ATK/MAG`;
-    case 'burn': return `Burn -${power} HP/t`;
-    case 'poison': return `Poison -${power} HP/t`;
-    case 'bleed': return `Bleed -${power} HP/t`;
-    case 'stun': return 'Stunned (Skip)';
-    case 'freeze': return 'Frozen (Skip)';
-    case 'slow': return 'Slow (-15% ATK)';
-    case 'stealth': return 'Stealth (Guaranteed Crit)';
-    case 'taunt': return 'Taunted';
-    case 'night_vision': return 'Night Vision';
+    case 'rage': return `Rage (STR +${power}% / -12% DEF)`;
+    case 'shield': return `Shield (+${power} Barrier HP)`;
+    case 'armor_break': return `Armor Break (-${power}% DEF)`;
+    case 'curse': return `Curse (-${power}% ATK & MAG)`;
+    case 'burn': return `Burn (-${power} Fire HP/1.5s)`;
+    case 'poison': return `Poison (-${power} Toxic HP/1.5s)`;
+    case 'bleed': return `Bleed (-${power} Wound HP/1.5s)`;
+    case 'stun': return 'Stun (Immobilized, Cannot Act)';
+    case 'freeze': return 'Freeze (Frozen Solid, Cannot Act)';
+    case 'slow': return 'Slow (-35% Move & Atk Spd)';
+    case 'stealth': return 'Stealth (Hidden & Guaranteed Crit)';
+    case 'taunt': return 'Taunt (Forced to Target Caster)';
+    case 'night_vision': return 'Night Vision (Clear Dark Sight)';
   }
 }
 
@@ -560,14 +565,14 @@ export function formatStatusBadge(st: ActiveStatus): string {
     case 'buff_agi': return `AGI +${st.power}%${srcTag} (${dur})`;
     case 'rage': return `Rage STR +${st.power}% (${dur})`;
     case 'shield': return `Shield ${st.power} HP (${dur})`;
-    case 'armor_break': return `DEF -${st.power}% (${dur})`;
-    case 'curse': return `Curse -${st.power}% ATK (${dur})`;
-    case 'burn': return `Burn -${st.power} (${dur})`;
-    case 'poison': return `Poison -${st.power} (${dur})`;
-    case 'bleed': return `Bleed -${st.power} (${dur})`;
+    case 'armor_break': return `Armor Break -${st.power}% DEF (${dur})`;
+    case 'curse': return `Curse -${st.power}% ATK/MAG (${dur})`;
+    case 'burn': return `Burn -${st.power}/tick (${dur})`;
+    case 'poison': return `Poison -${st.power}/tick (${dur})`;
+    case 'bleed': return `Bleed -${st.power}/tick (${dur})`;
     case 'stun': return `Stunned (${dur})`;
     case 'freeze': return `Frozen (${dur})`;
-    case 'slow': return `Slow -${st.power || 18}% (${dur})`;
+    case 'slow': return `Slow -35% Spd (${dur})`;
     case 'stealth': return `Stealth (${dur})`;
     case 'taunt': return `Taunted (${dur})`;
     case 'night_vision': return `Vision (${dur})`;
@@ -660,7 +665,8 @@ export function getEffectiveSkill(skill: SkillDef, level: number, player?: Playe
     const baseP = raw.power + extra * (skill.powerPerLevel || 2);
     let finalP = baseP;
     if (raw.type === 'shield') {
-      finalP = Math.round(baseP + scalingStatValue * Math.max(0.85, ratio * 0.95));
+      // +4 extra shield per skill level on top of powerPerLevel so leveling shield skills feels rewarding
+      finalP = Math.round(baseP + extra * 4 + scalingStatValue * Math.max(0.85, ratio * 0.95));
     } else if (raw.type === 'buff_str' || raw.type === 'buff_int' || raw.type === 'rage') {
       const tonedBase = Math.max(4, Math.round(baseP * 0.82));
       const statPctBoost = Math.round(scalingStatValue * ratio * 0.12);
@@ -770,6 +776,22 @@ export function getAllActiveJobSkills(player: PlayerState, jobId: JobId = player
   ];
 }
 
+export const THROWABLE_SLOT_PREFIX = 'item:';
+
+export type EquippedActionSlot =
+  | { kind: 'skill'; skill: SkillDef }
+  | { kind: 'throwable'; templateId: string; template: ItemTemplate };
+
+export function isThrowableSlotId(id: string): boolean {
+  return id.startsWith(THROWABLE_SLOT_PREFIX);
+}
+
+export function getThrowableIdFromSlot(id: string): string | null {
+  if (!isThrowableSlotId(id)) return null;
+  const tplId = id.slice(THROWABLE_SLOT_PREFIX.length);
+  return ITEM_TEMPLATES[tplId]?.throwable ? tplId : null;
+}
+
 export function ensureJobStarterSkill(player: PlayerState, jobId: JobId) {
   if (!player.skillLevels) player.skillLevels = {};
   if (!player.equippedSkillIds) player.equippedSkillIds = [];
@@ -782,15 +804,17 @@ export function ensureJobStarterSkill(player: PlayerState, jobId: JobId) {
       player.skillLevels[sk.id] = 1;
     }
   });
-  const validJobEquipped = player.equippedSkillIds.filter(
-    (id) => allSkills.some((s) => s.id === id) && (player.skillLevels[id] || 0) > 0
-  );
-  if (validJobEquipped.length === 0) {
+  const validJobEquipped = player.equippedSkillIds.filter((id) => {
+    if (getThrowableIdFromSlot(id)) return true;
+    return allSkills.some((s) => s.id === id) && (player.skillLevels[id] || 0) > 0;
+  });
+  const hasAnyRealSkill = validJobEquipped.some((id) => !isThrowableSlotId(id));
+  if (!hasAnyRealSkill) {
     const learnedForJob = allSkills
       .filter((s) => (player.skillLevels[s.id] || 0) > 0)
-      .slice(0, MAX_EQUIPPED_SKILLS)
+      .slice(0, Math.max(1, MAX_EQUIPPED_SKILLS - validJobEquipped.length))
       .map((s) => s.id);
-    player.equippedSkillIds = learnedForJob;
+    player.equippedSkillIds = [...learnedForJob, ...validJobEquipped].slice(0, MAX_EQUIPPED_SKILLS);
   } else {
     player.equippedSkillIds = validJobEquipped.slice(0, MAX_EQUIPPED_SKILLS);
   }
@@ -799,7 +823,7 @@ export function ensureJobStarterSkill(player: PlayerState, jobId: JobId) {
 export function getEquippedBattleSkills(player: PlayerState): SkillDef[] {
   const allSkills = getAllActiveJobSkills(player);
   const equippedIds = (player.equippedSkillIds || []).filter(
-    (id) => allSkills.some((s) => s.id === id) && (player.skillLevels?.[id] || 0) > 0
+    (id) => !isThrowableSlotId(id) && allSkills.some((s) => s.id === id) && (player.skillLevels?.[id] || 0) > 0
   );
   if (equippedIds.length > 0) {
     return equippedIds
@@ -810,7 +834,65 @@ export function getEquippedBattleSkills(player: PlayerState): SkillDef[] {
   return allSkills.filter((s) => (player.skillLevels?.[s.id] || 0) > 0).slice(0, MAX_EQUIPPED_SKILLS);
 }
 
+/**
+ * Returns the unified ordered list of up to 6 active hotbar slots (Keys 1-6),
+ * supporting both Job Active Skills and equipped Throwable Potions ('item:<templateId>').
+ */
+export function getEquippedActionSlots(player: PlayerState): EquippedActionSlot[] {
+  const allSkills = getAllActiveJobSkills(player);
+  const out: EquippedActionSlot[] = [];
+  for (const id of player.equippedSkillIds || []) {
+    if (out.length >= MAX_EQUIPPED_SKILLS) break;
+    const throwTplId = getThrowableIdFromSlot(id);
+    if (throwTplId) {
+      const tpl = ITEM_TEMPLATES[throwTplId];
+      if (tpl?.throwable) {
+        out.push({ kind: 'throwable', templateId: throwTplId, template: tpl });
+      }
+      continue;
+    }
+    const sk = allSkills.find((s) => s.id === id);
+    if (sk && (player.skillLevels?.[id] || 0) > 0) {
+      out.push({ kind: 'skill', skill: sk });
+    }
+  }
+  if (out.length > 0) return out;
+  return allSkills
+    .filter((s) => (player.skillLevels?.[s.id] || 0) > 0)
+    .slice(0, MAX_EQUIPPED_SKILLS)
+    .map((skill) => ({ kind: 'skill', skill }));
+}
+
+export function toggleEquipThrowableToSkillSlot(
+  player: PlayerState,
+  templateId: string
+): { ok: boolean; msg: string } {
+  const tpl = ITEM_TEMPLATES[templateId];
+  if (!tpl || !tpl.throwable) {
+    audio.error();
+    return { ok: false, msg: 'Only throwable flasks can be equipped in Skill Slots (1–6).' };
+  }
+  if (!player.equippedSkillIds) player.equippedSkillIds = [];
+  const slotId = `${THROWABLE_SLOT_PREFIX}${templateId}`;
+  if (player.equippedSkillIds.includes(slotId)) {
+    player.equippedSkillIds = player.equippedSkillIds.filter((id) => id !== slotId);
+    audio.uiClick();
+    return { ok: true, msg: `Removed ${tpl.name} from Skill Bar.` };
+  }
+  if (player.equippedSkillIds.length >= MAX_EQUIPPED_SKILLS) {
+    audio.error();
+    return { ok: false, msg: `All ${MAX_EQUIPPED_SKILLS} Skill Slots (1–6) are full! Unequip a skill first.` };
+  }
+  player.equippedSkillIds.push(slotId);
+  audio.uiClick();
+  return { ok: true, msg: `Equipped ${tpl.name} to Skill Slot ${player.equippedSkillIds.length}!` };
+}
+
 export function toggleEquipSkill(player: PlayerState, skillId: string): { ok: boolean; msg: string } {
+  if (isThrowableSlotId(skillId)) {
+    const tplId = getThrowableIdFromSlot(skillId);
+    if (tplId) return toggleEquipThrowableToSkillSlot(player, tplId);
+  }
   const allSkills = getAllActiveJobSkills(player);
   const skill = allSkills.find((s) => s.id === skillId);
   if (!skill || getSkillLevel(player, skillId) <= 0) {
@@ -819,9 +901,12 @@ export function toggleEquipSkill(player: PlayerState, skillId: string): { ok: bo
   }
   if (!player.equippedSkillIds) player.equippedSkillIds = [];
   if (player.equippedSkillIds.includes(skillId)) {
-    if (player.equippedSkillIds.length <= 1) {
+    const remainingRealSkills = player.equippedSkillIds.filter(
+      (id) => id !== skillId && !isThrowableSlotId(id)
+    );
+    if (remainingRealSkills.length < 1) {
       audio.error();
-      return { ok: false, msg: 'You must keep at least 1 active skill equipped.' };
+      return { ok: false, msg: 'You must keep at least 1 active job skill equipped.' };
     }
     player.equippedSkillIds = player.equippedSkillIds.filter((id) => id !== skillId);
     audio.uiClick();
@@ -1292,6 +1377,9 @@ export function unlockOrSwitchJob(
   player.unlockedPassiveIds = [...targetProf.unlockedPassiveIds];
   player.passiveLevels = { ...targetProf.passiveLevels };
   player.equippedPassiveIds = [...targetProf.equippedPassiveIds];
+  player.dashCharges = JOB_MAX_DASH_CHARGES[targetJobId] ?? 1;
+  player.dashRegenAccum = 0;
+  player.subWeaponCd = 0;
 
   // Unequip class-restricted Sub-Weapon & incompatible Armor cleanly back to inventory on job switch
   if (player.equipment.subWeapon) {
@@ -1866,7 +1954,7 @@ export function getDerivedStats(player: PlayerState): DerivedStats {
   if (passives.maxMpPct || lightMaxMpBonusPct) {
     maxMp = Math.round(maxMp * (1 + (passives.maxMpPct + lightMaxMpBonusPct) / 100));
   }
-  const maxStamina = Math.round(64 + s.vit * 1.5 + s.agi * 1.5);
+  const maxStamina = Math.round(64 + s.vit * 2.5 + s.agi * 1.5);
 
   let attackRange = weaponTpl?.range || 1;
   if (attackRange > 1 && hasPassive(player, 'ranger')) {
@@ -1960,16 +2048,20 @@ export function canFitItemInInventory(
   return qty <= freeSlots;
 }
 
-export function addItemToInventory(
+/**
+ * Stores as much of `inst` as fits into `player.inventory` and returns any leftover remainder
+ * (never silently loses partial stacks when the bag is nearly full).
+ */
+export function addItemWithRemainder(
   player: PlayerState,
-  inst: ItemInstance,
-  world?: WorldState
-): boolean {
+  inst: ItemInstance
+): { storedQty: number; remainder: ItemInstance | null } {
   const tpl = ITEM_TEMPLATES[inst.templateId];
   const maxSlots = getInventoryMaxSlots(player);
 
   if (tpl?.stackable) {
-    let remaining = Math.max(1, inst.quantity);
+    const initialQty = Math.max(1, inst.quantity);
+    let remaining = initialQty;
 
     // 1. Fill existing partial stacks up to MAX_ITEM_STACK (30)
     for (const existing of player.inventory) {
@@ -1985,14 +2077,11 @@ export function addItemToInventory(
     let firstSlot = true;
     while (remaining > 0) {
       if (player.inventory.length >= maxSlots) {
-        if (world) {
-          pushLog(
-            world,
-            `Bag full (${player.inventory.length}/${maxSlots} slots)! Could not store ${remaining}x ${tpl.name}. Equip a larger Bag or use the Warehouse.`,
-            'system'
-          );
-        }
-        return false;
+        const remInst =
+          remaining === initialQty
+            ? inst
+            : createItemInstance(inst.templateId, remaining, inst.rarity);
+        return { storedQty: initialQty - remaining, remainder: remInst };
       }
       const chunk = Math.min(remaining, MAX_ITEM_STACK);
       if (firstSlot && inst.quantity === chunk && remaining === chunk) {
@@ -2005,21 +2094,254 @@ export function addItemToInventory(
       firstSlot = false;
       remaining -= chunk;
     }
-    return true;
+    return { storedQty: initialQty, remainder: null };
   }
 
   if (player.inventory.length >= maxSlots) {
+    return { storedQty: 0, remainder: inst };
+  }
+  player.inventory.push(inst);
+  return { storedQty: 1, remainder: null };
+}
+
+export function addItemToInventory(
+  player: PlayerState,
+  inst: ItemInstance,
+  world?: WorldState
+): boolean {
+  const maxSlots = getInventoryMaxSlots(player);
+  const { remainder } = addItemWithRemainder(player, inst);
+  if (remainder) {
     if (world) {
       pushLog(
         world,
-        `Bag full (${player.inventory.length}/${maxSlots} slots)! Could not store ${inst.name}. Equip a larger Bag or use the Warehouse.`,
+        `Bag full (${player.inventory.length}/${maxSlots} slots)! Could not store ${remainder.quantity > 1 ? `${remainder.quantity}x ` : ''}${remainder.name}. Equip a larger Bag or use the Warehouse.`,
         'system'
       );
     }
     return false;
   }
-  player.inventory.push(inst);
   return true;
+}
+
+/**
+ * Scatters an item onto a walkable tile near (originX, originY) in the region.
+ */
+export function spawnGroundLoot(
+  region: RegionState,
+  originX: number,
+  originY: number,
+  inst: ItemInstance,
+  source: GroundLootEntity['source'] = 'mob',
+  pickupDelayMs = 0,
+  fx?: FxSink
+): GroundLootEntity {
+  if (!region.groundDrops) region.groundDrops = [];
+  const existing = region.groundDrops;
+
+  let dropX = Math.max(0.5, Math.min(region.width - 1.5, originX));
+  let dropY = Math.max(0.5, Math.min(region.height - 1.5, originY));
+
+  const baseAngle = Math.random() * Math.PI * 2;
+  for (let attempt = 0; attempt < 14; attempt++) {
+    const ringDist = attempt < 6 ? 0.55 + Math.random() * 0.45 : 0.95 + Math.random() * 0.65;
+    const ang = baseAngle + attempt * 1.15 + (Math.random() - 0.5) * 0.35;
+    const cx = Math.max(1, Math.min(region.width - 2, originX + Math.cos(ang) * ringDist));
+    const cy = Math.max(1, Math.min(region.height - 2, originY + Math.sin(ang) * ringDist));
+    const tx = Math.floor(cx + 0.5);
+    const ty = Math.floor(cy + 0.5);
+    if (!region.tiles[ty]?.[tx] || !isTileWalkable(region.tiles[ty][tx])) continue;
+    const tooClose = existing.some((d) => Math.hypot(d.x - cx, d.y - cy) < 0.42);
+    if (!tooClose || attempt >= 10) {
+      dropX = cx;
+      dropY = cy;
+      break;
+    }
+  }
+
+  const now = Date.now();
+  const drop: GroundLootEntity = {
+    id: `gdrop_${now}_${Math.random().toString(36).slice(2, 7)}`,
+    x: dropX,
+    y: dropY,
+    item: inst,
+    droppedAt: now,
+    pickupDelayUntil: pickupDelayMs > 0 ? now + pickupDelayMs : 0,
+    source,
+  };
+  region.groundDrops.push(drop);
+  if (region.groundDrops.length > 60) {
+    region.groundDrops.splice(0, region.groundDrops.length - 60);
+  }
+  fx?.floatText(
+    dropX,
+    dropY - 0.35,
+    source === 'player'
+      ? `Dropped ${inst.name}`
+      : `Bag Full · ${inst.name}`,
+    RARITY_CONFIG[inst.rarity]?.color || '#fbbf24'
+  );
+  return drop;
+}
+
+/**
+ * Adds an item to the player's inventory; any overflow that cannot fit scatters onto the ground
+ * around (originX, originY) instead of disappearing.
+ */
+export function addItemOrDropOnGround(
+  player: PlayerState,
+  world: WorldState,
+  inst: ItemInstance,
+  originX: number,
+  originY: number,
+  source: GroundLootEntity['source'] = 'mob',
+  fx?: FxSink
+): { storedQty: number; droppedQty: number; droppedItem: ItemInstance | null } {
+  const { storedQty, remainder } = addItemWithRemainder(player, inst);
+  if (!remainder) {
+    return { storedQty, droppedQty: 0, droppedItem: null };
+  }
+  const region = world.regions[player.regionId];
+  if (region) {
+    spawnGroundLoot(region, originX, originY, remainder, source, 450, fx);
+    const qtyTag = remainder.quantity > 1 ? ` x${remainder.quantity}` : '';
+    pushLog(
+      world,
+      `Bag full! ${remainder.name}${qtyTag} scattered onto the ground nearby.`,
+      'loot'
+    );
+  }
+  return { storedQty, droppedQty: remainder.quantity, droppedItem: remainder };
+}
+
+export function pickupGroundLoot(
+  player: PlayerState,
+  world: WorldState,
+  dropId: string,
+  fx?: FxSink,
+  silentIfFull = false
+): { ok: boolean; partial?: boolean; msg: string } {
+  const region = world.regions[player.regionId];
+  if (!region?.groundDrops) return { ok: false, msg: 'Item no longer on the ground.' };
+  const idx = region.groundDrops.findIndex((d) => d.id === dropId);
+  if (idx === -1) return { ok: false, msg: 'Item no longer on the ground.' };
+
+  const drop = region.groundDrops[idx];
+  const { storedQty, remainder } = addItemWithRemainder(player, drop.item);
+  if (storedQty <= 0) {
+    if (!silentIfFull) {
+      audio.error();
+      fx?.floatText(drop.x, drop.y - 0.4, 'Bag Full!', '#f87171');
+      pushLog(world, `Bag is full! Free up space to pick up ${drop.item.name}.`, 'system');
+    }
+    return { ok: false, msg: 'Bag is full!' };
+  }
+
+  audio.coin();
+  const color = RARITY_CONFIG[drop.item.rarity]?.color || '#fde047';
+  if (!remainder) {
+    region.groundDrops.splice(idx, 1);
+    const qtyTag = storedQty > 1 ? ` x${storedQty}` : '';
+    fx?.floatText(player.x, player.y - 0.45, `+${drop.item.name}${qtyTag}`, color);
+    pushLog(world, `Picked up ${drop.item.name}${qtyTag} from the ground.`, 'loot');
+    return { ok: true, msg: `Picked up ${drop.item.name}${qtyTag}.` };
+  }
+
+  drop.item = remainder;
+  fx?.floatText(player.x, player.y - 0.45, `+${drop.item.name} x${storedQty}`, color);
+  pushLog(
+    world,
+    `Picked up ${drop.item.name} x${storedQty} (${remainder.quantity} remaining on ground — bag full).`,
+    'loot'
+  );
+  return { ok: true, partial: true, msg: `Partially picked up ${drop.item.name}.` };
+}
+
+export function pickupNearbyGroundLoot(
+  player: PlayerState,
+  world: WorldState,
+  maxDist = 2.1,
+  fx?: FxSink,
+  autoOnly = false
+): boolean {
+  const region = world.regions[player.regionId];
+  if (!region?.groundDrops || region.groundDrops.length === 0) return false;
+  const now = Date.now();
+
+  const candidates = region.groundDrops
+    .filter((d) => {
+      if (Math.hypot(d.x - player.x, d.y - player.y) > maxDist) return false;
+      if (autoOnly && d.pickupDelayUntil && now < d.pickupDelayUntil) return false;
+      return true;
+    })
+    .sort((a, b) => Math.hypot(a.x - player.x, a.y - player.y) - Math.hypot(b.x - player.x, b.y - player.y));
+
+  if (candidates.length === 0) return false;
+
+  if (autoOnly) {
+    let pickedAny = false;
+    for (const d of candidates) {
+      const tpl = ITEM_TEMPLATES[d.item.templateId];
+      const hasPartialStack =
+        !!tpl?.stackable &&
+        player.inventory.some((inv) => inv.templateId === d.item.templateId && inv.quantity < MAX_ITEM_STACK);
+      if (!hasPartialStack && player.inventory.length >= getInventoryMaxSlots(player)) continue;
+      const res = pickupGroundLoot(player, world, d.id, fx, true);
+      if (res.ok) pickedAny = true;
+    }
+    return pickedAny;
+  }
+
+  // Manual Space/Interact pickup: pick up nearest drop (or show Bag Full feedback!)
+  const res = pickupGroundLoot(player, world, candidates[0].id, fx, false);
+  return res.ok;
+}
+
+export function dropItemFromInventory(
+  player: PlayerState,
+  world: WorldState,
+  uid: string,
+  fx?: FxSink
+): { ok: boolean; msg: string } {
+  const idx = player.inventory.findIndex((i) => i.uid === uid);
+  if (idx === -1) return { ok: false, msg: 'Item not found in backpack.' };
+  const [item] = player.inventory.splice(idx, 1);
+
+  // Clear quick-slot binding if no copies remain in backpack
+  if (!player.inventory.some((i) => i.templateId === item.templateId)) {
+    player.quickSlots = player.quickSlots.map((slotId) => (slotId === item.templateId ? null : slotId));
+  }
+
+  const region = world.regions[player.regionId];
+  if (region) {
+    // 2.5s auto-pickup grace so dropped item stays on the ground instead of immediately snapping back
+    spawnGroundLoot(region, player.x, player.y, item, 'player', 2500, fx);
+  }
+  audio.uiClick();
+  const qtyTag = item.quantity > 1 ? ` x${item.quantity}` : '';
+  const msg = `Dropped ${item.name}${qtyTag} onto the ground nearby.`;
+  pushLog(world, msg, 'system');
+  return { ok: true, msg };
+}
+
+export function trashItemFromInventory(
+  player: PlayerState,
+  world: WorldState,
+  uid: string
+): { ok: boolean; msg: string } {
+  const idx = player.inventory.findIndex((i) => i.uid === uid);
+  if (idx === -1) return { ok: false, msg: 'Item not found in backpack.' };
+  const [item] = player.inventory.splice(idx, 1);
+
+  if (!player.inventory.some((i) => i.templateId === item.templateId)) {
+    player.quickSlots = player.quickSlots.map((slotId) => (slotId === item.templateId ? null : slotId));
+  }
+
+  audio.uiClick();
+  const qtyTag = item.quantity > 1 ? ` x${item.quantity}` : '';
+  const msg = `Permanently trashed ${item.name}${qtyTag}.`;
+  pushLog(world, msg, 'system');
+  return { ok: true, msg };
 }
 
 export function normalizeInventoryStacks(player: PlayerState): void {
@@ -2159,8 +2481,8 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
       bag: createItemInstance(DEFAULT_STARTER_BAG_ID, 1, 'common'),
     },
     inventory: [
-      createItemInstance('pot_hp_small', 3),
-      createItemInstance('pot_mp_small', 2),
+      createItemInstance('pot_hp_small', 30),
+      createItemInstance('pot_mp_small', 30),
       createItemInstance('food_bread', 3),
       createItemInstance('drink_water', 3),
       createItemInstance('util_lockpick', 2),
@@ -2178,6 +2500,17 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
     chestsOpened: 0,
     hitFlash: 0,
     attackCd: 0,
+    subWeaponCd: 0,
+    subWeaponMaxCd: 4.0,
+    dashCharges: JOB_MAX_DASH_CHARGES[jobId] ?? 1,
+    dashRegenAccum: 0,
+    dashTimer: 0,
+    autoPotion: {
+      hpEnabled: false,
+      hpThresholdPct: 40,
+      mpEnabled: false,
+      mpThresholdPct: 30,
+    },
     lastCombatAt: 0,
     portalCooldownUntil: 0,
     townIntroSeen: false,
@@ -2559,7 +2892,12 @@ export function loadGame(): GameBundle | null {
       parsed.player.jobData = {} as Record<JobId, JobProfileState>;
     }
     JOB_LIST.forEach((j) => {
-      if (parsed.player.jobProgress?.[j.id]) {
+      if (!parsed.player.jobProgress) {
+        parsed.player.jobProgress = {} as Record<JobId, { level: number; exp: number; nextExp: number }>;
+      }
+      if (!parsed.player.jobProgress[j.id]) {
+        parsed.player.jobProgress[j.id] = { level: 1, exp: 0, nextExp: getJobNextExp(1) };
+      } else {
         const jp = parsed.player.jobProgress[j.id];
         jp.level = Math.max(1, jp.level || 1);
         jp.nextExp = getJobNextExp(jp.level);
@@ -2575,6 +2913,10 @@ export function loadGame(): GameBundle | null {
         jd.jobNextExp = getJobNextExp(jd.jobLevel || 1);
       }
     });
+    // Ensure Tier 1 starter jobs (including newly added Ronin) are unlocked for existing saves
+    if (Array.isArray(parsed.player.unlockedJobs) && !parsed.player.unlockedJobs.includes('ronin')) {
+      parsed.player.unlockedJobs.push('ronin');
+    }
     // Version 3 migration: +4 to all job base stats (preserve player's allocated stat points)
     if ((parsed.version || 1) < 3 && parsed.player.stats) {
       parsed.player.stats.str += 4;
@@ -2587,6 +2929,11 @@ export function loadGame(): GameBundle | null {
     }
     syncActiveJobToProfile(parsed.player);
     tickResourceRegeneration(parsed.world, Date.now());
+
+    // Enforce max 1 Boss & max 1 Mini-Boss per map on all loaded regions
+    Object.values(parsed.world.regions).forEach((reg) => {
+      enforceSingleBossAndMiniBoss(reg);
+    });
 
     // Survival cap migration
     const targetMaxHunger = getMaxHungerForJob(parsed.player.activeJob);
@@ -2605,16 +2952,43 @@ export function loadGame(): GameBundle | null {
     if (parsed.player.townIntroSeen === undefined) {
       parsed.player.townIntroSeen = true; // Existing saves skip forced intro
     }
+    if (!parsed.player.autoPotion || typeof parsed.player.autoPotion !== 'object') {
+      parsed.player.autoPotion = {
+        hpEnabled: false,
+        hpThresholdPct: 40,
+        mpEnabled: false,
+        mpThresholdPct: 30,
+      };
+    }
+    const maxDash = JOB_MAX_DASH_CHARGES[parsed.player.activeJob] ?? 1;
+    if (typeof parsed.player.dashCharges !== 'number') {
+      parsed.player.dashCharges = maxDash;
+    } else {
+      parsed.player.dashCharges = Math.min(maxDash, Math.max(0, parsed.player.dashCharges));
+    }
+    if (typeof parsed.player.dashRegenAccum !== 'number') parsed.player.dashRegenAccum = 0;
+    if (typeof parsed.player.subWeaponCd !== 'number') parsed.player.subWeaponCd = 0;
 
     ensureJobStarterSkill(parsed.player, parsed.player.activeJob);
 
-    parsed.player.allies = (parsed.player.allies || []).slice(0, 2).map((a) => ({
-      ...a,
-      level: a.level || parsed.player.mainLevel || 1,
-      upgradeRank: a.upgradeRank || 0,
-      tactic: a.tactic || 'aggressive',
-      skillCooldowns: a.skillCooldowns || {},
-    }));
+    parsed.player.allies = (parsed.player.allies || []).slice(0, 2).map((a) => {
+      const lv = Math.max(1, a.level || parsed.player.mainLevel || 1);
+      const minHp = Math.round(140 + lv * 30);
+      const minAtk = Math.round(22 + lv * 6.5);
+      const minDef = Math.round(12 + lv * 3.2);
+      const upgradedMaxHp = Math.max(a.maxHp || minHp, minHp);
+      return {
+        ...a,
+        level: lv,
+        upgradeRank: a.upgradeRank || 0,
+        tactic: a.tactic || (a.jobId === 'cleric' ? 'support' : a.jobId === 'knight' ? 'defensive' : 'aggressive'),
+        maxHp: upgradedMaxHp,
+        hp: Math.min(upgradedMaxHp, Math.max(a.hp || upgradedMaxHp, Math.round(upgradedMaxHp * 0.6))),
+        atk: Math.max(a.atk || minAtk, minAtk),
+        def: Math.max(a.def || minDef, minDef),
+        skillCooldowns: a.skillCooldowns || {},
+      };
+    });
 
     return { player: parsed.player, world: parsed.world };
   } catch {
@@ -3174,7 +3548,7 @@ export function claimCompletedQuest(player: PlayerState, world: WorldState, ques
   const adjustedQuestJobExp = Math.max(4, Math.round(q.rewardJobExp * QUEST_JOB_EXP_MULT));
   grantExperience(player, world, q.rewardExp, adjustedQuestJobExp);
   if (q.rewardItemId) {
-    addItemToInventory(player, createItemInstance(q.rewardItemId, 1));
+    addItemOrDropOnGround(player, world, createItemInstance(q.rewardItemId, 1), player.x, player.y, 'quest');
   }
   // Remove claimed quest from active list so active quests stay clean & immediately generate a fresh replacement on the Town Quest Board
   player.quests = player.quests.filter((pq) => pq.id !== q.id);
@@ -3457,11 +3831,13 @@ export function handleMonsterDeath(
         ? rollRarity(player.stats.luk, itemTpl.rarity, mob.tier)
         : itemTpl.rarity;
       const inst = createItemInstance(drop.itemId, 1, rarity);
-      const stored = addItemToInventory(player, inst, world);
-      if (stored) {
+      const res = addItemOrDropOnGround(player, world, inst, mob.x, mob.y, 'mob', fx);
+      if (res.storedQty > 0) {
         drops.push(`${inst.name} (${RARITY_CONFIG[inst.rarity].label})`);
         pushLog(world, `Loot: obtained ${inst.name} [${RARITY_CONFIG[inst.rarity].label}]!`, 'loot');
         fx?.floatText(mob.x, mob.y, `+${inst.name}`, RARITY_CONFIG[inst.rarity].color);
+      } else if (res.droppedQty > 0) {
+        drops.push(`${inst.name} (On Ground)`);
       }
     }
   });
@@ -3488,10 +3864,13 @@ export function handleMonsterDeath(
       matId = bonusMid ? 'mat_enchant_crystal' : 'mat_enchant_shard';
     }
     const matInst = createItemInstance(matId, 1);
-    if (addItemToInventory(player, matInst, world)) {
+    const matRes = addItemOrDropOnGround(player, world, matInst, mob.x, mob.y, 'mob', fx);
+    if (matRes.storedQty > 0) {
       drops.push(`${matInst.name} [Enchant Material]`);
       pushLog(world, `RARE DROP: obtained ${matInst.name} for Blacksmith Enchanting!`, 'loot');
       fx?.floatText(mob.x, mob.y - 0.35, `+${matInst.name}`, '#38bdf8', true);
+    } else if (matRes.droppedQty > 0) {
+      drops.push(`${matInst.name} (On Ground)`);
     }
   }
 
@@ -3861,6 +4240,47 @@ export function performSkill(
   return true;
 }
 
+/**
+ * Automatically consumes the most suitable HP or MP potion from the player's inventory
+ * (checking quickSlots first, then sorting available potions by restoration amount).
+ */
+export function tryAutoUsePotion(
+  player: PlayerState,
+  world: WorldState,
+  kind: 'hp' | 'mp',
+  fx?: FxSink
+): boolean {
+  // Respect global consumable potion cooldown (1.0s - 2.5s)
+  if ((player.potionCd || 0) > 0.05) return false;
+
+  const matchesKind = (tplId: string): boolean => {
+    const tpl = ITEM_TEMPLATES[tplId];
+    if (!tpl || tpl.category !== 'potion') return false;
+    return kind === 'hp' ? (tpl.healHp || 0) > 0 : (tpl.healMp || 0) > 0;
+  };
+
+  // 1. Prefer an equipped Quick-Slot potion first so player choice is respected
+  for (const qId of player.quickSlots) {
+    if (qId && matchesKind(qId) && countItem(player, qId) > 0) {
+      return useConsumableItem(player, world, qId, undefined, undefined, fx);
+    }
+  }
+
+  // 2. Otherwise pick the best available HP or MP potion in inventory
+  const candidates = player.inventory
+    .filter((inst) => inst.quantity > 0 && matchesKind(inst.templateId))
+    .map((inst) => ({
+      templateId: inst.templateId,
+      amt: kind === 'hp' ? (ITEM_TEMPLATES[inst.templateId]?.healHp || 0) : (ITEM_TEMPLATES[inst.templateId]?.healMp || 0),
+    }))
+    .sort((a, b) => a.amt - b.amt);
+
+  if (candidates.length === 0) return false;
+  const missing = kind === 'hp' ? player.maxHp - player.hp : player.maxMp - player.mp;
+  const chosen = candidates.find((c) => c.amt >= missing * 0.65) || candidates[candidates.length - 1];
+  return useConsumableItem(player, world, chosen.templateId, undefined, undefined, fx);
+}
+
 export function useConsumableItem(
   player: PlayerState,
   world: WorldState,
@@ -3877,9 +4297,21 @@ export function useConsumableItem(
     return false;
   }
 
+  // Enforce consumable potion cooldown (1.0s - 2.5s) across all potions
+  if (tpl.category === 'potion' && (player.potionCd || 0) > 0.05) {
+    fx?.floatText(player.x, player.y - 0.55, `Potion CD ${player.potionCd!.toFixed(1)}s`, '#94a3b8');
+    audio.error();
+    return false;
+  }
+
   const region = world.regions[player.regionId];
 
   if (tpl.throwable) {
+    if ((player.throwableCd || 0) > 0.05) {
+      fx?.floatText(player.x, player.y - 0.55, `Flask CD ${player.throwableCd!.toFixed(1)}s`, '#fb923c');
+      audio.error();
+      return false;
+    }
     if (targetX === undefined || targetY === undefined) return false;
     const dist = Math.abs(player.x - targetX) + Math.abs(player.y - targetY);
     if (dist > tpl.throwable.range) {
@@ -3887,6 +4319,9 @@ export function useConsumableItem(
       return false;
     }
     removeItemByTemplate(player, templateId, 1);
+    const cd = getThrowablePotionCooldownSec(tpl);
+    player.throwableCd = cd;
+    player.throwableMaxCd = cd;
     const hitMobs = region.monsters.filter(
       (m) => Math.abs(m.x - targetX) <= tpl.throwable!.aoeRadius && Math.abs(m.y - targetY) <= tpl.throwable!.aoeRadius
     );
@@ -3898,7 +4333,7 @@ export function useConsumableItem(
       m.hp -= dmg;
       m.hitFlash = 1;
       m.alerted = true;
-      applyStatus(m.statuses, tpl.throwable!.status, 4, 11);
+      applyStatus(m.statuses, tpl.throwable!.status, 8, 12);
       fx?.floatText(m.x, m.y, `-${dmg}`, color);
       if (m.hp <= 0) handleMonsterDeath(player, world, region, m, fx);
     });
@@ -3974,6 +4409,12 @@ export function useConsumableItem(
       `${formatStatusValue(tpl.applyBuff.type, tpl.applyBuff.power)} (${formatRealTimeDuration(durationSec)})`,
       '#fde047'
     );
+  }
+
+  if (tpl.category === 'potion') {
+    const potCd = getConsumablePotionCooldownSec(tpl);
+    player.potionCd = potCd;
+    player.potionMaxCd = potCd;
   }
 
   audio.potion();
@@ -4155,7 +4596,11 @@ export function openChest(
   player.chestsOpened += 1;
   const loot = generateChestLoot(player, chest);
   player.gold += loot.gold;
-  loot.items.forEach((it) => addItemToInventory(player, it));
+  let spilledCount = 0;
+  loot.items.forEach((it) => {
+    const res = addItemOrDropOnGround(player, world, it, chest.x, chest.y, 'chest', fx);
+    if (res.droppedQty > 0) spilledCount += 1;
+  });
 
   audio.chestOpen();
   fx?.vfx(chest.x, chest.y, 'chest', '#facc15', 1.3);
@@ -4165,7 +4610,8 @@ export function openChest(
   const prefix = chest.isBossReward
     ? `Boss Victory Chest (Floor ${chest.bossFloorDepth || 10}) claimed!`
     : 'Chest unlocked!';
-  const msg = `${prefix} Found ${loot.gold} Gold and ${itemNames}.`;
+  const spillNote = spilledCount > 0 ? ' (Bag full — overflow loot scattered around the chest!)' : '';
+  const msg = `${prefix} Found ${loot.gold} Gold and ${itemNames}.${spillNote}`;
   pushLog(world, msg, 'loot');
   updateQuestProgress(player, world, 'chest', 'any_chest', 1);
   grantExperience(player, world, 15 + chest.difficulty, 10, fx);
@@ -4334,14 +4780,14 @@ export function gatherResource(player: PlayerState, world: WorldState, node: Res
   if (skillLv >= 4 && Math.random() < (skillLv - 3) * 0.08) qty += 1;
 
   const inst = createItemInstance(node.itemId, qty);
-  addItemToInventory(player, inst);
+  addItemOrDropOnGround(player, world, inst, node.x, node.y, 'gather', fx);
   updateQuestProgress(player, world, 'gather', node.itemId, qty);
 
   // Secondary bonus material drop (e.g., extra berry from herb bush or rare shard from high-tier ore)
   let secondaryText = '';
   if (node.secondaryItemId && Math.random() < 0.35 + skillLv * 0.04) {
     const secInst = createItemInstance(node.secondaryItemId, 1);
-    addItemToInventory(player, secInst);
+    addItemOrDropOnGround(player, world, secInst, node.x, node.y, 'gather', fx);
     updateQuestProgress(player, world, 'gather', node.secondaryItemId, 1);
     secondaryText = ` + 1x ${secInst.name}`;
   }
@@ -4445,7 +4891,7 @@ export function craftRecipe(
     : outTpl.rarity;
 
   const created = createItemInstance(recipe.outputItemId, qty, rarity);
-  addItemToInventory(player, created, world);
+  const craftStore = addItemOrDropOnGround(player, world, created, player.x, player.y, 'player');
   const lifeSkillExp =
     recipe.station === 'refining'
       ? 14 + recipe.minSkillLevel * 4
@@ -4453,7 +4899,7 @@ export function craftRecipe(
   gainLifeSkill(player, world, recipe.requiredLifeSkill, lifeSkillExp);
   audio.chestOpen();
   const rarityTag = isEquip ? ` (${RARITY_CONFIG[created.rarity].label})` : '';
-  const msg = `Crafted ${qty}x ${created.name}${rarityTag}!`;
+  const msg = `Crafted ${qty}x ${created.name}${rarityTag}!${craftStore.droppedQty > 0 ? ' (Bag full — dropped on the ground nearby!)' : ''}`;
   pushLog(world, msg, 'loot');
   return { ok: true, msg, createdItem: created };
 }
@@ -4957,11 +5403,20 @@ export function advanceWorldTurn(
           !region.monsters.some((m) => m.x === rx && m.y === ry)
         ) {
           const isBossFloor = !!region.dungeonMaxFloors && (region.dungeonFloor || 0) % 10 === 0;
-          const pool = isBossFloor
-            ? region.spawnTable.filter((id) => MONSTER_TEMPLATES[id]?.tier === 'normal')
-            : region.spawnTable;
-          const usePool = pool.length > 0 ? pool : region.spawnTable;
+          const hasBoss = region.monsters.some((m) => m.tier === 'boss');
+          const hasElite = region.monsters.some((m) => m.tier === 'elite');
+          const pool = region.spawnTable.filter((id) => {
+            const tier = MONSTER_TEMPLATES[id]?.tier;
+            if (isBossFloor && tier !== 'normal') return false;
+            if (tier === 'boss' && hasBoss) return false;
+            if (tier === 'elite' && hasElite) return false;
+            return true;
+          });
+          const normalFallback = region.spawnTable.filter((id) => MONSTER_TEMPLATES[id]?.tier === 'normal');
+          const usePool = pool.length > 0 ? pool : normalFallback.length > 0 ? normalFallback : region.spawnTable;
           const tplId = usePool[Math.floor(Math.random() * usePool.length)];
+          const pickedTier = MONSTER_TEMPLATES[tplId]?.tier;
+          if ((pickedTier === 'boss' && hasBoss) || (pickedTier === 'elite' && hasElite)) break;
           const lvOverride = region.dungeonMaxFloors
             ? region.minLevel + Math.floor(Math.random() * Math.max(1, region.maxLevel - region.minLevel + 1))
             : undefined;
@@ -5419,8 +5874,13 @@ const MERCENARY_ROSTER_SEEDS: {
   },
   {
     id: 'merc_lyra_mage', name: 'Magus Evelyn', title: 'Astral Arcanist', jobId: 'mage', spriteKey: 'job_mage',
-    levelOffset: 1, hpMult: 0.86, atkMult: 1.26, defMult: 0.82, range: 4,
-    roleDesc: 'Elemental scholar unleashing firestorms and frost crowd control.',
+    levelOffset: 1, hpMult: 0.92, atkMult: 1.32, defMult: 0.88, range: 5,
+    roleDesc: 'Elemental scholar firing blazing bolts and frost novas from afar.',
+  },
+  {
+    id: 'merc_kenji', name: 'Kenji Kaze', title: 'Wandering Kensei', jobId: 'ronin', spriteKey: 'job_ronin',
+    levelOffset: 1, hpMult: 1.06, atkMult: 1.34, defMult: 1.02, range: 2,
+    roleDesc: 'Masterless katana duelist weaving iaido critical slashes and wind waves.',
   },
 ];
 
@@ -5429,9 +5889,9 @@ export function getScaledMercenaryOffers(player: PlayerState): MercenaryOffer[] 
   const discount = hasPassive(player, 'bard') ? 0.85 : 1.0;
   return MERCENARY_ROSTER_SEEDS.map((seed) => {
     const lv = calcMercenaryLevel(mainLv, seed.levelOffset);
-    const maxHp = Math.round((96 + lv * 22) * seed.hpMult);
-    const atk = Math.round((14 + lv * 4.4) * seed.atkMult);
-    const def = Math.round((8 + lv * 2.3) * seed.defMult);
+    const maxHp = Math.round((160 + lv * 34) * seed.hpMult);
+    const atk = Math.round((25 + lv * 7.2) * seed.atkMult);
+    const def = Math.round((14 + lv * 3.8) * seed.defMult);
     const rentCost = Math.round(calcMercenaryRentCost(lv) * discount);
     return {
       id: seed.id,
@@ -5468,6 +5928,9 @@ export function hireScaledMercenary(
     return { ok: false, msg: `Not enough Gold (requires ${offer.rentCost}G).` };
   }
   player.gold -= offer.rentCost;
+  const idx = player.allies.length;
+  const offX = idx === 0 ? -1.4 : 1.4;
+  const offY = idx === 0 ? 0.8 : -0.8;
   player.allies.push({
     id: `ally_${offer.id}_${Date.now().toString(36)}`,
     sourceNpcId: offer.id,
@@ -5478,8 +5941,8 @@ export function hireScaledMercenary(
     tactic: offer.jobId === 'cleric' ? 'support' : offer.jobId === 'knight' ? 'defensive' : 'aggressive',
     level: offer.level,
     upgradeRank: 0,
-    x: player.x,
-    y: player.y,
+    x: player.x + offX,
+    y: player.y + offY,
     hp: offer.maxHp,
     maxHp: offer.maxHp,
     atk: offer.atk,
@@ -5487,6 +5950,7 @@ export function hireScaledMercenary(
     range: offer.range,
     statuses: [],
     skillCooldowns: {},
+    skillCd: 0,
     hitFlash: 0,
   });
   audio.levelUp();
@@ -5513,10 +5977,10 @@ export function upgradeMercenaryGear(
   player.gold -= cost;
   ally.upgradeRank = rank + 1;
   ally.level = targetLv;
-  ally.maxHp = Math.round(ally.maxHp * 1.12 + 16);
+  ally.maxHp = Math.round(ally.maxHp * 1.15 + 24);
   ally.hp = ally.maxHp;
-  ally.atk = Math.round(ally.atk * 1.12 + 3);
-  ally.def = Math.round(ally.def * 1.12 + 2);
+  ally.atk = Math.round(ally.atk * 1.15 + 5);
+  ally.def = Math.round(ally.def * 1.15 + 3);
   audio.levelUp();
   const msg = `Upgraded ${ally.name} to Rank +${ally.upgradeRank} (Lv.${ally.level} · HP ${ally.maxHp}, ATK ${ally.atk}, DEF ${ally.def})!`;
   pushLog(world, `Mercenary Guild: ${msg}`, 'system');

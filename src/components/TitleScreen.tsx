@@ -65,7 +65,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             ARTHELGARD OF VALDRIS
           </h1>
           <p className="mt-3 text-sm md:text-base text-[#d5c5ab] max-w-lg leading-relaxed">
-            Explore open regions and 50-floor dungeons in real time, master ten distinct Jobs with 1H &amp; 2H weapons and Sub-Weapons, craft supplies, gather resources, and conquer ancient bosses.
+            Explore open regions and 50-floor dungeons in real time, master eleven distinct Jobs with 1H &amp; 2H weapons and Sub-Weapons, craft supplies, gather resources, and conquer ancient bosses.
           </p>
 
           <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
@@ -103,7 +103,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         <div className="text-xs text-[#b8a58a] text-center font-mono-num">
-          WASD / Arrows: Free Move · Left-Click: Attack · SPACE: Interact / Mine / Harvest · 1–6: Skills · 7–0: Items
+          WASD / Arrows: Free Move · Left-Click: Attack · Right-Click: Sub-Weapon Skill · SHIFT: Dash · SPACE: Interact · 1–6: Skills · 7–0: Items
         </div>
 
         {/* Main Menu Audio Settings Modal */}
@@ -149,7 +149,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <div>
             <h2 className="font-display text-xl font-bold text-[#f4e6cc]">Valdris Adventurer Registration</h2>
             <p className="text-xs text-[#a8957a] mt-0.5">
-              Choose 1 of 10 starting Jobs · Multi-Job switching, Skill Trees &amp; Cross-Class Passives unlock at the Guild
+              Choose 1 of 5 Starter Jobs (11 total) · Multi-Job switching, Skill Trees &amp; Tier 2/3 evolutions unlock at the Guild
             </p>
           </div>
           <button
@@ -190,7 +190,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   15 Active Skills + 8 Passives each
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {JOB_LIST.filter((j) => j.tier === 1).map((job) => {
                   const active = job.id === selectedJob;
                   return (
@@ -367,7 +367,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
             <div className="pt-3 border-t border-[#2e241a]">
               <div className="text-[11px] text-[#9c8a70] mb-3">
-                Starter Kit: Class Weapon · Armor · Bread &amp; Water · Potions · 2 Lockpicks · 1 Bronze Key · 5 Free Stat Points · 2 Skill Points
+                Starter Kit: Class Weapon · Armor · Bread &amp; Water · 30x HP &amp; MP Potions · 2 Lockpicks · 1 Bronze Key · 5 Free Stat Points · 2 Skill Points
               </div>
               <button
                 onClick={() => {

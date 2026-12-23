@@ -77,10 +77,27 @@ export function isTileWalkable(tile: TileType): boolean {
     tile === 'dirt' ||
     tile === 'stone_floor' ||
     tile === 'wood_floor' ||
+    tile === 'water' ||
     tile === 'swamp_water' ||
     tile === 'bridge' ||
     tile === 'trap_spike' ||
     tile === 'portal'
+  );
+}
+
+/**
+ * Returns true if a tile is a solid physical obstruction (walls, buildings, trees, rocks)
+ * that blocks melee attacks, projectiles, and monster line-of-sight.
+ * Open liquids (water, swamp_water, lava) do NOT block sight or projectiles.
+ */
+export function isTileOpaqueWall(tile: TileType): boolean {
+  return (
+    tile === 'wall_stone' ||
+    tile === 'wall_wood' ||
+    tile === 'wall_obsidian' ||
+    tile === 'tree' ||
+    tile === 'tree_dark' ||
+    tile === 'rock'
   );
 }
 
@@ -127,7 +144,7 @@ export function seedProceduralRegionResources(region: RegionState, forceReset = 
   for (let y = 3; y < region.height - 3; y++) {
     for (let x = 3; x < region.width - 3; x++) {
       const tile = region.tiles[y]?.[x];
-      if (!tile || tile === 'portal' || tile === 'trap_spike' || !isTileWalkable(tile)) continue;
+      if (!tile || tile === 'portal' || tile === 'trap_spike' || tile === 'water' || !isTileWalkable(tile)) continue;
       if (occupied.has(`${x},${y}`)) continue;
       candidates.push({ x, y });
     }
@@ -287,35 +304,74 @@ function makeChest(id: string, x: number, y: number, tier: ChestTier, trapped = 
   };
 }
 
+/** Strict invariant: at most 1 Boss and at most 1 Mini-Boss (elite) alive simultaneously on any map. */
+export function enforceSingleBossAndMiniBoss(region: RegionState): void {
+  let seenBoss = false;
+  let seenElite = false;
+  region.monsters = region.monsters.filter((m) => {
+    if (m.tier === 'boss') {
+      if (seenBoss) return false;
+      seenBoss = true;
+      return true;
+    }
+    if (m.tier === 'elite') {
+      if (seenElite) return false;
+      seenElite = true;
+      return true;
+    }
+    return true;
+  });
+}
+
 function populateRegionMonsters(
   region: RegionState,
   count: number,
   options?: { overrideLevelRange?: [number, number]; excludeElites?: boolean }
 ) {
-  const pool = options?.excludeElites
+  const basePool = options?.excludeElites
     ? region.spawnTable.filter((id) => MONSTER_TEMPLATES[id]?.tier === 'normal')
     : region.spawnTable;
-  const effectivePool = pool.length > 0 ? pool : region.spawnTable;
+  const fallbackNormalPool = region.spawnTable.filter((id) => MONSTER_TEMPLATES[id]?.tier === 'normal');
+  let hasBoss = region.monsters.some((m) => m.tier === 'boss');
+  let hasElite = region.monsters.some((m) => m.tier === 'elite');
   let attempts = 0;
   while (region.monsters.length < count && attempts < 500) {
     attempts++;
     const x = 3 + Math.floor(Math.random() * (MAP_W - 6));
     const y = 3 + Math.floor(Math.random() * (MAP_H - 6));
     if (!isTileWalkable(region.tiles[y][x])) continue;
-    if (region.tiles[y][x] === 'portal') continue;
+    if (region.tiles[y][x] === 'portal' || region.tiles[y][x] === 'water') continue;
     if (region.portals.some((p) => Math.hypot(p.x - x, p.y - y) < 5)) continue;
     if (region.monsters.some((m) => m.x === x && m.y === y)) continue;
     if (region.chests.some((c) => c.x === x && c.y === y)) continue;
     if (region.torches.some((t) => t.x === x && t.y === y)) continue;
     if (region.npcs.some((n) => Math.hypot(n.x - x, n.y - y) < 4)) continue;
+    const filteredPool = basePool.filter((id) => {
+      const t = MONSTER_TEMPLATES[id]?.tier;
+      if (t === 'boss' && hasBoss) return false;
+      if (t === 'elite' && hasElite) return false;
+      return true;
+    });
+    const effectivePool =
+      filteredPool.length > 0
+        ? filteredPool
+        : fallbackNormalPool.length > 0
+          ? fallbackNormalPool
+          : region.spawnTable;
     const tplId = effectivePool[Math.floor(Math.random() * effectivePool.length)];
+    const pickedTier = MONSTER_TEMPLATES[tplId]?.tier;
+    if (pickedTier === 'boss' && hasBoss) continue;
+    if (pickedTier === 'elite' && hasElite) continue;
     let lvOverride: number | undefined;
     if (options?.overrideLevelRange) {
       const [lo, hi] = options.overrideLevelRange;
       lvOverride = lo + Math.floor(Math.random() * Math.max(1, hi - lo + 1));
     }
     region.monsters.push(spawnMonsterInstance(tplId, x, y, lvOverride));
+    if (pickedTier === 'boss') hasBoss = true;
+    if (pickedTier === 'elite') hasElite = true;
   }
+  enforceSingleBossAndMiniBoss(region);
 }
 
 // =========================================================================
@@ -1247,6 +1303,7 @@ export function applyDungeonFloor(
     }
     populateRegionMonsters(region, 14, { overrideLevelRange: [floorMinLv, floorMaxLv], excludeElites: true });
   }
+  enforceSingleBossAndMiniBoss(region);
 
   return { isBossFloor, hasMiniBoss, bossName, miniBossName };
 }

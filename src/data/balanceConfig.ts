@@ -34,10 +34,94 @@ export const STARTER_SKILL_POINTS = 2;
 
 export const CROSS_JOB_PASSIVE_MULT = 0.5; // Inherited innate passives from other jobs operate at 50% power
 
-export const TIER_2_UNLOCK_LEVEL = 40;
-export const TIER_3_UNLOCK_LEVEL = 60; // Hidden threshold (UI shows "Lv. ??? (Secret)")
+export const TIER_2_UNLOCK_LEVEL = 50;
+export const TIER_3_UNLOCK_LEVEL = 75; // Hidden threshold (UI shows "Lv. ??? (Secret)")
 export const TIER_3_IS_HIDDEN = true;
 export const TIER_3_LOCKED_LABEL = 'Lv. ??? (Secret)';
+
+// Dash & Speed Scaling (Exact User Spec)
+export const JOB_MAX_DASH_CHARGES: Record<JobId, 1 | 2> = {
+  knight: 1,
+  berserker: 1,
+  blacksmith: 1,
+  mage: 1,
+  cleric: 1,
+  necromancer: 1,
+  rogue: 2,
+  ranger: 2,
+  ronin: 2,
+  bard: 2,
+  alchemist: 2,
+};
+
+export const DASH_BASE_REGEN_SEC = 5.0; // Base 5.0s regen per 1 Dash charge
+export const DASH_SPEED_REDUCTION_PER_10_SPD = 0.1; // Every 10 Speed reduces Dash regen by 0.1s
+export const ATK_SPEED_REDUCTION_PER_10_SPD = 0.05; // Every 10 Speed reduces Basic Attack CD by 0.05s
+
+/** Exact Dash regen time: 5.0s base minus 0.1s for every 10 Speed (minimum 1.2s). */
+export function calcDashRegenSec(speed: number): number {
+  const steps = Math.floor(Math.max(0, speed) / 10);
+  return Math.max(1.2, Number((DASH_BASE_REGEN_SEC - steps * DASH_SPEED_REDUCTION_PER_10_SPD).toFixed(2)));
+}
+
+/** Exact Basic Attack cooldown reduction: 0.05s faster for every 10 Speed. */
+export function calcSpeedAttackReductionSec(speed: number): number {
+  const steps = Math.floor(Math.max(0, speed) / 10);
+  return Number((steps * ATK_SPEED_REDUCTION_PER_10_SPD).toFixed(3));
+}
+
+// Uniform Base Move Speed & Water / Ground Loot Constants
+export const BASE_PLAYER_MOVE_SPEED = 4.1;     // Uniform base tiles/sec for all jobs
+export const MOVE_SPEED_PCT_PER_4_SPD = 0.01;  // +1% move speed per 4 Speed (modest scaling)
+export const WATER_MOVE_SPEED_MULT = 0.85;     // -15% move speed when wading through water
+export const GROUND_LOOT_DESPAWN_MS = 60_000;  // Uncollected ground drops despawn after 60s
+
+/** Calculates real-time player movement speed (uniform base across all jobs, +1% per 4 Speed). */
+export function calcPlayerMoveSpeed(speed: number, inWater: boolean, isSlowed: boolean): number {
+  const speedMult = 1 + Math.floor(Math.max(0, speed) / 4) * MOVE_SPEED_PCT_PER_4_SPD;
+  const waterMult = inWater ? WATER_MOVE_SPEED_MULT : 1.0;
+  const slowMult = isSlowed ? 0.65 : 1.0;
+  return BASE_PLAYER_MOVE_SPEED * speedMult * waterMult * slowMult;
+}
+
+/**
+ * Consumable potion cooldown (1.0s - 2.5s) scaled by restoration/potency tier.
+ * Higher healing / full elixirs carry longer cooldowns to prevent spam.
+ */
+export function getConsumablePotionCooldownSec(tpl: {
+  id?: string;
+  category?: string;
+  rarity?: Rarity;
+  healHp?: number;
+  healMp?: number;
+  healStamina?: number;
+  cureStatus?: unknown[];
+  applyBuff?: unknown;
+}): number {
+  if (tpl.id === 'pot_full_elixir' || (tpl.healHp || 0) >= 999) return 2.5;
+  const hp = tpl.healHp || 0;
+  const mp = tpl.healMp || 0;
+  const stm = tpl.healStamina || 0;
+  if (hp >= 300 || mp >= 110 || tpl.rarity === 'epic') return 2.3;
+  if (hp >= 150 || (hp >= 100 && !!tpl.applyBuff) || tpl.rarity === 'rare') return 1.9;
+  if (hp >= 100 || mp >= 70 || !!tpl.applyBuff) return 1.6;
+  if (tpl.cureStatus && tpl.cureStatus.length > 0) return 1.2;
+  if (stm >= 50 || hp >= 60 || mp >= 40) return 1.2;
+  return 1.0;
+}
+
+/**
+ * Throwable potion cooldown (4.0s - 5.0s) based on flask damage/rarity.
+ */
+export function getThrowablePotionCooldownSec(tpl: {
+  rarity?: Rarity;
+  throwable?: { damage: number; aoeRadius: number };
+}): number {
+  if (!tpl.throwable) return 4.5;
+  if (tpl.rarity === 'epic' || tpl.rarity === 'legendary' || tpl.throwable.damage >= 60) return 5.0;
+  if (tpl.throwable.damage >= 42 || tpl.throwable.aoeRadius >= 2) return 4.5;
+  return 4.0;
+}
 
 // Skill unlock Job Level thresholds (higher curve for mid/late tiers)
 export const SKILL_TIER_UNLOCK_JLV: Record<1 | 2 | 3 | 4 | 5, number> = {
@@ -120,17 +204,19 @@ export function calcOutOfBattleMpRegen(
 // ============================================================================
 // 3. JOB BASE SPEED, SURVIVAL CAPACITIES & CRIT SCALING
 // ============================================================================
+// Uniform base speed across all jobs (speed diverges via AGI, armor, and passives)
 export const JOB_BASE_SPEED: Record<JobId, number> = {
-  knight: 15,
-  blacksmith: 16,
-  berserker: 17,
+  knight: 18,
+  blacksmith: 18,
+  berserker: 18,
   cleric: 18,
   necromancer: 18,
-  alchemist: 19,
-  mage: 20,
-  bard: 22,
-  ranger: 24,
-  rogue: 25,
+  alchemist: 18,
+  mage: 18,
+  bard: 18,
+  ranger: 18,
+  ronin: 18,
+  rogue: 18,
 };
 
 export const BASE_SURVIVAL_CAP = 100;
@@ -140,6 +226,7 @@ export const JOB_SURVIVAL_BONUS: Record<JobId, { hunger: number; thirst: number 
   knight: { hunger: 45, thirst: 45 },
   blacksmith: { hunger: 45, thirst: 40 },
   ranger: { hunger: 40, thirst: 40 },
+  ronin: { hunger: 40, thirst: 40 },
   rogue: { hunger: 35, thirst: 35 },
   bard: { hunger: 30, thirst: 35 },
   alchemist: { hunger: 30, thirst: 35 },
@@ -156,12 +243,12 @@ export function getMaxThirstForJob(jobId: JobId): number {
   return BASE_SURVIVAL_CAP + (JOB_SURVIVAL_BONUS[jobId]?.thirst ?? 30);
 }
 
-export const CRIT_FOCUSED_JOBS: ReadonlySet<JobId> = new Set<JobId>(['rogue', 'ranger', 'bard']);
+export const CRIT_FOCUSED_JOBS: ReadonlySet<JobId> = new Set<JobId>(['rogue', 'ranger', 'bard', 'ronin']);
 
 // ============================================================================
 // 4. CORE DERIVED STAT FORMULAS (SINGLE SOURCE OF TRUTH)
 // ============================================================================
-export const SPEED_AGI_DIVISOR = 2;    // +1 Speed per 2 AGI
+export const SPEED_AGI_DIVISOR = 3;    // +1 Speed per 3 AGI
 export const DEF_VIT_DIVISOR = 2;      // +1 DEF per 2 VIT
 export const PHYS_DMG_PER_STR = 2;     // +2 Physical DMG per 1 STR
 export const MAG_DMG_PER_INT = 3;      // +3 Magic DMG per 1 INT
@@ -238,12 +325,12 @@ export const MONSTER_JOB_EXP_MULT = 0.54;
 export const QUEST_JOB_EXP_MULT = 0.72;
 
 export function calcRequiredBaseExp(level: number): number {
-  const lv = Math.max(1, Math.min(60, Math.round(level)));
+  const lv = Math.max(1, Math.min(100, Math.round(level)));
   return Math.round(150 + (lv - 1) * 100 + Math.pow(lv - 1, 2) * 50);
 }
 
 export function calcRequiredJobExp(jobLevel: number): number {
-  const lv = Math.max(1, Math.min(60, Math.round(jobLevel)));
+  const lv = Math.max(1, Math.min(100, Math.round(jobLevel)));
   return Math.round(240 + (lv - 1) * 185 + Math.pow(lv - 1, 2) * 85);
 }
 
@@ -304,8 +391,8 @@ export function calcBoostedEnemyDef(baseDef: number, level: number, tier: Monste
 }
 
 export function calcBoostedEnemyMaxHp(baseMaxHp: number, tier: MonsterTier): number {
-  // Substantially stronger HP pools for Mini-Bosses & Bosses
-  const baseMult = tier === 'boss' ? 1.92 : tier === 'elite' ? 1.72 : 1.28;
+  // Slightly buffed HP pools for Mini-Bosses & Bosses to pair with capped 15% base shield regen
+  const baseMult = tier === 'boss' ? 2.18 : tier === 'elite' ? 1.94 : 1.28;
   return Math.max(35, Math.round(baseMaxHp * baseMult * ENEMY_EXTRA_HP_MULT));
 }
 
@@ -320,9 +407,10 @@ export interface ShieldBearerMobProfile {
 
 // Real-Time Action RPG Core Constants
 export const WORLD_TIME_SCALE = 12; // 1 real second = 12 in-game seconds
-export const OUT_OF_COMBAT_REGEN_DELAY_MS = 5000; // 5 real seconds out of battle required before regen starts
+export const OUT_OF_COMBAT_REGEN_DELAY_MS = 5000; // 5 real seconds out of battle required before HP/MP regen starts
 export const CAMPFIRE_REGEN_MULT = 2.5; // 2.5x base hero regen near Campfire or inside Safe Town
-export const BOSS_SHIELD_REGEN_PCT = 0.05; // Boss & Mini-Boss regenerate 5% of their innate Base Shield (Skill Shields NEVER regenerate)
+export const BOSS_SHIELD_REGEN_PCT = 0.03; // Boss & Mini-Boss base shield regen per tick
+export const BOSS_SHIELD_REGEN_MAX_RATIO = 0.15; // Base shield regen is strictly capped at 15% of total maxShield
 export const BOSS_SHIELD_REGEN_INTERVAL_SEC = 3.5; // Every 3.5 real seconds
 export const MOB_SHIELD_SKILL_MULT = 2.15; // Raised base shield skill strength for all shield-bearing mobs
 
@@ -641,9 +729,9 @@ export const RARITY_CR_CD_RANGES: Record<
 > = {
   common: { crMin: 0, crMax: 0, cdMin: 0, cdMax: 0 },
   uncommon: { crMin: 0, crMax: 0, cdMin: 0, cdMax: 0 },
-  rare: { crMin: 1, crMax: 3, cdMin: 1, cdMax: 4 },
-  epic: { crMin: 4, crMax: 7, cdMin: 5, cdMax: 9 },
-  legendary: { crMin: 8, crMax: 12, cdMin: 10, cdMax: 16 },
+  rare: { crMin: 1, crMax: 2, cdMin: 1, cdMax: 2 },
+  epic: { crMin: 1, crMax: 4, cdMin: 2, cdMax: 6 },
+  legendary: { crMin: 5, crMax: 9, cdMin: 7, cdMax: 13 },
 };
 
 export function getGearGradeFromLevel(minLevel = 1): number {
@@ -728,12 +816,12 @@ export const INNATE_PASSIVE_EFFECTS: Record<JobId, InnatePassiveEffect> = {
     lowHpAtkPct: 24,
   },
   ranger: {
-    critChance: 6,
+    atkPct: 6,
     dodgeChance: 2.5,
     flatSpeed: 2,
   },
   rogue: {
-    critChance: 8,
+    atkPct: 8,
     critDamagePct: 16,
     dodgeChance: 3.5,
   },
@@ -766,6 +854,11 @@ export const INNATE_PASSIVE_EFFECTS: Record<JobId, InnatePassiveEffect> = {
     partyAuraPct: 12,
     goldFindPct: 18,
     expBonusPct: 10,
+  },
+  ronin: {
+    atkPct: 10,
+    critDamagePct: 12,
+    flatSpeed: 3,
   },
 };
 
@@ -1161,7 +1254,7 @@ export function getJobAdvancementRequirements(
 ): JobAdvancementRequirementSpec {
   if (tier === 2) {
     const martialJobs: JobId[] = ['knight', 'berserker', 'blacksmith'];
-    const agileJobs: JobId[] = ['rogue', 'ranger', 'bard'];
+    const agileJobs: JobId[] = ['rogue', 'ranger', 'bard', 'ronin'];
     const requiredItems = martialJobs.includes(jobId)
       ? [
           { itemId: 'mat_mithril_ingot', qty: 2 },
@@ -1185,7 +1278,7 @@ export function getJobAdvancementRequirements(
       goldCost: TIER_2_PROMOTION_GOLD_COST,
       trialExaminerName: 'Guild Warden Halric',
       trialExaminerTitle: 'Tier 2 Promotion Examiner',
-      trialExaminerLevel: 38,
+      trialExaminerLevel: 48,
       trialExaminerSprite: 'mob_dark_knight',
       requiredItems,
     };
@@ -1196,7 +1289,7 @@ export function getJobAdvancementRequirements(
     goldCost: TIER_3_ASCENSION_GOLD_COST,
     trialExaminerName: 'Grand Sovereign Arbiter',
     trialExaminerTitle: 'Secret Tier 3 Ascension Examiner',
-    trialExaminerLevel: 58,
+    trialExaminerLevel: 72,
     trialExaminerSprite: 'boss_dragon',
     requiredItems: [
       { itemId: 'mat_adamantite_ingot', qty: 2 },

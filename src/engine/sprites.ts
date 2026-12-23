@@ -1,6 +1,9 @@
 // Procedural pixel-art matrix sprite engine using Offscreen / HTMLCanvasElement
 // Zero external URLs; crisp pixelated rendering for characters, monsters, chests, props, and icons.
 
+import { PlayerState } from '../types/game';
+import { getAdvancementBranchById } from '../data/jobAdvancements';
+
 export type Palette = Record<string, string>;
 
 const spriteCache = new Map<string, HTMLCanvasElement>();
@@ -32,8 +35,8 @@ function buildPixelCanvas(grid: string[], palette: Palette, scale = 1): HTMLCanv
 
 // 16x18 Humanoid pixel-art chassis customized by job / NPC
 function createHumanoidGrid(
-  hatStyle: 'helm' | 'hood' | 'wizard' | 'crown' | 'bandana' | 'hair' | 'mitre' | 'feather',
-  weaponStyle: 'sword' | 'axe' | 'bow' | 'dagger' | 'staff' | 'mace' | 'flask' | 'grimoire' | 'hammer' | 'lute' | 'none'
+  hatStyle: 'helm' | 'hood' | 'wizard' | 'crown' | 'bandana' | 'hair' | 'mitre' | 'feather' | 'kasa',
+  weaponStyle: 'sword' | 'axe' | 'bow' | 'dagger' | 'staff' | 'mace' | 'flask' | 'grimoire' | 'hammer' | 'lute' | 'katana' | 'none'
 ): string[] {
   const base = [
     '................',
@@ -83,6 +86,13 @@ function createHumanoidGrid(
   } else if (hatStyle === 'bandana') {
     for (let x = 4; x <= 11; x++) set(x, 2, 'G');
     set(12, 2, 'G'); set(13, 3, 'G');
+  } else if (hatStyle === 'kasa') {
+    // Iconic wide conical Ronin bamboo kasa hat
+    set(7, 0, 'H'); set(8, 0, 'H');
+    for (let x = 4; x <= 11; x++) set(x, 1, 'H');
+    for (let x = 2; x <= 13; x++) set(x, 2, 'H');
+    set(1, 3, 'H'); set(2, 3, 'H'); set(13, 3, 'H'); set(14, 3, 'H');
+    set(6, 2, 'G'); set(7, 2, 'G'); set(8, 2, 'G'); set(9, 2, 'G');
   }
 
   // Weapon overlays
@@ -130,6 +140,11 @@ function createHumanoidGrid(
     set(12, 7, 'G'); set(13, 7, 'G'); set(14, 7, 'G');
     set(12, 8, 'G'); set(13, 8, 'W'); set(14, 8, 'G');
     set(12, 9, 'G'); set(13, 9, 'G'); set(14, 9, 'G');
+  } else if (weaponStyle === 'katana') {
+    // Curved long katana on right + shorter wakizashi at left hip
+    set(14, 2, 'W'); set(14, 3, 'W'); set(13, 4, 'W'); set(13, 5, 'W'); set(13, 6, 'W'); set(12, 7, 'W');
+    set(12, 8, 'G'); set(13, 8, 'G'); set(12, 9, 'L');
+    set(2, 7, 'W'); set(2, 8, 'W'); set(3, 9, 'G'); set(3, 10, 'L');
   }
 
   return base.map((r) => r.join(''));
@@ -175,6 +190,10 @@ const JOB_SPRITE_DEFS: Record<string, { grid: string[]; palette: Palette }> = {
   job_bard: {
     grid: createHumanoidGrid('feather', 'lute'),
     palette: { H: '#be123c', M: '#e11d48', S: '#f5cca6', E: '#1e293b', C: '#9f1239', A: '#e11d48', B: '#881337', D: '#4c0519', L: '#78350f', G: '#fbbf24', W: '#fef3c7' },
+  },
+  job_ronin: {
+    grid: createHumanoidGrid('kasa', 'katana'),
+    palette: { H: '#d6b478', M: '#334155', S: '#f1c6a0', E: '#0f172a', C: '#1e293b', A: '#9f1239', B: '#0f172a', D: '#1e1b4b', L: '#451a03', G: '#f43f5e', W: '#f8fafc' },
   },
   npc_innkeeper: {
     grid: createHumanoidGrid('hair', 'none'),
@@ -998,45 +1017,45 @@ const PROP_SPRITE_DEFS: Record<string, { grid: string[]; palette: Palette }> = {
       '................',
       '................',
       '.....GGGGGG.....',
-      '...GGGRRGGGGG...',
-      '..GGGGRRGGGGGG..',
-      '..GGGGGGGGGRRG..',
-      '..GGRRGGGGGRRG..',
-      '...GGGGGGGGGG...',
-      '....DDDDDDDD....',
+      '...GGRRGGGGG....',
+      '..GGRRGGGRRGG...',
+      '..GGGGGGGGGG....',
+      '...GGRRGGGRG....',
+      '....GDDDDDG.....',
+      '.....BBBBB......',
       '................',
       '................',
     ],
-    palette: { G: '#16a34a', D: '#14532d', R: '#f43f5e' },
+    palette: { G: '#16a34a', D: '#14532d', R: '#f43f5e', B: '#451a03' },
   },
   res_herb: {
     grid: [
       '................',
-      '................',
-      '......LL........',
-      '....L.LL.L......',
-      '....LLLLLL......',
-      '.....GGGG..L....',
-      '...L.GGGG.LL....',
-      '...LLGGGGGG.....',
-      '.....DDDD.......',
-      '......DD........',
+      '.......W........',
+      '......LLL.......',
+      '....LL.G.LL.....',
+      '...LGG.G.GGL....',
+      '....GGGGG.G.....',
+      '.....GGGGG......',
+      '......DDD.......',
+      '.......D........',
+      '......DDD.......',
       '................',
       '................',
     ],
-    palette: { G: '#22c55e', L: '#a3e635', D: '#15803d' },
+    palette: { G: '#22c55e', L: '#a3e635', D: '#15803d', W: '#fef9c3' },
   },
   res_swamp_herb: {
     grid: [
       '................',
-      '......CCCC......',
-      '....CCWWWWCC....',
-      '...CCWCCCCWCC...',
-      '....CCCCCCCC....',
-      '......PPPP......',
-      '......PPPP......',
-      '.....PP..PP.....',
-      '....DD....DD....',
+      '.....CCCCC......',
+      '...CCWWWWWCC....',
+      '..CCWCCCCWCC....',
+      '...CCCCCCCC..CC.',
+      '......PPP...CWWC',
+      '......PPP....PP.',
+      '.....PPPPP...PP.',
+      '....DD...DD.DDD.',
       '................',
       '................',
       '................',
@@ -1062,122 +1081,122 @@ const PROP_SPRITE_DEFS: Record<string, { grid: string[]; palette: Palette }> = {
   },
   res_obsidian: {
     grid: [
-      '................',
-      '......OO........',
-      '....DDODDD......',
-      '...DDDOODDD.....',
-      '..DDDDODDDDD....',
-      '..DDOODDDODD....',
-      '.DDDDDDDDDDDD...',
-      '.DDDDDDDDDDDD...',
-      '................',
-      '................',
+      '.......K........',
+      '......KKK.......',
+      '.....KKOKK......',
+      '....KKOYOKK..K..',
+      '...KKKOYOKKKKD..',
+      '...KKDOOODKKDD..',
+      '..KKDDOOODDKDD..',
+      '..KDDDDDDDDDDD..',
+      '.DDDDDDDDDDDDD..',
+      '..DDDDDDDDDDD...',
       '................',
       '................',
     ],
-    palette: { D: '#18181b', O: '#f97316' },
+    palette: { K: '#09090b', D: '#27272a', O: '#f97316', Y: '#fef08a' },
   },
   res_ore_copper: {
     grid: [
       '................',
       '................',
-      '.....SSSSSS.....',
-      '...SSCCSSSSSS...',
-      '..SSCCSSSSCCSS..',
-      '..SSSSSSSSCCSS..',
-      '.SSSSDDSSSSSSDD.',
+      '................',
+      '....TTTTTTT.....',
+      '..TTCCCTTTGTT...',
+      '.TTCCCOOTTTGGT..',
+      '.TTCCCTTTTCCCT..',
+      '.DDDDTTTTTDCCDD.',
       '.DDDDDDDDDDDDDD.',
       '..DDDDDDDDDDDD..',
       '................',
       '................',
-      '................',
     ],
-    palette: { S: '#6b7280', D: '#374151', C: '#ea580c' },
+    palette: { T: '#9a7b5c', D: '#5c4632', C: '#ea580c', O: '#fdba74', G: '#2dd4bf' },
   },
   res_ore_iron: {
     grid: [
       '................',
-      '................',
-      '.....SSSSSS.....',
-      '...SSCCSSSSSS...',
-      '..SSCCSSSSCCSS..',
-      '..SSSSSSSSCCSS..',
-      '.SSSSDDSSSSSSDD.',
+      '....SSSS........',
+      '...SIIIIS.......',
+      '..SIHHIIIS..SS..',
+      '..SIIIISSSSIIS..',
+      '.SSSDDDSSSIIHIS.',
+      '.SDDDDDDSSIIIIS.',
       '.DDDDDDDDDDDDDD.',
       '..DDDDDDDDDDDD..',
       '................',
       '................',
       '................',
     ],
-    palette: { S: '#64748b', D: '#334155', C: '#cbd5e1' },
+    palette: { S: '#64748b', D: '#334155', I: '#94a3b8', H: '#e2e8f0' },
   },
   res_ore_silver: {
     grid: [
-      '................',
-      '......WW........',
-      '.....SSSSSS.....',
-      '...SSWWSSSSWW...',
-      '..SSWWSSSSWWSS..',
-      '..SSSSWWSSWWSS..',
-      '.SSSSDDSSSSSSDD.',
+      '......W.........',
+      '.....WWB........',
+      '....SWWBS...W...',
+      '....SWWBS..WWB..',
+      '...SSWWBSSSWWBS.',
+      '..SSSWWSSSSWWBS.',
+      '..SDDWWDDDDWWDS.',
       '.DDDDDDDDDDDDDD.',
       '..DDDDDDDDDDDD..',
       '................',
       '................',
       '................',
     ],
-    palette: { S: '#64748b', D: '#334155', W: '#f1f5f9' },
+    palette: { S: '#64748b', D: '#334155', W: '#f8fafc', B: '#93c5fd' },
   },
   res_ore_gold: {
     grid: [
       '................',
-      '.......YY.......',
-      '.....SSSSSS.....',
-      '...SSGGSSGGSS...',
-      '..SSGGSSSSGGSS..',
-      '..SSYYSSSSGGSS..',
-      '.SSSSDDSSGGSSDD.',
+      '......Y.........',
+      '.....GGY..GG....',
+      '...SSGGGGGGGS...',
+      '..SSGGYGGGGGGS..',
+      '.SSSGGGGSSGGYSS.',
+      '.SDDDGGDDDDGGDS.',
       '.DDDDDDDDDDDDDD.',
       '..DDDDDDDDDDDD..',
       '................',
       '................',
       '................',
     ],
-    palette: { S: '#57534e', D: '#292524', G: '#f59e0b', Y: '#fef08a' },
+    palette: { S: '#57534e', D: '#292524', G: '#f59e0b', Y: '#fef9c3' },
   },
   res_ore_mithril: {
     grid: [
-      '................',
-      '......CC........',
-      '....SSCCSSSS....',
-      '...SSWWCCSSCC...',
-      '..SSCCSSSSWWSS..',
-      '..SSSSCCSSCCSS..',
-      '.SSSSDDSSSSSSDD.',
+      '.......W........',
+      '......WCW.......',
+      '...W..CCC...W...',
+      '..WCW.CCW..WCW..',
+      '..CCC.CCC..CCC..',
+      '..CCMMCCCMMCCC..',
+      '..MMMMMMMMMMMM..',
       '.DDDDDDDDDDDDDD.',
       '..DDDDDDDDDDDD..',
       '................',
       '................',
       '................',
     ],
-    palette: { S: '#475569', D: '#1e293b', C: '#38bdf8', W: '#e0f2fe' },
+    palette: { M: '#64748b', D: '#1e293b', C: '#38bdf8', W: '#e0f2fe' },
   },
   res_ore_adamantite: {
     grid: [
-      '................',
-      '.....RR..RR.....',
-      '....DDRRRRDD....',
-      '...DDPRDDPRDD...',
-      '..DDRRDDDDPRDD..',
-      '..DDDDPRDDRRDD..',
-      '.DDDDDDDDDDDDDD.',
+      '....K......K....',
+      '...KRK....KRK...',
+      '...KPRKKKKRPK...',
+      '..KKRPRKKRPRKK..',
+      '..KDDDRRRRDDDKK.',
+      '.KDDDDRPPRDDDDK.',
+      '.KDDDRRKKRRDDDK.',
       '.DDDDDDDDDDDDDD.',
       '..DDDDDDDDDDDD..',
       '................',
       '................',
       '................',
     ],
-    palette: { D: '#1c1917', R: '#dc2626', P: '#fda4af' },
+    palette: { K: '#18181b', D: '#292524', R: '#dc2626', P: '#fda4af' },
   },
   res_ore_depleted: {
     grid: [
@@ -1199,70 +1218,70 @@ const PROP_SPRITE_DEFS: Record<string, { grid: string[]; palette: Palette }> = {
   res_herb_bush: {
     grid: [
       '................',
+      '......L..L......',
+      '...L..G..G..L...',
+      '..LGL.GWG..LGL..',
+      '..GGGLGGGGGGGL..',
+      '...GGGGGGGGGG...',
+      '....GGDDDDGG....',
+      '.....DDDDDD.....',
+      '......BBBB......',
       '................',
-      '.....LGGGG......',
-      '...GGLGGGLGG....',
-      '..GGGLGGGGLGG...',
-      '..GGGGGGGGGGG...',
-      '..GGLGGGGGLGG...',
-      '...GGDDDDDGG....',
-      '....DDDDDDD.....',
-      '.....BBBBB......',
       '................',
       '................',
     ],
-    palette: { G: '#16a34a', L: '#86efac', D: '#14532d', B: '#422006' },
+    palette: { G: '#16a34a', L: '#86efac', D: '#14532d', W: '#ecfccb', B: '#422006' },
   },
   res_berry_bush: {
     grid: [
       '................',
       '................',
-      '.....GGGGGG.....',
-      '...GGRRGGGRRG...',
-      '..GGGGGGGGGGGG..',
-      '..GGRRGGYGGGRG..',
-      '..GGGGGGYGGGGG..',
-      '...GDDDDDDDDG...',
+      '....GGGGGGGG....',
+      '..GGRRGGGGPPGG..',
+      '.GGGRRGGGGPPGGG.',
+      '.GGGGGGGRRGGGGG.',
+      '.GGPPGGGRRGGPPGG',
+      '..GGDDDDDDDDGG..',
       '....DDDDDDDD....',
       '.....BBBBBB.....',
       '................',
       '................',
     ],
-    palette: { G: '#15803d', D: '#14532d', R: '#f43f5e', Y: '#facc15', B: '#451a03' },
+    palette: { G: '#15803d', D: '#14532d', R: '#f43f5e', P: '#a855f7', B: '#451a03' },
   },
   res_alch_bush: {
     grid: [
-      '................',
       '......YY........',
-      '....GGYYGGGG....',
-      '...GGYYYYGGGG...',
-      '..GGGGGGYYGGGG..',
-      '..GGYYGGGGYYGG..',
-      '..GGGGGGGGGGGG..',
+      '.....YWWY...YY..',
+      '.....YOOY..YWWY.',
+      '......YY...YOOY.',
+      '....GG..G...YY..',
+      '...GGGGGGGGGG...',
+      '..GGGDDDDDDGGG..',
       '...GGDDDDDDGG...',
-      '....DDDDDDDD....',
       '.....BBBBBB.....',
       '................',
       '................',
+      '................',
     ],
-    palette: { G: '#166534', D: '#052e16', Y: '#fde047', B: '#422006' },
+    palette: { G: '#166534', D: '#052e16', Y: '#fde047', O: '#f59e0b', W: '#fefce8', B: '#422006' },
   },
   res_rare_bush: {
     grid: [
+      '.......W........',
+      '......PWP.......',
+      '....PPWCWPP.....',
+      '...PP.PWP.PP....',
+      '....NNPPPNN.....',
+      '...NNNNNNNNN....',
+      '..NNDDDDDDDNN...',
+      '...NDDDDDDDN....',
+      '.....BBBBB......',
       '................',
-      '.....PP..PP.....',
-      '....GGPPPPGG....',
-      '...GGPPWWPPGG...',
-      '..GGGGPPPPGGGG..',
-      '..GGPPGGGGPPGG..',
-      '..GGGGGGGGGGGG..',
-      '...GGDDDDDDGG...',
-      '....DDDDDDDD....',
-      '.....BBBBBB.....',
       '................',
       '................',
     ],
-    palette: { G: '#1e3a5f', D: '#0f172a', P: '#c084fc', W: '#f5d0fe', B: '#3b0764' },
+    palette: { N: '#1e3a5f', D: '#0f172a', P: '#c084fc', W: '#f5d0fe', C: '#67e8f9', B: '#3b0764' },
   },
   res_bush_depleted: {
     grid: [
@@ -2399,9 +2418,85 @@ const ALL_SPRITE_DEFS: Record<string, { grid: string[]; palette: Palette }> = {
   ...ICON_DEFS,
 };
 
+export function getPlayerHeroSpriteKey(player: Pick<PlayerState, 'activeJob' | 'jobData'>): string {
+  const baseKey = `job_${player.activeJob}`;
+  const jd = player.jobData?.[player.activeJob];
+  if (jd?.tier3BranchId) {
+    const t3 = getAdvancementBranchById(jd.tier3BranchId);
+    const hex = (t3?.accentColor || '#fbbf24').replace('#', '');
+    return `${baseKey}__t3_${hex}`;
+  }
+  if (jd?.tier2BranchId) {
+    const t2 = getAdvancementBranchById(jd.tier2BranchId);
+    const hex = (t2?.accentColor || '#f59e0b').replace('#', '');
+    return `${baseKey}__t2_${hex}`;
+  }
+  return baseKey;
+}
+
+function paintTierEvolutionOverlay(canvas: HTMLCanvasElement, tier: 2 | 3, accentHex: string): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = canvas.width;
+  out.height = canvas.height;
+  const ctx = out.getContext('2d');
+  if (!ctx) return canvas;
+  ctx.imageSmoothingEnabled = false;
+  const s = 2; // 2px per pixel cell (16x18 -> 32x36)
+  const accent = `#${accentHex.replace('#', '')}`;
+  const gold = tier === 3 ? '#fef08a' : '#fbbf24';
+
+  // Flowing cloak / haori mantle behind torso (drawn BEFORE base sprite so character sits cleanly in front!)
+  ctx.fillStyle = accent;
+  ctx.fillRect(2 * s, 7 * s, 2 * s, 7 * s);
+  ctx.fillRect(12 * s, 7 * s, 2 * s, 7 * s);
+  if (tier === 3) {
+    ctx.fillRect(1 * s, 9 * s, 1 * s, 6 * s);
+    ctx.fillRect(14 * s, 9 * s, 1 * s, 6 * s);
+    // Radiant golden mythic halo behind head
+    ctx.fillStyle = gold;
+    ctx.fillRect(5 * s, 0 * s, 6 * s, 1 * s);
+    ctx.fillRect(4 * s, 1 * s, 1 * s, 1 * s);
+    ctx.fillRect(11 * s, 1 * s, 1 * s, 1 * s);
+  }
+
+  // Draw base job sprite on top of mantle
+  ctx.drawImage(canvas, 0, 0);
+
+  // Tier 2 / Tier 3 shoulder pauldrons & sash crest
+  ctx.fillStyle = accent;
+  ctx.fillRect(3 * s, 6 * s, 2 * s, 2 * s);
+  ctx.fillRect(11 * s, 6 * s, 2 * s, 2 * s);
+  ctx.fillStyle = gold;
+  ctx.fillRect(3 * s, 6 * s, 1 * s, 1 * s);
+  ctx.fillRect(12 * s, 6 * s, 1 * s, 1 * s);
+  // Crown / crest jewel at top center
+  ctx.fillRect(7 * s, 0 * s, 2 * s, 1 * s);
+  // Belt buckle / gilded trim
+  ctx.fillRect(7 * s, 10 * s, 2 * s, 1 * s);
+
+  if (tier === 3) {
+    // Mythic glowing pauldrons + radiant blade/staff gleam
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(7 * s, 0 * s, 2 * s, 1 * s);
+    ctx.fillRect(13 * s, 3 * s, 1 * s, 2 * s);
+    ctx.fillStyle = accent;
+    ctx.fillRect(14 * s, 2 * s, 1 * s, 3 * s);
+  }
+  return out;
+}
+
 export function getSpriteCanvas(key: string): HTMLCanvasElement {
   const existing = spriteCache.get(key);
   if (existing) return existing;
+
+  const tierMatch = key.match(/^(.+)__t([23])_([0-9a-fA-F]{6})$/);
+  if (tierMatch) {
+    const [, baseKey, tierStr, hex] = tierMatch;
+    const baseCanvas = getSpriteCanvas(baseKey);
+    const evolved = paintTierEvolutionOverlay(baseCanvas, tierStr === '3' ? 3 : 2, hex);
+    spriteCache.set(key, evolved);
+    return evolved;
+  }
 
   const def = ALL_SPRITE_DEFS[key] || ALL_SPRITE_DEFS.icon_material;
   const canvas = buildPixelCanvas(def.grid, def.palette, 2);

@@ -228,6 +228,24 @@ const JOB_ARMOR_ARCHETYPES: JobArmorArchetype[] = [
     baseAtk: 0,
     baseMag: 2.2,
   },
+  {
+    jobId: 'ronin',
+    jobName: 'Ronin',
+    armorClass: 'medium',
+    roleSummary: 'Iaido ATK, Agile DEF & Disciplined Stamina Balance',
+    tierPrefixes: [
+      'Wandering', 'Ashigaru', 'Kaze', 'Crimson', 'Masterless',
+      'Tempest', 'Kensei', 'Sakura', 'Shogun', 'Astral Blade', 'Immortal Kensei',
+    ],
+    bodyNouns: ['Haori Coat', 'Kensei Do-Maru'],
+    helmNouns: ['Bamboo Kasa', 'Kabuto Crest'],
+    bootsNouns: ['Waraji Sandals', 'Kaze Greaves'],
+    baseDef: 3.4,
+    baseHp: 13,
+    baseMp: 5,
+    baseAtk: 1.9,
+    baseMag: 0.3,
+  },
 ];
 
 export const JOB_ARMOR_TEMPLATES: Record<string, ItemTemplate> = {};

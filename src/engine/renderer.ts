@@ -7,16 +7,24 @@ import {
   VisualEffect,
   WorldState,
 } from '../types/game';
-import { getSpriteCanvas } from './sprites';
+import { getPlayerHeroSpriteKey, getSpriteCanvas } from './sprites';
 import {
+  canFitItemInInventory,
   formatCountdownMmSs,
   getResourceChargeStatus,
   hasPassive,
   hasStatus,
 } from './gameLogic';
-import { isOreNodeKind } from '../data/balanceConfig';
+import { ITEM_TEMPLATES, RARITY_CONFIG } from '../data/items';
+import { GROUND_LOOT_DESPAWN_MS, isOreNodeKind } from '../data/balanceConfig';
 import { computeIdleTransform, drawIdleQuirkVfx } from './idleAnim';
-import type { HazardElement, RealtimeHazardZone, RealtimeProjectile, RealtimeSlashArc } from './realtimeEngine';
+import type {
+  HazardElement,
+  RealtimeDashAfterimage,
+  RealtimeHazardZone,
+  RealtimeProjectile,
+  RealtimeSlashArc,
+} from './realtimeEngine';
 
 export const TILE_W = 54;
 export const TILE_H = 38;
@@ -75,6 +83,7 @@ export interface RenderContextState {
   rtProjectiles: RealtimeProjectile[];
   rtSlashArcs: RealtimeSlashArc[];
   rtHazardZones: RealtimeHazardZone[];
+  rtDashAfterimages: RealtimeDashAfterimage[];
 }
 
 export function createRenderState(): RenderContextState {
@@ -99,6 +108,7 @@ export function createRenderState(): RenderContextState {
     rtProjectiles: [],
     rtSlashArcs: [],
     rtHazardZones: [],
+    rtDashAfterimages: [],
   };
 }
 
@@ -762,6 +772,119 @@ export function renderHD2DWorld(
     });
   });
 
+  // Scattered Ground Loot Drops (overflow from full bag or player-dropped items)
+  if (!isTitleBackdrop && region.groundDrops && region.groundDrops.length > 0) {
+    region.groundDrops.forEach((drop, dIdx) => {
+      const dtx = Math.max(0, Math.min(region.width - 1, Math.floor(drop.x + 0.5)));
+      const dty = Math.max(0, Math.min(region.height - 1, Math.floor(drop.y + 0.5)));
+      if (!region.explored[dty]?.[dtx]) return;
+      const tpl = ITEM_TEMPLATES[drop.item.templateId];
+      if (!tpl) return;
+      const rarityInfo = RARITY_CONFIG[drop.item.rarity] || RARITY_CONFIG.common;
+      const rColor = rarityInfo.color;
+      const hasBeam = drop.item.rarity === 'rare' || drop.item.rarity === 'epic' || drop.item.rarity === 'legendary';
+      const distToPlayer = Math.hypot(drop.x - player.x, drop.y - player.y);
+      const isHovered =
+        rc.hoverTile !== null && Math.hypot(drop.x - rc.hoverTile.x, drop.y - rc.hoverTile.y) <= 1.05;
+      const showLabel = distToPlayer <= 3.1 || isHovered;
+      const canPickNow = canFitItemInInventory(player, drop.item.templateId, 1);
+
+      queue.push({
+        sortY: drop.y + 0.58,
+        draw: () => {
+          const cx = drop.x * TILE_W + TILE_W / 2;
+          const groundY = drop.y * TILE_H + TILE_H - 9;
+          const phase = time * 3.8 + dIdx * 1.3 + drop.x * 0.9;
+          const pulse = 0.5 + 0.5 * Math.sin(phase);
+          const bobY = Math.sin(phase) * 2.2;
+
+          ctx.save();
+          // Vertical rarity light beam for Rare / Epic / Legendary ground loot
+          if (hasBeam) {
+            const beamH = drop.item.rarity === 'legendary' ? 68 : drop.item.rarity === 'epic' ? 54 : 42;
+            const beamW = drop.item.rarity === 'legendary' ? 14 : 10;
+            const beamGrad = ctx.createLinearGradient(cx, groundY - beamH, cx, groundY);
+            beamGrad.addColorStop(0, 'rgba(0,0,0,0)');
+            beamGrad.addColorStop(1, rColor);
+            ctx.globalAlpha = 0.24 + pulse * 0.16;
+            ctx.fillStyle = beamGrad;
+            ctx.fillRect(cx - beamW / 2, groundY - beamH, beamW, beamH);
+          }
+
+          // Ground shadow + glowing rarity ring
+          ctx.globalAlpha = 0.4;
+          ctx.fillStyle = '#000000';
+          ctx.beginPath();
+          ctx.ellipse(cx, groundY + 1, 11, 4.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.globalAlpha = 0.55 + pulse * 0.35;
+          ctx.strokeStyle = rColor;
+          ctx.lineWidth = hasBeam ? 2.0 : 1.5;
+          ctx.beginPath();
+          ctx.ellipse(cx, groundY, 12 + pulse * 1.5, 5.2 + pulse * 0.6, 0, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Bobbing item sprite (blinks subtly during final 10s before 60s despawn)
+          const remMs = Math.max(0, GROUND_LOOT_DESPAWN_MS - (Date.now() - (drop.droppedAt || Date.now())));
+          const expiringSoon = remMs <= 10_000;
+          const blinkAlpha = expiringSoon ? 0.35 + 0.65 * Math.abs(Math.sin(time * 9.5)) : 1;
+          ctx.globalAlpha = blinkAlpha;
+          const sp = getSpriteCanvas(tpl.spriteKey);
+          ctx.drawImage(sp, cx - 13, groundY - 25 + bobY, 26, 26);
+
+          // Stack quantity badge
+          if (drop.item.quantity > 1) {
+            ctx.font = 'bold 9px "JetBrains Mono", monospace';
+            ctx.textAlign = 'right';
+            ctx.fillStyle = 'rgba(13, 11, 9, 0.88)';
+            ctx.fillRect(cx + 2, groundY - 10 + bobY, 15, 10);
+            ctx.fillStyle = '#fde68a';
+            ctx.fillText(`x${drop.item.quantity}`, cx + 16, groundY - 2 + bobY);
+          }
+
+          // Final 10s despawn timer badge
+          if (expiringSoon) {
+            ctx.globalAlpha = 0.95;
+            const remSec = Math.max(1, Math.ceil(remMs / 1000));
+            ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = 'rgba(13, 11, 9, 0.85)';
+            ctx.fillRect(cx - 11, groundY - 36 + bobY * 0.5, 22, 10);
+            ctx.fillStyle = remSec <= 4 ? '#f87171' : '#fbbf24';
+            ctx.fillText(`${remSec}s`, cx, groundY - 28.5 + bobY * 0.5);
+          }
+
+          // Clean item name tag when nearby or hovered
+          if (showLabel) {
+            ctx.globalAlpha = 1;
+            const qtySuffix = drop.item.quantity > 1 ? ` x${drop.item.quantity}` : '';
+            const hint =
+              distToPlayer <= 2.2
+                ? canPickNow
+                  ? ' [Space]'
+                  : ' [Bag Full]'
+                : '';
+            const label = `${drop.item.name}${qtySuffix}${hint}`;
+            ctx.font = '700 9.5px "Plus Jakarta Sans", sans-serif';
+            ctx.textAlign = 'center';
+            const tw = ctx.measureText(label).width + 10;
+            const bx = cx - tw / 2;
+            const by = groundY - (expiringSoon ? 48 : 39) + bobY * 0.5;
+            ctx.fillStyle = 'rgba(13, 11, 9, 0.88)';
+            ctx.fillRect(bx, by, tw, 14);
+            ctx.strokeStyle = distToPlayer <= 2.2 && !canPickNow ? '#f87171' : rColor;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(bx, by, tw, 14);
+            ctx.fillStyle = distToPlayer <= 2.2 && !canPickNow ? '#fca5a5' : rColor;
+            ctx.fillText(label, cx, by + 10.5);
+          }
+          ctx.restore();
+        },
+      });
+    });
+  }
+
   // Chests
   region.chests.forEach((c) => {
     if (!isTitleBackdrop && !region.explored[c.y]?.[c.x]) return;
@@ -1121,9 +1244,38 @@ export function renderHD2DWorld(
     });
   });
 
-  // Player Billboard (Grounded Breathing + Smooth Step Glide + Unique Per-Job Idle!)
+  // Dash Afterimages (crisp fading speed silhouettes behind player during Dash!)
+  if (!isTitleBackdrop && rc.rtDashAfterimages && rc.rtDashAfterimages.length > 0) {
+    const heroSp = getSpriteCanvas(getPlayerHeroSpriteKey(player));
+    const nowMs = performance.now();
+    for (const img of rc.rtDashAfterimages) {
+      const rem = 1 - Math.max(0, nowMs - img.createdAt) / Math.max(1, img.durationMs);
+      if (rem <= 0) continue;
+      const alpha = Math.max(0, Math.min(1, rem)) * 0.45;
+      queue.push({
+        sortY: img.y + 0.65,
+        draw: () => {
+          const ax = img.x * TILE_W + TILE_W / 2;
+          const ay = img.y * TILE_H + TILE_H - 5;
+          const fSign = img.facing === 'left' ? -1 : 1;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.filter = 'brightness(1.5) saturate(1.4)';
+          ctx.translate(ax, ay);
+          ctx.scale(fSign, 1);
+          ctx.drawImage(heroSp, -21, -46, 42, 46);
+          ctx.restore();
+        },
+      });
+    }
+  }
+
+  // Player Billboard (Grounded Breathing + Smooth Step Glide + Unique Per-Job Idle + Tier 2/3 Visual Evolution!)
   if (!isTitleBackdrop) {
     if (player.hitFlash > 0) player.hitFlash = Math.max(0, player.hitFlash - dt * 5);
+    const heroSpriteKey = getPlayerHeroSpriteKey(player);
+    const curJd = player.jobData?.[player.activeJob];
+    const activeTier = curJd?.tier3BranchId ? 3 : curJd?.tier2BranchId ? 2 : 1;
     queue.push({
       sortY: pVisY + 0.72,
       draw: () => {
@@ -1134,23 +1286,44 @@ export function renderHD2DWorld(
         const isStealth = hasStatus(player.statuses, 'stealth');
         const hasShield = hasStatus(player.statuses, 'shield');
         const isFrozen = hasStatus(player.statuses, 'freeze');
+        const isDashing = (player.dashTimer || 0) > 0.01;
         const facingSign: 1 | -1 = player.facing === 'left' ? -1 : 1;
-        const idle = computeIdleTransform('job', `job_${player.activeJob}`, time, 7, { frozen: isFrozen });
+        const idle = computeIdleTransform('job', heroSpriteKey, time, 7, { frozen: isFrozen });
         const walkHop = stepDistRemaining > 0.02 ? Math.sin(Math.min(1, stepDistRemaining) * Math.PI) * -4.5 : 0;
 
-        // Player tactical ring
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.7)';
-        ctx.lineWidth = 1.5;
+        // Player tactical ring (enhanced prestige aura for Tier 2 & Tier 3 jobs!)
+        ctx.strokeStyle = isDashing
+          ? 'rgba(56, 189, 248, 0.95)'
+          : activeTier >= 3
+          ? 'rgba(254, 240, 138, 0.92)'
+          : activeTier === 2
+          ? 'rgba(251, 146, 60, 0.85)'
+          : 'rgba(251, 191, 36, 0.7)';
+        ctx.lineWidth = activeTier >= 2 ? 2 : 1.5;
         ctx.beginPath();
-        ctx.ellipse(cx, footY, 16, 7, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, footY, activeTier >= 2 ? 18 : 16, activeTier >= 2 ? 8 : 7, 0, 0, Math.PI * 2);
         ctx.stroke();
+
+        if (activeTier >= 2) {
+          const auraPulse = 0.25 + 0.18 * Math.sin(time * 4.2);
+          ctx.strokeStyle =
+            activeTier >= 3
+              ? `rgba(253, 224, 71, ${auraPulse + 0.25})`
+              : `rgba(251, 191, 36, ${auraPulse + 0.15})`;
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.ellipse(cx, footY, 22, 9.5, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
 
         ctx.fillStyle = 'rgba(0,0,0,0.4)';
         ctx.beginPath();
         ctx.ellipse(cx + lightInfo.shadowSkew * 6, footY, 14 * idle.shadowScaleX, 6, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        const sp = getSpriteCanvas(`job_${player.activeJob}`);
+        const sp = getSpriteCanvas(heroSpriteKey);
         const w = 42;
         const h = 46;
 
@@ -1217,12 +1390,76 @@ export function renderHD2DWorld(
           drawIdleQuirkVfx(ctx, idle, drawCx, drawFootY, w, h, facingSign);
         }
 
+        // Active Shield Barrier Dome & Orbiting Guard Glints (Aegis Bash / Iron Riposte / Shield skills)
         if (hasShield) {
-          ctx.strokeStyle = 'rgba(96, 165, 250, 0.85)';
-          ctx.lineWidth = 2;
+          const shPulse = 0.72 + 0.25 * Math.sin(time * 5.2);
+          const shY = py + TILE_H - 24;
+          ctx.save();
+          ctx.fillStyle = `rgba(96, 165, 250, ${0.14 * shPulse})`;
           ctx.beginPath();
-          ctx.arc(cx, py + TILE_H - 24, 21, 0, Math.PI * 2);
+          ctx.arc(cx, shY, 22, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = `rgba(125, 211, 252, ${0.88 * shPulse})`;
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(cx, shY, 22, 0, Math.PI * 2);
           ctx.stroke();
+          // Orbiting shield crest sparks
+          for (let si = 0; si < 3; si++) {
+            const sa = time * 2.8 + (si * Math.PI * 2) / 3;
+            const sx = cx + Math.cos(sa) * 22;
+            const sy = shY + Math.sin(sa) * 22;
+            ctx.fillStyle = '#e0f2fe';
+            ctx.beginPath();
+            ctx.arc(sx, sy, 2.3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        // Active Defense Buff Aura (Iron Riposte / Tessen Gale Parry / Guard Buffs)
+        if (hasStatus(player.statuses, 'buff_def')) {
+          const defY = py + TILE_H - 22;
+          const rot = time * 2.4;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.92)';
+          ctx.lineWidth = 2.6;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.arc(cx, defY, 18.5, rot - 0.55, rot + 0.55);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(cx, defY, 18.5, rot + Math.PI - 0.55, rot + Math.PI + 0.55);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Active Offensive / Magic / Agility Buff Rising Aura Sparks
+        const hasOffBuff = hasStatus(player.statuses, 'buff_str') || hasStatus(player.statuses, 'rage') || hasStatus(player.statuses, 'taunt');
+        const hasMagBuff = hasStatus(player.statuses, 'buff_int');
+        const hasAgiBuff = hasStatus(player.statuses, 'buff_agi');
+        if (hasOffBuff || hasMagBuff || hasAgiBuff) {
+          const auraColor = hasOffBuff
+            ? 'rgba(251, 146, 60, 0.85)'
+            : hasMagBuff
+            ? 'rgba(192, 132, 252, 0.85)'
+            : 'rgba(74, 222, 128, 0.85)';
+          ctx.save();
+          ctx.strokeStyle = auraColor;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.ellipse(cx, footY, 19.5, 8.5, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = auraColor;
+          for (let bi = 0; bi < 4; bi++) {
+            const prog = (time * 1.35 + bi * 0.25) % 1;
+            const ang = bi * 1.57 + time * 1.8;
+            const bx = cx + Math.cos(ang) * 14;
+            const by = footY - 4 - prog * 34;
+            ctx.globalAlpha = Math.sin(prog * Math.PI) * 0.9;
+            ctx.fillRect(bx - 1.5, by - 1.5, 3, 3);
+          }
+          ctx.restore();
         }
       },
     });
@@ -1647,11 +1884,11 @@ export function renderHD2DWorld(
   const now = performance.now();
   if (!isTitleBackdrop && rc.rtSlashArcs.length > 0) {
     rc.rtSlashArcs.forEach((arc) => {
-      const t = Math.min(1, (now - arc.createdAt) / Math.max(1, arc.durationMs));
+      const t = Math.max(0, Math.min(1, (now - arc.createdAt) / Math.max(1, arc.durationMs)));
       const acx = arc.x * TILE_W + TILE_W / 2;
       const acy = arc.y * TILE_H + TILE_H / 2 - 10;
-      const rPx = arc.radius * TILE_W * (arc.fullCircle ? 0.45 + t * 0.62 : 0.72 + t * 0.34);
-      const rPy = arc.fullCircle ? arc.radius * TILE_H * (0.45 + t * 0.62) : rPx * 0.78;
+      const rPx = Math.max(1, arc.radius * TILE_W * (arc.fullCircle ? 0.45 + t * 0.62 : 0.72 + t * 0.34));
+      const rPy = Math.max(1, arc.fullCircle ? arc.radius * TILE_H * (0.45 + t * 0.62) : rPx * 0.78);
       ctx.save();
       ctx.globalAlpha = Math.max(0, 1 - t);
       ctx.strokeStyle = arc.color;
@@ -1735,15 +1972,28 @@ export function renderHD2DWorld(
           ctx.stroke();
         }
       } else if (style === 'dagger') {
-        ctx.rotate(ang + proj.life * 18);
-        ctx.fillStyle = '#e2e8f0';
+        // Luminous streak trail so fast thrown daggers/tantos are unmistakably visible
+        ctx.save();
+        ctx.rotate(ang);
         ctx.strokeStyle = proj.color;
-        ctx.lineWidth = 1.5;
+        ctx.globalAlpha = 0.65;
+        ctx.lineWidth = 3.2;
+        ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.moveTo(10 * sz, 0);
-        ctx.lineTo(-2 * sz, -3.5 * sz);
-        ctx.lineTo(-6 * sz, 0);
-        ctx.lineTo(-2 * sz, 3.5 * sz);
+        ctx.moveTo(-18 * sz, 0);
+        ctx.lineTo(0, 0);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.rotate(ang + proj.life * 20);
+        ctx.fillStyle = '#f8fafc';
+        ctx.strokeStyle = proj.color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(11 * sz, 0);
+        ctx.lineTo(-2 * sz, -4 * sz);
+        ctx.lineTo(-7 * sz, 0);
+        ctx.lineTo(-2 * sz, 4 * sz);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
@@ -1800,12 +2050,25 @@ export function renderHD2DWorld(
         ctx.fillStyle = '#fde68a';
         ctx.fillRect(-2.2, -8 * sz, 4.4, 3.5);
       } else if (style === 'coin') {
-        ctx.rotate(proj.life * 16);
-        ctx.fillStyle = '#facc15';
-        ctx.strokeStyle = '#b45309';
-        ctx.lineWidth = 1.6;
+        // Golden sparkle wake trail for Gilded Volley coins
+        ctx.save();
+        ctx.rotate(ang);
+        ctx.strokeStyle = '#facc15';
+        ctx.globalAlpha = 0.62;
+        ctx.lineWidth = 2.8;
+        ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.ellipse(0, 0, 5.5 * sz, 3.8 * sz, 0, 0, Math.PI * 2);
+        ctx.moveTo(-15 * sz, 0);
+        ctx.lineTo(0, 0);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.rotate(proj.life * 16);
+        ctx.fillStyle = '#fde047';
+        ctx.strokeStyle = '#b45309';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 6.2 * sz, 4.4 * sz, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       } else if (style === 'fireball' || style === 'dark_orb' || style === 'holy_orb' || style === 'venom_spit') {

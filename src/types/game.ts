@@ -10,7 +10,8 @@ export type JobId =
   | 'alchemist'
   | 'necromancer'
   | 'blacksmith'
-  | 'bard';
+  | 'bard'
+  | 'ronin';
 
 export type WeaponHandedness = '1H' | '2H';
 
@@ -641,6 +642,7 @@ export interface AllyEntity {
   statuses: ActiveStatus[];
   skillCooldowns?: Record<string, number>;
   attackCd?: number;
+  skillCd?: number;
   hitFlash: number;
 }
 
@@ -731,6 +733,16 @@ export interface GroundTrap {
   triggered: boolean;
 }
 
+export interface GroundLootEntity {
+  id: string;
+  x: number;
+  y: number;
+  item: ItemInstance;
+  droppedAt: number;
+  pickupDelayUntil?: number;
+  source?: 'mob' | 'chest' | 'player' | 'gather' | 'quest';
+}
+
 export interface RegionState {
   id: RegionId;
   name: string;
@@ -764,6 +776,7 @@ export interface RegionState {
   monsters: MonsterEntity[];
   npcs: NpcEntity[];
   traps: GroundTrap[];
+  groundDrops?: GroundLootEntity[];
   spawnTable: string[];
   bossTemplateId?: string;
   bossRespawnAt?: number; // Unix ms timestamp when a defeated overworld map boss will respawn at a random tile
@@ -856,9 +869,28 @@ export interface PlayerState {
   chestsOpened: number;
   hitFlash: number;
   attackCd?: number;
+  subWeaponCd?: number;
+  subWeaponMaxCd?: number;
+  potionCd?: number;
+  potionMaxCd?: number;
+  throwableCd?: number;
+  throwableMaxCd?: number;
+  dashCharges?: number;
+  dashRegenAccum?: number;
+  dashTimer?: number;
+  dashVx?: number;
+  dashVy?: number;
+  autoPotion?: AutoPotionSettings;
   lastCombatAt?: number; // performance.now() or Date.now() timestamp of last combat hit dealt/received
   portalCooldownUntil?: number;
   townIntroSeen?: boolean;
+}
+
+export interface AutoPotionSettings {
+  hpEnabled: boolean;
+  hpThresholdPct: number; // 15..85%
+  mpEnabled: boolean;
+  mpThresholdPct: number; // 15..85%
 }
 
 export interface LevelUpBannerEvent {

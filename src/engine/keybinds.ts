@@ -5,6 +5,7 @@ export type OverworldAction =
   | 'moveDown'
   | 'moveLeft'
   | 'moveRight'
+  | 'dash'
   | 'interact'
   | 'rest'
   | 'openCharacter'
@@ -44,6 +45,7 @@ export const DEFAULT_KEYBINDS: KeybindConfig = {
     moveDown: 'KeyS',
     moveLeft: 'KeyA',
     moveRight: 'KeyD',
+    dash: 'ShiftLeft',
     interact: 'Space',
     rest: 'KeyR',
     openCharacter: 'KeyC',
@@ -77,6 +79,7 @@ export const OVERWORLD_ACTION_META: { action: OverworldAction; label: string; gr
   { action: 'moveDown', label: 'Move Down', group: 'Movement' },
   { action: 'moveLeft', label: 'Move Left', group: 'Movement' },
   { action: 'moveRight', label: 'Move Right', group: 'Movement' },
+  { action: 'dash', label: 'Dash / Evade', group: 'Movement' },
   { action: 'interact', label: 'Interact (NPC / Chest / Mine / Harvest)', group: 'Field Actions' },
   { action: 'rest', label: 'Campfire Rest', group: 'Field Actions' },
   { action: 'openCharacter', label: 'Character Stats', group: 'Menus' },
