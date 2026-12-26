@@ -87,6 +87,7 @@ export interface MultiplayerCallbacks {
 
 const GLOBAL_MQTT_BROKERS = [
   'wss://broker.emqx.io:8084/mqtt',
+  'wss://mqtt-dashboard.com:8884/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
 ];
 const REALM_TOPIC_PREFIX = 'arthelgard_valdris_v1/realm/public';
@@ -165,6 +166,7 @@ export class MultiplayerClient {
   private brokerIndex = 0;
   private globalBrokerFailures = 0;
   private fallbackToLocalServer = false;
+  private localBackendAvailable: boolean | null = null;
   private preferSse = false;
   private sessionToken: string | null = null;
   private callbacks: MultiplayerCallbacks;
@@ -392,9 +394,9 @@ export class MultiplayerClient {
           this.globalBrokerFailures += 1;
           this.brokerIndex = (this.brokerIndex + 1) % GLOBAL_MQTT_BROKERS.length;
           if (this.globalBrokerFailures >= GLOBAL_MQTT_BROKERS.length) {
-            // All public WSS brokers blocked on this network -> fall back to local Node backend if present
-            this.fallbackToLocalServer = true;
-            this.openLocalSocket();
+            this.globalBrokerFailures = 0;
+            // Only fall back to local /ws or /api/mp/stream if a real Node MP backend exists (never on Vercel!)
+            this.checkLocalBackendAndFallback();
             return;
           }
           // Try next global broker immediately
@@ -861,6 +863,28 @@ export class MultiplayerClient {
   // =========================================================================
   // FALLBACK TRANSPORT: Local Node.js Server (WS -> SSE) if Global WSS Blocked
   // =========================================================================
+  private async checkLocalBackendAndFallback() {
+    if (this.closedManually) return;
+    if (this.localBackendAvailable === null) {
+      try {
+        const res = await fetch('/api/multiplayer/status', { cache: 'no-store' });
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        this.localBackendAvailable = res.ok && ct.includes('application/json');
+      } catch {
+        this.localBackendAvailable = false;
+      }
+    }
+    if (this.closedManually) return;
+    if (this.localBackendAvailable) {
+      this.fallbackToLocalServer = true;
+      this.openLocalSocket();
+    } else {
+      // Static host (e.g. Vercel): never open /ws or /api/mp/stream; cleanly retry global WSS relay
+      this.fallbackToLocalServer = false;
+      this.scheduleReconnect();
+    }
+  }
+
   private openLocalSocket() {
     if (typeof window === 'undefined') return;
     this.closeTransports();
