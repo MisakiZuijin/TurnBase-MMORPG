@@ -112,11 +112,13 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
 
                 <div className="p-3 rounded-xl bg-stone-900/80 border border-stone-700/70 space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-emerald-300">Rest / Camp</span>
-                    <KeyBadge code={ow.rest} />
+                    <span className="text-xs font-bold text-emerald-300">Campfire &amp; Village Regen</span>
+                    <span className="px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/40 text-[10px] font-bold text-emerald-300">
+                      2.5x Passive
+                    </span>
                   </div>
                   <p className="text-[11px] text-stone-400 leading-relaxed">
-                    Recover HP, MP, and Stamina when no monsters are nearby. Safe villages restore vitals even faster.
+                    HP, MP, and Stamina recover automatically out of combat—and 2.5x faster beside Campfires or inside Valdris Village.
                   </p>
                 </div>
 

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ActiveModal,
   LevelUpBannerEvent,
+  MultiplayerChatMessage,
   MultiplayerInvite,
   MultiplayerPartyState,
   PlayerState,
@@ -38,6 +39,7 @@ import { renderMinimap } from '../engine/renderer';
 import { getPlayerHeroSpriteKey, getSpriteDataUrl } from '../engine/sprites';
 import { KeybindConfig, formatKeyCode } from '../engine/keybinds';
 import { getActiveWorldEventDef } from '../data/worldEvents';
+import { requestMobileLandscapeFullscreen } from '../hooks/useMobileLandscape';
 import {
   Backpack,
   BookOpen,
@@ -57,11 +59,14 @@ import {
   HeartPulse,
   HelpCircle,
   Map as MapIcon,
+  Maximize2,
   Menu,
+  MessageSquare,
   Moon,
   Pickaxe,
   Save,
   ScrollText,
+  Send,
   Settings,
   Shield,
   Skull,
@@ -94,6 +99,10 @@ interface HUDProps {
   mpRemotePlayers?: RemotePlayerState[];
   mpParty?: MultiplayerPartyState | null;
   mpIncomingInvites?: MultiplayerInvite[];
+  mpChatMessages?: MultiplayerChatMessage[];
+  chatInputOpen?: boolean;
+  onChatInputOpenChange?: (open: boolean) => void;
+  onSendChat?: (channel: 'region' | 'party', text: string) => void;
   onRespondPartyInvite?: (partyId: string, accept: boolean) => void;
   onToggleMute: () => void;
   onSave: () => void;
@@ -107,7 +116,7 @@ interface HUDProps {
   onSwapQuickSlots?: (fromIdx: number, toIdx: number) => void;
   onCancelTarget: () => void;
   onWaitTurn: () => void;
-  onRestCampfire: () => void;
+  isMobileTouch?: boolean;
 }
 
 type LogViewMode = 'closed' | 'compact' | 'expanded';
@@ -133,6 +142,10 @@ export const HUD: React.FC<HUDProps> = ({
   mpRemotePlayers = [],
   mpParty = null,
   mpIncomingInvites = [],
+  mpChatMessages = [],
+  chatInputOpen = false,
+  onChatInputOpenChange,
+  onSendChat,
   onRespondPartyInvite,
   onToggleMute,
   onSave,
@@ -146,12 +159,26 @@ export const HUD: React.FC<HUDProps> = ({
   onSwapQuickSlots,
   onCancelTarget,
   onWaitTurn,
-  onRestCampfire,
+  isMobileTouch = false,
 }) => {
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
-  const [minimapOpen, setMinimapOpen] = useState<boolean>(true);
+  const [minimapOpen, setMinimapOpen] = useState<boolean>(() => !isMobileTouch);
   const [logTab, setLogTab] = useState<'action' | 'world'>('action');
-  const [logMode, setLogMode] = useState<LogViewMode>('compact');
+  const [logMode, setLogMode] = useState<LogViewMode>(() => (isMobileTouch ? 'closed' : 'compact'));
+  const [chatFilter, setChatFilter] = useState<'all' | 'region' | 'party'>('all');
+  const [chatSendChannel, setChatSendChannel] = useState<'region' | 'party'>('region');
+  const [chatDraft, setChatDraft] = useState<string>('');
+  const [chatCollapsed, setChatCollapsed] = useState<boolean>(() => isMobileTouch);
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (isMobileTouch) {
+      setMinimapOpen(false);
+      setLogMode('closed');
+      setChatCollapsed(true);
+    }
+  }, [isMobileTouch]);
   const [quickEditMode, setQuickEditMode] = useState<boolean>(false);
   const [pickerSlotIdx, setPickerSlotIdx] = useState<number | null>(null);
   const [dragSlotIdx, setDragSlotIdx] = useState<number | null>(null);
@@ -220,9 +247,55 @@ export const HUD: React.FC<HUDProps> = ({
     }
   }, [region, player, player.x, player.y, world.turn, minimapOpen, mpRemotePlayers, mpParty]);
 
+  // Focus & expand HUD chat box automatically whenever Enter is pressed
+  useEffect(() => {
+    if (chatInputOpen) {
+      setChatCollapsed(false);
+      window.requestAnimationFrame(() => {
+        chatInputRef.current?.focus();
+      });
+    }
+  }, [chatInputOpen]);
+
+  // Auto-scroll live HUD chat feed to newest message
+  useEffect(() => {
+    if (chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
+  }, [mpChatMessages.length, chatFilter, chatCollapsed]);
+
+  const visibleChatMessages = mpChatMessages.filter((m) => {
+    if (chatFilter === 'all') return true;
+    if (chatFilter === 'party') return m.channel === 'party' || m.channel === 'system';
+    return m.channel === 'region' || m.channel === 'system';
+  });
+
+  const handleSubmitHudChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    let text = chatDraft.trim();
+    if (!text) {
+      chatInputRef.current?.blur();
+      onChatInputOpenChange?.(false);
+      return;
+    }
+    let targetChannel: 'region' | 'party' = chatSendChannel;
+    if (text.toLowerCase().startsWith('/p ')) {
+      targetChannel = 'party';
+      text = text.slice(3).trim();
+    } else if (text.toLowerCase().startsWith('/g ')) {
+      targetChannel = 'region';
+      text = text.slice(3).trim();
+    }
+    if (text) {
+      onSendChat?.(targetChannel, text);
+    }
+    setChatDraft('');
+    chatInputRef.current?.blur();
+    onChatInputOpenChange?.(false);
+  };
+
   const timeStr = `${String(world.hour).padStart(2, '0')}:${String(world.minute).padStart(2, '0')}:${String(world.second || 0).padStart(2, '0')}`;
   const regenState = getPlayerRegenState(player, region);
-  const isNearCampfire = regenState.nearCampfire;
 
   const isOneTileAway = (x: number, y: number) =>
     Math.hypot(x - player.x, y - player.y) <= 1.75;
@@ -322,35 +395,46 @@ export const HUD: React.FC<HUDProps> = ({
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
       {/* === LEFT RAIL: Clean Hero Vitals + Hide/Show Menu + Vertical Quick Items & Actions === */}
-      <div className="fixed top-2 left-2 flex flex-col items-start gap-1.5 max-w-[234px]">
+      <div
+        className={`fixed top-2 flex flex-col items-start gap-1 ${
+          isMobileTouch ? 'max-w-[178px]' : 'left-2 gap-1.5 max-w-[234px]'
+        }`}
+        style={isMobileTouch ? { left: 'max(0.5rem, env(safe-area-inset-left))' } : undefined}
+      >
         {/* 1. Legible Hero Vitals Card */}
-        <div className="pointer-events-auto w-[222px] bg-[#120e0b]/92 backdrop-blur-[2px] border border-[#4a3927] rounded-md px-2.5 py-2 shadow-lg space-y-1.5">
+        <div
+          className={`pointer-events-auto bg-[#120e0b]/92 backdrop-blur-[2px] border border-[#4a3927] rounded-md shadow-lg ${
+            isMobileTouch ? 'w-[172px] px-2 py-1.5 space-y-1' : 'w-[222px] px-2.5 py-2 space-y-1.5'
+          }`}
+        >
           {/* Single-row clean identity */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               onClick={() => onOpenModal('character')}
               title={`Character Stats (${formatKeyCode(ow.openCharacter)})`}
-              className="w-8 h-9 bg-[#1b1510] border border-[#523f2a] hover:border-[#d4a24c] rounded flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+              className={`${
+                isMobileTouch ? 'w-7 h-7' : 'w-8 h-9'
+              } bg-[#1b1510] border border-[#523f2a] hover:border-[#d4a24c] rounded flex items-center justify-center shrink-0 cursor-pointer transition-colors`}
             >
               <img
                 src={getSpriteDataUrl(getPlayerHeroSpriteKey(player))}
                 alt={player.name}
-                className="w-6 h-7 pixelated"
+                className={isMobileTouch ? 'w-5 h-6 pixelated' : 'w-6 h-7 pixelated'}
               />
             </button>
             <div className="min-w-0 flex-1 leading-tight">
               <div className="flex items-center justify-between gap-1">
-                <span className="font-display font-bold text-xs text-[#f7ebd4] truncate">
+                <span className={`font-display font-bold ${isMobileTouch ? 'text-[11px]' : 'text-xs'} text-[#f7ebd4] truncate`}>
                   {player.name}
                 </span>
                 <span
                   title="Global Main Level (never resets when switching Jobs)"
-                  className="font-mono-num text-[10px] font-bold text-amber-300 shrink-0"
+                  className="font-mono-num text-[9.5px] font-bold text-amber-300 shrink-0"
                 >
                   MLv.{player.mainLevel || player.baseLevel}
                 </span>
               </div>
-              <div className="text-[10.5px] text-[#d4a24c] truncate mt-0.5">
+              <div className={`${isMobileTouch ? 'text-[9.5px]' : 'text-[10.5px]'} text-[#d4a24c] truncate mt-0.5`}>
                 {job.name}{' '}
                 <span className="font-mono-num text-[#a69378]">
                   Lv.{player.baseLevel} · J{jobProg.level}
@@ -409,43 +493,45 @@ export const HUD: React.FC<HUDProps> = ({
             </div>
           </div>
 
-          {/* Live Out-of-Combat Regen / Campfire 2.5x + Auto-Potion Indicator */}
-          <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-[#292017] text-[9px] font-mono-num">
-            <span className="flex items-center gap-1 truncate">
-              <HeartPulse
-                className={`w-2.5 h-2.5 shrink-0 ${
-                  regenState.inCombat
-                    ? 'text-rose-400'
-                    : regenState.campfireBoost
-                      ? 'text-amber-300'
-                      : 'text-emerald-400'
+          {/* Live Out-of-Combat Regen / Campfire 2.5x + Auto-Potion Indicator (Desktop full view) */}
+          {!isMobileTouch && (
+            <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-[#292017] text-[9px] font-mono-num">
+              <span className="flex items-center gap-1 truncate">
+                <HeartPulse
+                  className={`w-2.5 h-2.5 shrink-0 ${
+                    regenState.inCombat
+                      ? 'text-rose-400'
+                      : regenState.campfireBoost
+                        ? 'text-amber-300'
+                        : 'text-emerald-400'
+                  }`}
+                />
+                {regenState.inCombat ? (
+                  <span className="text-rose-300 truncate">
+                    Combat · {regenState.remainingSec.toFixed(1)}s
+                  </span>
+                ) : regenState.campfireBoost ? (
+                  <span className="text-amber-300 font-bold truncate">Campfire 2.5x</span>
+                ) : (
+                  <span className="text-emerald-300 truncate">Regen Active</span>
+                )}
+              </span>
+              <button
+                onClick={() => onOpenModal('settings')}
+                title={`Auto-Potion Settings (HP: ${player.autoPotion?.hpEnabled ? `${player.autoPotion.hpThresholdPct}%` : 'OFF'} · MP: ${player.autoPotion?.mpEnabled ? `${player.autoPotion.mpThresholdPct}%` : 'OFF'} · Cure: ${player.autoPotion?.cureEnabled !== false ? 'ON' : 'OFF'})`}
+                className={`px-1 py-px rounded border text-[8px] font-bold shrink-0 cursor-pointer transition-colors ${
+                  player.autoPotion?.hpEnabled || player.autoPotion?.mpEnabled || player.autoPotion?.cureEnabled !== false
+                    ? 'border-emerald-600/60 bg-emerald-950/50 text-emerald-300 hover:border-emerald-400'
+                    : 'border-[#33271b] bg-[#16110c] text-[#7c6b54] hover:text-[#cbbba0]'
                 }`}
-              />
-              {regenState.inCombat ? (
-                <span className="text-rose-300 truncate">
-                  Combat · {regenState.remainingSec.toFixed(1)}s
-                </span>
-              ) : regenState.campfireBoost ? (
-                <span className="text-amber-300 font-bold truncate">Campfire 2.5x</span>
-              ) : (
-                <span className="text-emerald-300 truncate">Regen Active</span>
-              )}
-            </span>
-            <button
-              onClick={() => onOpenModal('settings')}
-              title={`Auto-Potion Settings (HP: ${player.autoPotion?.hpEnabled ? `${player.autoPotion.hpThresholdPct}%` : 'OFF'} · MP: ${player.autoPotion?.mpEnabled ? `${player.autoPotion.mpThresholdPct}%` : 'OFF'} · Cure: ${player.autoPotion?.cureEnabled !== false ? 'ON' : 'OFF'})`}
-              className={`px-1 py-px rounded border text-[8px] font-bold shrink-0 cursor-pointer transition-colors ${
-                player.autoPotion?.hpEnabled || player.autoPotion?.mpEnabled || player.autoPotion?.cureEnabled !== false
-                  ? 'border-emerald-600/60 bg-emerald-950/50 text-emerald-300 hover:border-emerald-400'
-                  : 'border-[#33271b] bg-[#16110c] text-[#7c6b54] hover:text-[#cbbba0]'
-              }`}
-            >
-              {player.autoPotion?.hpEnabled || player.autoPotion?.mpEnabled || player.autoPotion?.cureEnabled !== false ? 'AUTO POT' : 'POT OFF'}
-            </button>
-          </div>
+              >
+                {player.autoPotion?.hpEnabled || player.autoPotion?.mpEnabled || player.autoPotion?.cureEnabled !== false ? 'AUTO POT' : 'POT OFF'}
+              </button>
+            </div>
+          )}
 
-          {/* Non-clickable Shift Dash Charge Indicator */}
-          {(() => {
+          {/* Non-clickable Shift Dash Charge Indicator (Desktop only; Mobile shows charges directly on Dash button) */}
+          {!isMobileTouch && (() => {
             const maxDash = JOB_MAX_DASH_CHARGES[player.activeJob] || 1;
             const charges = player.dashCharges ?? maxDash;
             const dashRegenSec = calcDashRegenSec(derived.speed);
@@ -683,7 +769,8 @@ export const HUD: React.FC<HUDProps> = ({
           )}
         </div>
 
-        {/* 3. Vertical Quick-Use Items + Context Actions (Left Side, Stacked Downward) */}
+        {/* 3. Vertical Quick-Use Items + Context Actions (Desktop Left Side; Mobile uses bottom-left/right thumb clusters) */}
+        {!isMobileTouch && (
         <div className="relative pointer-events-auto flex flex-col items-center gap-1 bg-[#120e0b]/86 backdrop-blur-[2px] border border-[#463625] rounded p-1 shadow-md">
           {player.quickSlots.map((tplId, idx) => {
             const tpl = tplId ? ITEM_TEMPLATES[tplId] : null;
@@ -943,29 +1030,16 @@ export const HUD: React.FC<HUDProps> = ({
               {nearbyInteractLabel}
             </span>
           </button>
-
-          {/* Camp / Rest */}
-          <button
-            onClick={onRestCampfire}
-            title={
-              isNearCampfire
-                ? `Rest / Cook at Campfire (${formatKeyCode(ow.rest)})`
-                : 'Move near a Campfire or Village to rest'
-            }
-            className={`w-9 py-1 rounded border flex flex-col items-center justify-center cursor-pointer transition-colors ${
-              isNearCampfire
-                ? 'border-amber-600/80 bg-[#2b1d10] hover:bg-[#3a2715] text-amber-200'
-                : 'border-[#33271b] bg-[#14100c] text-[#7a6955]'
-            }`}
-          >
-            <Flame className="w-3.5 h-3.5 text-orange-400" />
-            <span className="text-[8px] font-medium leading-none mt-0.5">Camp</span>
-          </button>
         </div>
+        )}
       </div>
 
       {/* === TOP-CENTER: Slim Region Header / Level-Up Banner / Targeting Prompt === */}
-      <div className="fixed top-2 left-1/2 -translate-x-1/2 flex flex-col items-center max-w-[min(420px,calc(100vw-460px))] w-full px-1">
+      <div
+        className={`fixed top-2 left-1/2 -translate-x-1/2 flex flex-col items-center w-full px-1 ${
+          isMobileTouch ? 'max-w-[min(320px,calc(100vw-360px))]' : 'max-w-[min(420px,calc(100vw-460px))]'
+        }`}
+      >
         {levelUpBanner ? (
           <div className="pointer-events-none flex flex-col items-center animate-bounce">
             <div
@@ -1000,14 +1074,18 @@ export const HUD: React.FC<HUDProps> = ({
             </button>
           </div>
         ) : (
-          <div className="pointer-events-auto bg-[#120e0b]/84 backdrop-blur-[2px] border border-[#463625] rounded px-3 py-1 shadow-md text-center">
-            <div className="flex items-center justify-center gap-1.5 flex-wrap text-[11px] leading-tight">
-              <span className="font-display font-bold text-xs text-[#f7ebd4]">
+          <div
+            className={`pointer-events-auto bg-[#120e0b]/84 backdrop-blur-[2px] border border-[#463625] rounded shadow-md text-center ${
+              isMobileTouch ? 'px-2 py-0.5' : 'px-3 py-1'
+            }`}
+          >
+            <div className={`flex items-center justify-center gap-1 flex-wrap leading-tight ${isMobileTouch ? 'text-[10px]' : 'text-[11px] gap-1.5'}`}>
+              <span className={`font-display font-bold text-[#f7ebd4] ${isMobileTouch ? 'text-[10.5px]' : 'text-xs'}`}>
                 {region.name}
               </span>
               {region.dungeonFloor && region.dungeonMaxFloors && (
                 <span
-                  className={`text-[10px] font-mono-num font-bold ${
+                  className={`text-[9.5px] font-mono-num font-bold ${
                     region.dungeonFloor % 10 === 0 ? 'text-rose-300' : 'text-amber-300'
                   }`}
                 >
@@ -1015,15 +1093,17 @@ export const HUD: React.FC<HUDProps> = ({
                   {region.dungeonFloor % 10 === 0 ? ' BOSS' : ''}
                 </span>
               )}
-              <span className={`text-[10px] font-semibold ${dangerColor}`}>
-                · {region.dangerLabel}
-              </span>
-              <span className="text-[10px] font-mono-num text-[#b8a58a]">
-                · D{world.day} {timeStr} ({getTimeOfDayLabel(world.hour)})
+              {!isMobileTouch && (
+                <span className={`text-[10px] font-semibold ${dangerColor}`}>
+                  · {region.dangerLabel}
+                </span>
+              )}
+              <span className="text-[9.5px] font-mono-num text-[#b8a58a]">
+                · D{world.day} {timeStr}{!isMobileTouch ? ` (${getTimeOfDayLabel(world.hour)})` : ''}
               </span>
               {!region.isSafeZone && player.baseLevel < region.minLevel && (
-                <span className="text-[10px] text-rose-400 font-bold">
-                  · Rec. Lv.{region.minLevel}+
+                <span className="text-[9.5px] text-rose-400 font-bold">
+                  · Lv.{region.minLevel}+
                 </span>
               )}
             </div>
@@ -1032,7 +1112,7 @@ export const HUD: React.FC<HUDProps> = ({
             <button
               onClick={() => setWorldEventOpen((v) => !v)}
               title="View Daily World Event Effects (resets at Midnight)"
-              className="mt-1 pt-0.5 border-t border-[#2c2117] w-full flex items-center justify-center gap-1.5 text-[10px] hover:brightness-125 transition-all cursor-pointer"
+              className="mt-0.5 pt-0.5 border-t border-[#2c2117] w-full flex items-center justify-center gap-1 text-[9.5px] hover:brightness-125 transition-all cursor-pointer"
             >
               {renderWorldEventIcon('w-3 h-3 shrink-0')}
               <span
@@ -1041,9 +1121,11 @@ export const HUD: React.FC<HUDProps> = ({
               >
                 {activeWorldEvent.name}
               </span>
-              <span className="text-[#c8b99e] font-mono-num hidden sm:inline truncate">
-                · {activeWorldEvent.shortTag}
-              </span>
+              {!isMobileTouch && (
+                <span className="text-[#c8b99e] font-mono-num hidden sm:inline truncate">
+                  · {activeWorldEvent.shortTag}
+                </span>
+              )}
               <span className="text-[#8e7c64] font-mono-num shrink-0">
                 ({eventResetLabel})
               </span>
@@ -1054,7 +1136,7 @@ export const HUD: React.FC<HUDProps> = ({
               )}
             </button>
 
-            {trackedQuest && (
+            {trackedQuest && !isMobileTouch && (
               <button
                 onClick={() => onOpenModal('quests')}
                 title="Open Quest Journal (Q)"
@@ -1237,11 +1319,18 @@ export const HUD: React.FC<HUDProps> = ({
       </div>
 
       {/* === RIGHT RAIL: Consolidated Gold + Tools + Minimap + Minimizable Action Log === */}
-      <div className="fixed top-2 right-2 flex flex-col items-end gap-1.5">
+      <div
+        className={`fixed top-2 flex flex-col items-end ${isMobileTouch ? 'gap-1' : 'right-2 gap-1.5'}`}
+        style={isMobileTouch ? { right: 'max(0.5rem, env(safe-area-inset-right))' } : undefined}
+      >
         {/* Consolidated Gold, Utility & Panel Toggles */}
-        <div className="pointer-events-auto flex items-center gap-1 px-2 py-1 bg-[#120e0b]/90 backdrop-blur-[2px] border border-[#463625] rounded shadow-md text-[11px]">
-          <div className="flex items-center gap-1 pr-1 font-mono-num font-bold text-[#fbbf24] whitespace-nowrap">
-            <Coins className="w-3.5 h-3.5 text-amber-400" />
+        <div
+          className={`pointer-events-auto flex items-center gap-0.5 sm:gap-1 bg-[#120e0b]/90 backdrop-blur-[2px] border border-[#463625] rounded shadow-md text-[11px] ${
+            isMobileTouch ? 'px-1.5 py-0.5' : 'px-2 py-1'
+          }`}
+        >
+          <div className="flex items-center gap-1 pr-1 font-mono-num font-bold text-[#fbbf24] whitespace-nowrap text-[10.5px]">
+            <Coins className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-400" />
             <span>{player.gold}G</span>
           </div>
           <span className="w-px h-3.5 bg-[#3a2d1f]" />
@@ -1263,6 +1352,27 @@ export const HUD: React.FC<HUDProps> = ({
                 : mpOnlineCount}
             </span>
           </button>
+          {isMobileTouch && (
+            <button
+              onClick={() => {
+                if (chatInputOpen) {
+                  onChatInputOpenChange?.(false);
+                  setChatCollapsed(true);
+                } else {
+                  setChatCollapsed(false);
+                  onChatInputOpenChange?.(true);
+                }
+              }}
+              title="Toggle Global & Party Chat"
+              className={`p-1 rounded transition-colors cursor-pointer ${
+                chatInputOpen || !chatCollapsed
+                  ? 'text-sky-300 bg-[#172330]'
+                  : 'text-[#cbbba0] hover:bg-[#261d15] hover:text-sky-300'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+            </button>
+          )}
           <span className="w-px h-3.5 bg-[#3a2d1f]" />
           <button
             onClick={onSave}
@@ -1281,7 +1391,7 @@ export const HUD: React.FC<HUDProps> = ({
           <button
             onClick={() => setMinimapOpen((v) => !v)}
             title={minimapOpen ? 'Hide Minimap' : 'Show Minimap'}
-            className={`hidden md:flex p-1 rounded transition-colors cursor-pointer ${
+            className={`${isMobileTouch ? 'flex' : 'hidden md:flex'} p-1 rounded transition-colors cursor-pointer ${
               minimapOpen
                 ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
                 : 'text-[#9e8c72] hover:bg-[#261d15] hover:text-[#e5d5b7]'
@@ -1289,35 +1399,49 @@ export const HUD: React.FC<HUDProps> = ({
           >
             <MapIcon className="w-3.5 h-3.5" />
           </button>
-          <button
-            onClick={() => setLogMode((m) => (m === 'closed' ? 'expanded' : 'closed'))}
-            title={logMode === 'closed' ? 'Open Action Log' : 'Close Action Log'}
-            className={`hidden md:flex p-1 rounded transition-colors cursor-pointer ${
-              logMode !== 'closed'
-                ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
-                : 'text-[#9e8c72] hover:bg-[#261d15] hover:text-[#e5d5b7]'
-            }`}
-          >
-            <ScrollText className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => setControlsHelpOpen((v) => !v)}
-            title="Quick Controls & Tips"
-            className={`p-1 rounded transition-colors cursor-pointer ${
-              controlsHelpOpen
-                ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
-                : 'text-[#cbbba0] hover:bg-[#261d15] hover:text-amber-300'
-            }`}
-          >
-            <HelpCircle className="w-3.5 h-3.5" />
-          </button>
+          {!isMobileTouch && (
+            <button
+              onClick={() => setLogMode((m) => (m === 'closed' ? 'expanded' : 'closed'))}
+              title={logMode === 'closed' ? 'Open Action Log' : 'Close Action Log'}
+              className={`hidden md:flex p-1 rounded transition-colors cursor-pointer ${
+                logMode !== 'closed'
+                  ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
+                  : 'text-[#9e8c72] hover:bg-[#261d15] hover:text-[#e5d5b7]'
+              }`}
+            >
+              <ScrollText className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {isMobileTouch ? (
+            <button
+              onClick={() => {
+                void requestMobileLandscapeFullscreen();
+              }}
+              title="Fullscreen Landscape Mode"
+              className="p-1 rounded text-[#cbbba0] hover:bg-[#261d15] hover:text-amber-300 transition-colors cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+          ) : (
+            <button
+              onClick={() => setControlsHelpOpen((v) => !v)}
+              title="Quick Controls & Tips"
+              className={`p-1 rounded transition-colors cursor-pointer ${
+                controlsHelpOpen
+                  ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
+                  : 'text-[#cbbba0] hover:bg-[#261d15] hover:text-amber-300'
+              }`}
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             onClick={() => onOpenModal('settings')}
             title="Settings & Audio (Esc)"
-            className="flex items-center gap-1 pl-1.5 pr-2 py-0.5 rounded bg-[#231b13] hover:bg-[#31251a] border border-[#4c3a27] text-[#e8d9be] hover:text-[#fbbf24] transition-colors cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1 pl-1.5 pr-1.5 sm:pr-2 py-0.5 rounded bg-[#231b13] hover:bg-[#31251a] border border-[#4c3a27] text-[#e8d9be] hover:text-[#fbbf24] transition-colors cursor-pointer whitespace-nowrap"
           >
             <Settings className="w-3 h-3" />
-            <span className="hidden sm:inline font-medium text-[10px]">Settings</span>
+            {!isMobileTouch && <span className="hidden sm:inline font-medium text-[10px]">Settings</span>}
           </button>
         </div>
 
@@ -1345,7 +1469,9 @@ export const HUD: React.FC<HUDProps> = ({
               <span className="text-right text-cyan-300 font-semibold">{formatKeyCode(ow.dash || 'ShiftLeft')}</span>
               <span className="text-[#a89578]">Interact</span>
               <span className="text-right text-amber-300 font-semibold">{formatKeyCode(ow.interact)}</span>
-              <span className="text-[#a89578]">Party & Chat</span>
+              <span className="text-[#a89578]">Global / Party Chat</span>
+              <span className="text-right text-sky-300 font-semibold">ENTER</span>
+              <span className="text-[#a89578]">Party &amp; Roster</span>
               <span className="text-right text-emerald-300 font-semibold">P (or Click Player)</span>
               <span className="text-[#a89578]">Menus</span>
               <span className="text-right text-[#f7ebd4] font-semibold">C · I · J · K · Q · M</span>
@@ -1358,7 +1484,11 @@ export const HUD: React.FC<HUDProps> = ({
 
         {/* Compact Collapsible Minimap */}
         {minimapOpen && (
-          <div className="pointer-events-auto hidden md:block w-52 bg-[#120e0b]/88 backdrop-blur-[2px] border border-[#463625] rounded p-1.5 shadow-md">
+          <div
+            className={`pointer-events-auto ${
+              isMobileTouch ? 'block w-40' : 'hidden md:block w-52'
+            } bg-[#120e0b]/88 backdrop-blur-[2px] border border-[#463625] rounded p-1.5 shadow-md`}
+          >
             <div className="flex items-center justify-between text-[9px] text-[#b4a288] mb-1 px-0.5">
               <span className="font-mono-num">
                 ({Math.floor(player.x)},{Math.floor(player.y)}) · 12x
@@ -1369,7 +1499,7 @@ export const HUD: React.FC<HUDProps> = ({
                 className="flex items-center gap-1 text-amber-300 hover:text-amber-200 font-semibold cursor-pointer"
               >
                 <Compass className="w-2.5 h-2.5" />
-                <span>World ({formatKeyCode(ow.openWorldMap)})</span>
+                <span>World{!isMobileTouch ? ` (${formatKeyCode(ow.openWorldMap)})` : ''}</span>
               </button>
             </div>
             <div
@@ -1381,7 +1511,7 @@ export const HUD: React.FC<HUDProps> = ({
                 ref={minimapRef}
                 width={240}
                 height={84}
-                className="w-full h-[80px] rounded-sm border border-[#2d2319] group-hover:border-[#d4a24c] transition-colors pixelated"
+                className={`w-full ${isMobileTouch ? 'h-[58px]' : 'h-[80px]'} rounded-sm border border-[#2d2319] group-hover:border-[#d4a24c] transition-colors pixelated`}
               />
             </div>
             <div className="flex items-center justify-between text-[8px] text-[#8f7d64] mt-1 px-0.5">
@@ -1394,7 +1524,8 @@ export const HUD: React.FC<HUDProps> = ({
           </div>
         )}
 
-        {/* Merged & Minimizable Action Log / World News */}
+        {/* Merged & Minimizable Action Log / World News (Desktop) */}
+        {!isMobileTouch && (
         <div className="pointer-events-auto hidden md:flex justify-end">
           {logMode === 'closed' ? (
             <button
@@ -1489,9 +1620,211 @@ export const HUD: React.FC<HUDProps> = ({
             </div>
           )}
         </div>
+        )}
+
+        {/* Live Global & Party Chat Panel (Directly Underneath Action / World Log — Press Enter to Chat) */}
+        <div
+          className={`pointer-events-auto justify-end ${
+            chatInputOpen || (!chatCollapsed && isMobileTouch)
+              ? 'flex'
+              : isMobileTouch
+                ? 'hidden'
+                : 'hidden md:flex'
+          }`}
+        >
+          {chatCollapsed && !chatInputOpen ? (
+            <button
+              onClick={() => setChatCollapsed(false)}
+              title="Open Global & Party Chat (or press Enter)"
+              className="flex items-center gap-1.5 px-2 py-1 bg-[#120e0b]/88 hover:bg-[#1f1812] border border-[#463625] hover:border-sky-400/80 rounded text-[10px] font-semibold text-[#cfc0a8] hover:text-sky-200 shadow-md transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <MessageSquare className="w-3 h-3 text-sky-400" />
+              <span>Chat</span>
+              {mpChatMessages.length > 0 && (
+                <span className="font-mono-num text-[9px] text-amber-300">({mpChatMessages.length})</span>
+              )}
+            </button>
+          ) : (
+            <div
+              className={`${
+                isMobileTouch ? 'w-56' : 'w-52'
+              } bg-[#120e0b]/92 backdrop-blur-[2px] border rounded overflow-hidden shadow-md transition-colors ${
+                chatInputOpen
+                  ? chatSendChannel === 'party'
+                    ? 'border-emerald-400/85 shadow-emerald-950/60'
+                    : 'border-sky-400/85 shadow-sky-950/60'
+                  : 'border-[#463625]'
+              }`}
+            >
+              {/* Chat Header Tabs */}
+              <div className="flex items-center border-b border-[#30251a] text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setChatFilter('all')}
+                  className={`flex-1 py-1 font-semibold cursor-pointer transition-colors ${
+                    chatFilter === 'all' ? 'bg-[#261e16] text-[#f5e7ce]' : 'text-[#9a8870] hover:text-[#d8c8ae]'
+                  }`}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatFilter('region');
+                    setChatSendChannel('region');
+                  }}
+                  className={`flex-1 py-1 font-semibold cursor-pointer transition-colors ${
+                    chatFilter === 'region' ? 'bg-[#172330] text-sky-300' : 'text-[#9a8870] hover:text-sky-200'
+                  }`}
+                >
+                  Global
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatFilter('party');
+                    setChatSendChannel('party');
+                  }}
+                  className={`flex-1 py-1 font-semibold cursor-pointer transition-colors ${
+                    chatFilter === 'party' ? 'bg-[#10261e] text-emerald-300' : 'text-[#9a8870] hover:text-emerald-200'
+                  }`}
+                >
+                  Party
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatCollapsed(true);
+                    onChatInputOpenChange?.(false);
+                  }}
+                  title="Minimize Chat"
+                  className="px-1.5 py-1 text-[#9a8870] hover:text-rose-300 hover:bg-[#231b13] cursor-pointer border-l border-[#30251a]"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+
+              {/* Chat Message Feed */}
+              <div
+                ref={chatScrollRef}
+                className={`${isMobileTouch ? 'h-20' : 'h-28'} overflow-y-auto touch-scroll p-1.5 space-y-1 text-[10px] leading-snug`}
+              >
+                {visibleChatMessages.length === 0 ? (
+                  <div className="text-[#8a7962] italic text-[9.5px] px-0.5 pt-0.5">
+                    {isMobileTouch
+                      ? 'Tap Global or Party below to switch channel...'
+                      : (
+                        <>
+                          Press <span className="font-mono-num text-amber-300 font-semibold">Enter</span> to chat in Global{mpParty ? ' or Party' : ''}...
+                        </>
+                      )}
+                  </div>
+                ) : (
+                  visibleChatMessages.slice(-40).map((m) => (
+                    <div key={m.id} className="break-words">
+                      <span
+                        className={`font-bold mr-1 ${
+                          m.channel === 'party'
+                            ? 'text-emerald-400'
+                            : m.channel === 'system'
+                              ? 'text-amber-400'
+                              : 'text-sky-400'
+                        }`}
+                      >
+                        [{m.channel === 'party' ? 'Party' : m.channel === 'system' ? 'Sys' : 'Global'}]
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          m.channel === 'party'
+                            ? 'text-emerald-200'
+                            : m.channel === 'system'
+                              ? 'text-amber-200'
+                              : 'text-[#f4e6cc]'
+                        }`}
+                      >
+                        {m.senderName}:
+                      </span>{' '}
+                      <span className="text-[#dcd0bb]">{m.text}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Chat Input Bar (Activated via Enter or Click) */}
+              {chatInputOpen ? (
+                <form
+                  onSubmit={handleSubmitHudChat}
+                  className="flex items-center gap-1 p-1 border-t border-[#30251a] bg-[#0e0b08]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChatSendChannel((c) => (c === 'region' ? 'party' : 'region'));
+                      chatInputRef.current?.focus();
+                    }}
+                    title="Click or press Tab to switch Global / Party"
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 cursor-pointer transition-colors ${
+                      chatSendChannel === 'party'
+                        ? 'bg-emerald-700 hover:bg-emerald-600 text-emerald-50'
+                        : 'bg-sky-800 hover:bg-sky-700 text-sky-100'
+                    }`}
+                  >
+                    {chatSendChannel === 'party' ? 'Party' : 'Global'}
+                  </button>
+                  <input
+                    ref={chatInputRef}
+                    type="text"
+                    value={chatDraft}
+                    onChange={(e) => setChatDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        chatInputRef.current?.blur();
+                        onChatInputOpenChange?.(false);
+                      } else if (e.key === 'Tab') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setChatSendChannel((c) => (c === 'region' ? 'party' : 'region'));
+                      }
+                    }}
+                    maxLength={160}
+                    placeholder={
+                      chatSendChannel === 'party'
+                        ? mpParty
+                          ? 'Chat party...'
+                          : 'Party chat (join party P)...'
+                        : 'Chat global...'
+                    }
+                    className="min-w-0 flex-1 bg-transparent text-[10.5px] text-[#f7ebd4] placeholder-[#7c6b54] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    title="Send Message (Enter)"
+                    className="p-1 rounded bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] cursor-pointer shrink-0"
+                  >
+                    <Send className="w-2.5 h-2.5" />
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onChatInputOpenChange?.(true)}
+                  className="w-full flex items-center justify-between px-2 py-1 border-t border-[#30251a] bg-[#16110d] hover:bg-[#221a13] text-[9.5px] text-[#9a8870] hover:text-[#e8d8bc] cursor-pointer transition-colors"
+                >
+                  <span className="truncate">Press Enter to chat...</span>
+                  <span className="font-mono-num text-[8.5px] px-1 rounded bg-[#261e16] border border-[#463625] text-amber-300 shrink-0">
+                    ENTER
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* === ERGONOMIC REAL-TIME SKILL BAR + CONTEXT INTERACT PROMPT + INSTANT HOVER CARD === */}
+      {/* === ERGONOMIC REAL-TIME SKILL BAR + CONTEXT INTERACT PROMPT + INSTANT HOVER CARD (Desktop) === */}
+      {!isMobileTouch && (
       <div className="fixed bottom-9 sm:bottom-8 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-none z-10">
         {/* Instant Rich Hover Card for Skills, Sub-Weapon & Throwables */}
         {hoveredHotbar && (
@@ -1583,8 +1916,8 @@ export const HUD: React.FC<HUDProps> = ({
           </div>
         )}
 
-        {/* Context-Aware Floating Interact / Campfire Action Prompt (only when near an object & not hovering skill) */}
-        {!hoveredHotbar && (hasNearbyInteract || nearbyOpenedChest || nearbyDepletedRes || isNearCampfire) && (
+        {/* Context-Aware Floating Interact Prompt (only when near an object & not hovering skill) */}
+        {!hoveredHotbar && (hasNearbyInteract || nearbyOpenedChest || nearbyDepletedRes) && (
           <div className="pointer-events-auto flex items-center gap-1.5">
             {hasNearbyInteract && (
               <button
@@ -1619,16 +1952,6 @@ export const HUD: React.FC<HUDProps> = ({
               <div className="px-2.5 py-1 rounded bg-[#14100c]/90 border border-[#4a3926] text-[10.5px] font-mono-num text-[#cbbba0] shadow">
                 {nearbyDepletedRes.name} regrowing · +1 in {formatCountdownMmSs(nearbyDepletedCharges.nextChargeSec)}
               </div>
-            )}
-            {isNearCampfire && (
-              <button
-                onClick={onRestCampfire}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#23170d]/94 hover:bg-[#332112] border border-orange-500/70 text-xs text-orange-100 shadow-lg cursor-pointer transition-colors"
-              >
-                <Flame className="w-3.5 h-3.5 text-orange-400" />
-                <span className="font-semibold">Rest / Cook</span>
-                <span className="font-mono-num text-[10px] text-orange-300">({formatKeyCode(ow.rest)})</span>
-              </button>
             )}
           </div>
         )}
@@ -1806,52 +2129,64 @@ export const HUD: React.FC<HUDProps> = ({
           })}
         </div>
       </div>
+      )}
 
-      {/* === VERY BOTTOM EDGE: Dedicated Dual EXP Strip (Base EXP + Job EXP Separated) === */}
-      <div className="fixed bottom-1 left-2 right-2 pointer-events-auto">
-        <div className="bg-[#120e0b]/88 backdrop-blur-[2px] border border-[#463625] rounded px-2.5 py-1 shadow-md grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
-          {/* Base EXP Bar */}
-          <div
-            className="flex items-center gap-2 text-[10px]"
-            title={`Base EXP: ${player.baseExp} / ${nextBaseExp} (Base Lv.${player.baseLevel})`}
-          >
-            <span className="font-mono-num font-bold text-amber-300 whitespace-nowrap shrink-0">
-              BASE Lv.{player.baseLevel}
-              {player.baseLevel >= MAX_PLAYER_LEVEL ? ' MAX' : ''}
-            </span>
-            <div className="flex-1 h-1.5 bg-[#251d15] rounded-sm overflow-hidden">
-              <div
-                className="h-full bg-amber-400 transition-all duration-150"
-                style={{ width: `${baseExpPct}%` }}
-              />
-            </div>
-            <span className="font-mono-num text-[#d8c8ae] whitespace-nowrap shrink-0">
-              {player.baseLevel >= MAX_PLAYER_LEVEL
-                ? 'MAX'
-                : `${player.baseExp}/${nextBaseExp} (${Math.floor(baseExpPct)}%)`}
-            </span>
+      {/* === VERY BOTTOM EDGE: Dedicated Dual EXP Strip (Razor-thin on Mobile Landscape, Full labeled bar on Desktop) === */}
+      {isMobileTouch ? (
+        <div className="fixed bottom-0 left-0 right-0 pointer-events-none flex gap-0.5 bg-[#0b0806]/90 px-0.5 py-0.5">
+          <div className="flex-1 h-1 bg-[#251d15] rounded-sm overflow-hidden">
+            <div className="h-full bg-amber-400 transition-all duration-150" style={{ width: `${baseExpPct}%` }} />
           </div>
-
-          {/* Job EXP Bar */}
-          <div
-            className="flex items-center gap-2 text-[10px]"
-            title={`Job EXP (${job.name}): ${jobProg.exp} / ${nextJobExp} (Job Lv.${jobProg.level})`}
-          >
-            <span className="font-mono-num font-bold text-sky-300 whitespace-nowrap shrink-0">
-              JOB {job.name} JLv.{jobProg.level}
-            </span>
-            <div className="flex-1 h-1.5 bg-[#251d15] rounded-sm overflow-hidden">
-              <div
-                className="h-full bg-sky-400 transition-all duration-150"
-                style={{ width: `${jobExpPct}%` }}
-              />
-            </div>
-            <span className="font-mono-num text-[#cbe5f7] whitespace-nowrap shrink-0">
-              {jobProg.exp}/{nextJobExp} ({Math.floor(jobExpPct)}%)
-            </span>
+          <div className="flex-1 h-1 bg-[#251d15] rounded-sm overflow-hidden">
+            <div className="h-full bg-sky-400 transition-all duration-150" style={{ width: `${jobExpPct}%` }} />
           </div>
         </div>
-      </div>
+      ) : (
+        <div className="fixed bottom-1 left-2 right-2 pointer-events-auto">
+          <div className="bg-[#120e0b]/88 backdrop-blur-[2px] border border-[#463625] rounded px-2.5 py-1 shadow-md grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+            {/* Base EXP Bar */}
+            <div
+              className="flex items-center gap-2 text-[10px]"
+              title={`Base EXP: ${player.baseExp} / ${nextBaseExp} (Base Lv.${player.baseLevel})`}
+            >
+              <span className="font-mono-num font-bold text-amber-300 whitespace-nowrap shrink-0">
+                BASE Lv.{player.baseLevel}
+                {player.baseLevel >= MAX_PLAYER_LEVEL ? ' MAX' : ''}
+              </span>
+              <div className="flex-1 h-1.5 bg-[#251d15] rounded-sm overflow-hidden">
+                <div
+                  className="h-full bg-amber-400 transition-all duration-150"
+                  style={{ width: `${baseExpPct}%` }}
+                />
+              </div>
+              <span className="font-mono-num text-[#d8c8ae] whitespace-nowrap shrink-0">
+                {player.baseLevel >= MAX_PLAYER_LEVEL
+                  ? 'MAX'
+                  : `${player.baseExp}/${nextBaseExp} (${Math.floor(baseExpPct)}%)`}
+              </span>
+            </div>
+
+            {/* Job EXP Bar */}
+            <div
+              className="flex items-center gap-2 text-[10px]"
+              title={`Job EXP (${job.name}): ${jobProg.exp} / ${nextJobExp} (Job Lv.${jobProg.level})`}
+            >
+              <span className="font-mono-num font-bold text-sky-300 whitespace-nowrap shrink-0">
+                JOB {job.name} JLv.{jobProg.level}
+              </span>
+              <div className="flex-1 h-1.5 bg-[#251d15] rounded-sm overflow-hidden">
+                <div
+                  className="h-full bg-sky-400 transition-all duration-150"
+                  style={{ width: `${jobExpPct}%` }}
+                />
+              </div>
+              <span className="font-mono-num text-[#cbe5f7] whitespace-nowrap shrink-0">
+                {jobProg.exp}/{nextJobExp} ({Math.floor(jobExpPct)}%)
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

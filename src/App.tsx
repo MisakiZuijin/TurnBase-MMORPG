@@ -56,7 +56,8 @@ import {
   tickRealtimeWorld,
   tryTriggerRealtimePortal,
 } from './engine/realtimeEngine';
-import { MultiplayerClient } from './engine/multiplayer';
+import { isPlayerNameValid, MultiplayerClient, SyncedVisualActionPayload } from './engine/multiplayer';
+import { getPlayerHeroSpriteKey } from './engine/sprites';
 import {
   getTutorialFlags,
   KeybindConfig,
@@ -79,8 +80,12 @@ import { HUD } from './components/HUD';
 import { GameModals } from './components/GameModals';
 import { TutorialOverlay } from './components/TutorialOverlay';
 import { TownIntroOverlay } from './components/TownIntroOverlay';
+import { MobileControls, MobilePortraitOverlay } from './components/MobileControls';
+import { useMobileLandscape } from './hooks/useMobileLandscape';
 
 export default function App() {
+  const mobile = useMobileLandscape();
+  const [portraitDismissed, setPortraitDismissed] = useState(false);
   const [screen, setScreen] = useState<ScreenMode>('TITLE');
   const [saveExists, setSaveExists] = useState<boolean>(() => hasSavedGame());
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
@@ -94,6 +99,7 @@ export default function App() {
   const [isRebindingKey, setIsRebindingKey] = useState(false);
   const [targetingSkill, setTargetingSkill] = useState<SkillDef | null>(null);
   const [targetingThrowableId, setTargetingThrowableId] = useState<string | null>(null);
+  const [hudChatOpen, setHudChatOpen] = useState(false);
   const [gatheringAction, setGatheringAction] = useState<{
     node: ResourceNode;
     isOre: boolean;
@@ -112,7 +118,11 @@ export default function App() {
   const mpRef = useRef<MultiplayerClient | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const heldKeysRef = useRef<Set<string>>(new Set());
+  const joystickVecRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const lastTouchDirRef = useRef<{ x: number; y: number }>({ x: 1, y: 0 });
   const mouseWorldRef = useRef<{ x: number; y: number } | null>(null);
+  const isMobileTouchRef = useRef<boolean>(mobile.isMobileTouch);
+  isMobileTouchRef.current = mobile.isMobileTouch;
   const keybindsRef = useRef<KeybindConfig>(keybinds);
   keybindsRef.current = keybinds;
 
@@ -202,6 +212,15 @@ export default function App() {
 
   const clearHeldMovement = useCallback(() => {
     heldKeysRef.current.clear();
+    joystickVecRef.current = { x: 0, y: 0 };
+  }, []);
+
+  const handleMobileMoveVector = useCallback((dx: number, dy: number) => {
+    joystickVecRef.current = { x: dx, y: dy };
+    const mag = Math.hypot(dx, dy);
+    if (mag > 0.15) {
+      lastTouchDirRef.current = { x: dx / mag, y: dy / mag };
+    }
   }, []);
 
   const fxSink = useCallback((): FxSink => {
@@ -277,39 +296,156 @@ export default function App() {
       onRemoteAction: (act) => {
         const rc = renderStateRef.current;
         const rt = rtStateRef.current;
-        const ang = Math.atan2(act.ty - act.y, act.tx - act.x);
-        if (act.kind === 'slash' || act.kind === 'sub') {
-          rt.slashArcs.push({
-            id: `rs_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-            x: act.x,
-            y: act.y,
-            angle: ang,
-            radius: Math.max(0.8, act.radius),
-            color: act.color,
-            createdAt: performance.now(),
-            durationMs: 210,
-          });
-        } else if (act.kind === 'dash') {
-          rc.vfxList.push({
-            id: `rd_${Date.now()}_${Math.random()}`,
-            x: act.x,
-            y: act.y,
-            kind: 'smoke',
-            color: act.color,
-            createdAt: performance.now(),
-            radius: 0.9,
-          });
-        } else {
-          rc.vfxList.push({
-            id: `rv_${Date.now()}_${Math.random()}`,
-            x: act.tx,
-            y: act.ty,
-            kind: act.kind === 'heal' ? 'heal' : 'lightning',
-            color: act.color,
-            createdAt: performance.now(),
-            radius: Math.max(0.9, act.radius),
-          });
+        const nowMs = performance.now();
+        const visuals = act.visuals;
+        let playedSynced = false;
+
+        if (visuals) {
+          if (Array.isArray(visuals.skillEffects) && visuals.skillEffects.length > 0) {
+            playedSynced = true;
+            for (const se of visuals.skillEffects) {
+              rt.skillEffects.push({
+                id: `rse_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                pattern: se.pattern,
+                x: Number(se.x) || act.x,
+                y: Number(se.y) || act.y,
+                tx: Number(se.tx) || act.tx,
+                ty: Number(se.ty) || act.ty,
+                angle: Number(se.angle) || 0,
+                radiusTiles: Math.max(0.5, Number(se.radiusTiles) || 1.4),
+                color: se.color || act.color,
+                secondaryColor: se.secondaryColor || '#ffffff',
+                variant: se.variant,
+                createdAt: nowMs,
+                durationMs: Math.max(180, Math.min(2200, Number(se.durationMs) || 680)),
+              });
+            }
+          }
+
+          if (visuals.heroAnim) {
+            playedSynced = true;
+            rc.remoteSkillAnims[act.playerId] = {
+              skillId: visuals.heroAnim.skillId || 'remote_skill',
+              skillName: visuals.heroAnim.skillName || act.label || 'Skill',
+              motion: visuals.heroAnim.motion || 'flourish',
+              color: visuals.heroAnim.color || act.color,
+              angle: Number(visuals.heroAnim.angle) || 0,
+              startedAt: nowMs,
+              durationMs: Math.max(220, Math.min(1800, Number(visuals.heroAnim.durationMs) || 560)),
+            };
+          }
+
+          if (Array.isArray(visuals.slashArcs) && visuals.slashArcs.length > 0) {
+            playedSynced = true;
+            for (const sa of visuals.slashArcs) {
+              rt.slashArcs.push({
+                id: `rsa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                x: Number(sa.x) || act.x,
+                y: Number(sa.y) || act.y,
+                angle: Number(sa.angle) || 0,
+                radius: Math.max(0.45, Number(sa.radius) || 1.0),
+                color: sa.color || act.color,
+                createdAt: nowMs,
+                durationMs: Math.max(120, Math.min(900, Number(sa.durationMs) || 210)),
+                fullCircle: sa.fullCircle,
+                spreadRad: sa.spreadRad,
+                lineWidth: sa.lineWidth,
+              });
+            }
+          }
+
+          if (Array.isArray(visuals.projectiles) && visuals.projectiles.length > 0) {
+            playedSynced = true;
+            for (const pr of visuals.projectiles) {
+              rt.projectiles.push({
+                id: `rpr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                owner: 'player',
+                x: Number(pr.x) || act.x,
+                y: Number(pr.y) || act.y,
+                vx: Number(pr.vx) || 0,
+                vy: Number(pr.vy) || 0,
+                damage: 0,
+                damageType: pr.damageType || 'physical',
+                color: pr.color || act.color,
+                radius: Math.max(0.18, Number(pr.radius) || 0.34),
+                aoeRadius: pr.aoeRadius,
+                life: 0,
+                maxLife: Math.max(0.12, Math.min(3.0, Number(pr.maxLife) || 0.7)),
+                visualStyle: pr.visualStyle,
+                pierceLeft: pr.pierceLeft,
+                visualOnly: true,
+              });
+            }
+          }
+
+          if (Array.isArray(visuals.dashAfterimages) && visuals.dashAfterimages.length > 0) {
+            playedSynced = true;
+            for (const da of visuals.dashAfterimages) {
+              rt.dashAfterimages.push({
+                x: Number(da.x) || act.x,
+                y: Number(da.y) || act.y,
+                facing: da.facing === 'left' ? 'left' : 'right',
+                createdAt: nowMs + Math.max(0, Math.min(280, Number(da.delayMs) || 0)),
+                durationMs: Math.max(120, Math.min(600, Number(da.durationMs) || 240)),
+                color: da.color || act.color,
+                spriteKey: da.spriteKey,
+              });
+            }
+          }
+
+          if (Array.isArray(visuals.vfx) && visuals.vfx.length > 0) {
+            playedSynced = true;
+            for (const vf of visuals.vfx) {
+              rc.vfxList.push({
+                id: `rvf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                x: Number(vf.x) || act.tx,
+                y: Number(vf.y) || act.ty,
+                kind: vf.kind || 'slash',
+                color: vf.color || act.color,
+                createdAt: nowMs,
+                radius: vf.radius,
+              });
+            }
+          }
         }
+
+        // Legacy fallback when a peer sends an action without a detailed visuals payload
+        if (!playedSynced) {
+          const ang = Math.atan2(act.ty - act.y, act.tx - act.x);
+          if (act.kind === 'slash' || act.kind === 'sub') {
+            rt.slashArcs.push({
+              id: `rs_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+              x: act.x,
+              y: act.y,
+              angle: ang,
+              radius: Math.max(0.8, act.radius),
+              color: act.color,
+              createdAt: nowMs,
+              durationMs: 210,
+            });
+          } else if (act.kind === 'dash') {
+            rc.vfxList.push({
+              id: `rd_${Date.now()}_${Math.random()}`,
+              x: act.x,
+              y: act.y,
+              kind: 'smoke',
+              color: act.color,
+              createdAt: nowMs,
+              radius: 0.9,
+            });
+          } else {
+            rc.vfxList.push({
+              id: `rv_${Date.now()}_${Math.random()}`,
+              x: act.tx,
+              y: act.ty,
+              kind: act.kind === 'heal' ? 'heal' : 'lightning',
+              color: act.color,
+              createdAt: nowMs,
+              radius: Math.max(0.9, act.radius),
+            });
+          }
+        }
+
         if (act.label) {
           rc.floatingTexts.push({
             id: `rft_${Date.now()}_${Math.random()}`,
@@ -317,8 +453,16 @@ export default function App() {
             y: act.y - 0.55,
             text: act.label,
             color: act.color,
-            createdAt: performance.now(),
+            createdAt: nowMs,
           });
+        }
+
+        // Play matching spatial sound effect when the remote player casts nearby
+        const localP = gameRef.current.player;
+        if (Math.hypot(act.x - localP.x, act.y - localP.y) <= 11.5) {
+          if (act.kind === 'heal') audio.heal();
+          else if (act.kind === 'skill') audio.magic();
+          else if (act.kind === 'slash' || act.kind === 'sub') audio.slash();
         }
       },
       onPartyAssist: (assist) => {
@@ -397,6 +541,20 @@ export default function App() {
         pushLog(gameRef.current.world, `[Party] ${text}`, 'system');
         setHudVersion((v) => v + 1);
       },
+      onNameAssigned: (newName, originalName) => {
+        const { player, world } = gameRef.current;
+        if (player.name !== newName) {
+          player.name = newName;
+          saveGame(gameRef.current);
+          pushLog(
+            world,
+            `Name "${originalName}" is already used by another online player. Your name was updated to "${newName}" (you can rename anytime in Character Stats).`,
+            'system'
+          );
+          fxSink().floatText(player.x, player.y - 0.85, `Name: ${newName}`, '#fde047', true);
+          syncHud();
+        }
+      },
     });
     mpRef.current = mp;
     if (screenRef.current === 'PLAYING') {
@@ -462,13 +620,197 @@ export default function App() {
   }, []);
 
   const getAimPoint = useCallback(() => {
-    const p = gameRef.current.player;
-    if (mouseWorldRef.current) return mouseWorldRef.current;
+    const { player: p, world: w } = gameRef.current;
+    // On desktop with an active mouse cursor, always aim directly at the cursor
+    if (!isMobileTouchRef.current && mouseWorldRef.current) {
+      return mouseWorldRef.current;
+    }
+
+    // On mobile touch (or when no mouse cursor exists), smartly auto-aim at the best nearby foe
+    const region = w.regions[p.regionId];
+    if (region && region.monsters.length > 0) {
+      const dir = lastTouchDirRef.current;
+      let bestTarget: { x: number; y: number } | null = null;
+      let bestScore = Infinity;
+      const maxRange = 8.5;
+      for (const m of region.monsters) {
+        if (m.hp <= 0) continue;
+        const dx = m.x - p.x;
+        const dy = m.y - p.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxRange) continue;
+        // Favor closer monsters, with a gentle bias toward the joystick facing direction
+        const dot = dist > 0.01 ? (dx / dist) * dir.x + (dy / dist) * dir.y : 1;
+        const score = dist - dot * 1.15;
+        if (score < bestScore) {
+          bestScore = score;
+          bestTarget = { x: m.x, y: m.y };
+        }
+      }
+      if (bestTarget) return bestTarget;
+    }
+
+    const dir = lastTouchDirRef.current;
+    if (Math.hypot(dir.x, dir.y) > 0.1) {
+      return { x: p.x + dir.x * 2.5, y: p.y + dir.y * 2.5 };
+    }
     return {
       x: p.x + (p.facing === 'left' ? -2 : 2),
       y: p.y,
     };
   }, []);
+
+  // Diffs rtState & renderState around any local action so remote players see the EXACT same
+  // 25 skill animations, hero cast body motion, slash arcs, projectiles, dash trails, and VFX!
+  const captureAndBroadcastAction = useCallback(
+    (
+      kind: string,
+      color: string,
+      tx: number,
+      ty: number,
+      radius: number,
+      label: string,
+      runAction: () => boolean,
+      extraDashStride = false
+    ): boolean => {
+      const rt = rtStateRef.current;
+      const rc = renderStateRef.current;
+      const { player } = gameRef.current;
+
+      const prevSlashLen = rt.slashArcs.length;
+      const prevProjLen = rt.projectiles.length;
+      const prevSkillFxLen = rt.skillEffects.length;
+      const prevDashLen = rt.dashAfterimages.length;
+      const prevVfxLen = rc.vfxList.length;
+      const prevHeroAnim = rt.activeSkillAnim;
+      const originX = player.x;
+      const originY = player.y;
+
+      const ok = runAction();
+      if (!ok) return false;
+
+      const r2 = (n: number) => Math.round(n * 100) / 100;
+      const r3 = (n: number) => Math.round(n * 1000) / 1000;
+      const visuals: SyncedVisualActionPayload = {};
+
+      if (rt.skillEffects.length > prevSkillFxLen) {
+        visuals.skillEffects = rt.skillEffects.slice(prevSkillFxLen, prevSkillFxLen + 6).map((se) => ({
+          pattern: se.pattern,
+          x: r2(se.x),
+          y: r2(se.y),
+          tx: r2(se.tx),
+          ty: r2(se.ty),
+          angle: r3(se.angle),
+          radiusTiles: r2(se.radiusTiles),
+          color: se.color,
+          secondaryColor: se.secondaryColor,
+          ...(se.variant ? { variant: se.variant } : {}),
+          durationMs: Math.round(se.durationMs),
+        }));
+      }
+
+      if (rt.activeSkillAnim && rt.activeSkillAnim !== prevHeroAnim) {
+        visuals.heroAnim = {
+          skillId: rt.activeSkillAnim.skillId,
+          skillName: rt.activeSkillAnim.skillName,
+          motion: rt.activeSkillAnim.motion,
+          color: rt.activeSkillAnim.color,
+          angle: r3(rt.activeSkillAnim.angle),
+          durationMs: Math.round(rt.activeSkillAnim.durationMs),
+        };
+      }
+
+      if (rt.slashArcs.length > prevSlashLen) {
+        visuals.slashArcs = rt.slashArcs.slice(prevSlashLen, prevSlashLen + 8).map((sa) => ({
+          x: r2(sa.x),
+          y: r2(sa.y),
+          angle: r3(sa.angle),
+          radius: r2(sa.radius),
+          color: sa.color,
+          durationMs: Math.round(sa.durationMs),
+          ...(sa.fullCircle ? { fullCircle: true } : {}),
+          ...(sa.spreadRad !== undefined ? { spreadRad: r3(sa.spreadRad) } : {}),
+          ...(sa.lineWidth !== undefined ? { lineWidth: r2(sa.lineWidth) } : {}),
+        }));
+      }
+
+      if (rt.projectiles.length > prevProjLen) {
+        visuals.projectiles = rt.projectiles.slice(prevProjLen, prevProjLen + 12).map((pr) => ({
+          x: r2(pr.x),
+          y: r2(pr.y),
+          vx: r2(pr.vx),
+          vy: r2(pr.vy),
+          color: pr.color,
+          damageType: pr.damageType,
+          radius: r2(pr.radius),
+          ...(pr.aoeRadius !== undefined ? { aoeRadius: r2(pr.aoeRadius) } : {}),
+          maxLife: r2(pr.maxLife),
+          ...(pr.visualStyle ? { visualStyle: pr.visualStyle } : {}),
+          ...(pr.pierceLeft !== undefined ? { pierceLeft: pr.pierceLeft } : {}),
+        }));
+      }
+
+      const heroSpriteKey = getPlayerHeroSpriteKey(player);
+      const dashImgs: NonNullable<SyncedVisualActionPayload['dashAfterimages']> = [];
+      if (rt.dashAfterimages.length > prevDashLen) {
+        for (const da of rt.dashAfterimages.slice(prevDashLen, prevDashLen + 4)) {
+          dashImgs.push({
+            x: r2(da.x),
+            y: r2(da.y),
+            facing: da.facing,
+            durationMs: Math.round(da.durationMs),
+            color: da.color,
+            spriteKey: da.spriteKey || heroSpriteKey,
+          });
+        }
+      }
+      const dvx = player.dashVx || 0;
+      const dvy = player.dashVy || 0;
+      if (extraDashStride && (Math.abs(dvx) > 0.1 || Math.abs(dvy) > 0.1)) {
+        const dashCol = dashImgs[0]?.color || color;
+        for (let step = 1; step <= 3; step++) {
+          const tSec = step * 0.048;
+          dashImgs.push({
+            x: r2(originX + dvx * tSec),
+            y: r2(originY + dvy * tSec),
+            facing: player.facing,
+            durationMs: 220,
+            color: dashCol,
+            spriteKey: heroSpriteKey,
+            delayMs: Math.round(tSec * 1000),
+          });
+        }
+      }
+      if (dashImgs.length > 0) {
+        visuals.dashAfterimages = dashImgs;
+      }
+
+      if (rc.vfxList.length > prevVfxLen) {
+        visuals.vfx = rc.vfxList.slice(prevVfxLen, prevVfxLen + 10).map((vf) => ({
+          x: r2(vf.x),
+          y: r2(vf.y),
+          kind: vf.kind,
+          color: vf.color,
+          ...(vf.radius !== undefined ? { radius: r2(vf.radius) } : {}),
+        }));
+      }
+
+      const hasVisuals = Object.keys(visuals).length > 0;
+      mpRef.current?.sendAction(
+        kind,
+        color,
+        originX,
+        originY,
+        tx,
+        ty,
+        radius,
+        label,
+        hasVisuals ? visuals : undefined
+      );
+      return true;
+    },
+    []
+  );
 
   const handleBasicAttack = useCallback(
     (overrideAim?: { x: number; y: number }) => {
@@ -483,13 +825,20 @@ export default function App() {
       }
       const { player, world } = gameRef.current;
       const aim = overrideAim || getAimPoint();
-      const fired = performRealtimeBasicAttack(player, world, aim.x, aim.y, fxSink(), rtStateRef.current);
+      const fired = captureAndBroadcastAction(
+        'slash',
+        JOBS[player.activeJob]?.accentColor || '#f8fafc',
+        aim.x,
+        aim.y,
+        1.35,
+        '',
+        () => performRealtimeBasicAttack(player, world, aim.x, aim.y, fxSink(), rtStateRef.current)
+      );
       if (fired) {
-        mpRef.current?.sendAction('slash', JOBS[player.activeJob]?.accentColor || '#f8fafc', player.x, player.y, aim.x, aim.y, 1.35);
         syncHud();
       }
     },
-    [fxSink, getAimPoint, syncHud]
+    [captureAndBroadcastAction, fxSink, getAimPoint, syncHud]
   );
 
   const handleSubWeaponSkill = useCallback(
@@ -505,13 +854,20 @@ export default function App() {
       }
       const { player, world } = gameRef.current;
       const aim = overrideAim || getAimPoint();
-      const fired = performRealtimeSubWeaponSkill(player, world, aim.x, aim.y, fxSink(), rtStateRef.current);
+      const fired = captureAndBroadcastAction(
+        'sub',
+        '#38bdf8',
+        aim.x,
+        aim.y,
+        1.15,
+        '',
+        () => performRealtimeSubWeaponSkill(player, world, aim.x, aim.y, fxSink(), rtStateRef.current)
+      );
       if (fired) {
-        mpRef.current?.sendAction('sub', '#38bdf8', player.x, player.y, aim.x, aim.y, 1.15);
         syncHud();
       }
     },
-    [fxSink, getAimPoint, syncHud]
+    [captureAndBroadcastAction, fxSink, getAimPoint, syncHud]
   );
 
   const handleDash = useCallback(() => {
@@ -527,19 +883,27 @@ export default function App() {
     const { player, world } = gameRef.current;
     const ow = keybindsRef.current.overworld;
     const keys = heldKeysRef.current;
-    let mx = 0;
-    let my = 0;
+    let mx = joystickVecRef.current.x;
+    let my = joystickVecRef.current.y;
     if (keys.has(ow.moveUp) || keys.has('ArrowUp')) my -= 1;
     if (keys.has(ow.moveDown) || keys.has('ArrowDown')) my += 1;
     if (keys.has(ow.moveLeft) || keys.has('ArrowLeft')) mx -= 1;
     if (keys.has(ow.moveRight) || keys.has('ArrowRight')) mx += 1;
     const aim = getAimPoint();
-    const ok = performRealtimeDash(player, world, { x: mx, y: my }, aim.x, aim.y, fxSink(), rtStateRef.current);
+    const ok = captureAndBroadcastAction(
+      'dash',
+      '#7dd3fc',
+      aim.x,
+      aim.y,
+      0.9,
+      '',
+      () => performRealtimeDash(player, world, { x: mx, y: my }, aim.x, aim.y, fxSink(), rtStateRef.current),
+      true
+    );
     if (ok) {
-      mpRef.current?.sendAction('dash', '#7dd3fc', player.x, player.y, aim.x, aim.y, 0.9);
       syncHud();
     }
-  }, [fxSink, getAimPoint, syncHud]);
+  }, [captureAndBroadcastAction, fxSink, getAimPoint, syncHud]);
 
   const handleCastSkill = useCallback(
     (skill: SkillDef, overrideAim?: { x: number; y: number }) => {
@@ -554,22 +918,22 @@ export default function App() {
       }
       const { player, world } = gameRef.current;
       const aim = overrideAim || getAimPoint();
-      const ok = castRealtimeSkill(player, world, skill.id, aim.x, aim.y, fxSink(), rtStateRef.current);
+      const targetX = skill.targetType === 'self' ? player.x : aim.x;
+      const targetY = skill.targetType === 'self' ? player.y : aim.y;
+      const ok = captureAndBroadcastAction(
+        skill.healAmount ? 'heal' : 'skill',
+        skill.color || '#fde047',
+        targetX,
+        targetY,
+        Math.max(1.1, skill.aoeRadius || 1.3),
+        skill.name,
+        () => castRealtimeSkill(player, world, skill.id, aim.x, aim.y, fxSink(), rtStateRef.current)
+      );
       if (ok) {
-        mpRef.current?.sendAction(
-          skill.healAmount ? 'heal' : 'skill',
-          skill.color || '#fde047',
-          player.x,
-          player.y,
-          skill.targetType === 'self' ? player.x : aim.x,
-          skill.targetType === 'self' ? player.y : aim.y,
-          Math.max(1.1, skill.aoeRadius || 1.3),
-          skill.name
-        );
         syncHud();
       }
     },
-    [fxSink, getAimPoint, syncHud]
+    [captureAndBroadcastAction, fxSink, getAimPoint, syncHud]
   );
 
   const handleStartGuildTrial = useCallback(
@@ -625,6 +989,8 @@ export default function App() {
 
     resize();
     window.addEventListener('resize', resize);
+    window.addEventListener('orientationchange', resize);
+    window.visualViewport?.addEventListener('resize', resize);
 
     const frame = (now: number) => {
       const rawDt = (now - lastTime) / 1000;
@@ -648,6 +1014,8 @@ export default function App() {
         let mx = 0;
         let my = 0;
         if (canControlHero) {
+          mx = joystickVecRef.current.x;
+          my = joystickVecRef.current.y;
           if (keys.has(ow.moveUp) || keys.has('ArrowUp')) my -= 1;
           if (keys.has(ow.moveDown) || keys.has('ArrowDown')) my += 1;
           if (keys.has(ow.moveLeft) || keys.has('ArrowLeft')) mx -= 1;
@@ -767,6 +1135,8 @@ export default function App() {
     return () => {
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
+      window.removeEventListener('orientationchange', resize);
+      window.visualViewport?.removeEventListener('resize', resize);
     };
   }, [clearHeldMovement, fxSink, syncHud]);
 
@@ -964,31 +1334,22 @@ export default function App() {
       if (!tpl) return;
       const { player, world } = gameRef.current;
       const aim = getAimPoint();
-      const ok = tpl.throwable
-        ? throwRealtimePotion(player, world, templateId, aim.x, aim.y, fxSink(), rtStateRef.current)
-        : useConsumableItem(player, world, templateId, Math.round(aim.x), Math.round(aim.y), fxSink());
+      const ok = captureAndBroadcastAction(
+        tpl.throwable ? 'skill' : 'heal',
+        tpl.throwable ? (tpl.throwable.damageType === 'poison' ? '#4ade80' : '#f97316') : '#4ade80',
+        tpl.throwable ? aim.x : player.x,
+        tpl.throwable ? aim.y : player.y,
+        tpl.throwable?.aoeRadius || 1.0,
+        tpl.throwable ? tpl.name : '',
+        () =>
+          tpl.throwable
+            ? throwRealtimePotion(player, world, templateId, aim.x, aim.y, fxSink(), rtStateRef.current)
+            : useConsumableItem(player, world, templateId, Math.round(aim.x), Math.round(aim.y), fxSink())
+      );
       if (ok) syncHud();
     },
-    [fxSink, getAimPoint, syncHud]
+    [captureAndBroadcastAction, fxSink, getAimPoint, syncHud]
   );
-
-  const handleRestCampfire = useCallback(() => {
-    if (gatheringRef.current) return;
-    clearHeldMovement();
-    const { player, world } = gameRef.current;
-    const region = world.regions[player.regionId];
-    const nearFire =
-      region.isSafeZone ||
-      region.torches.some((t) => t.kind === 'campfire' && Math.hypot(t.x - player.x, t.y - player.y) <= 3.2);
-    if (!nearFire) {
-      audio.error();
-      pushLog(world, 'Move near a Campfire or return to Valdris Village to rest.', 'survival');
-      syncHud();
-      return;
-    }
-    audio.uiClick();
-    setActiveModal('campfire');
-  }, [clearHeldMovement, syncHud]);
 
   useEffect(() => {
     if (activeModal || tutorialMode || townIntroActive || gatheringAction || screen !== 'PLAYING') {
@@ -1057,6 +1418,13 @@ export default function App() {
         return;
       }
 
+      if ((code === 'Enter' || code === 'NumpadEnter') && !activeModal) {
+        e.preventDefault();
+        clearHeldMovement();
+        setHudChatOpen(true);
+        return;
+      }
+
       // Panel hotkeys
       if (code === ow.openCharacter) {
         audio.uiClick();
@@ -1091,10 +1459,6 @@ export default function App() {
       if (code === 'KeyP') {
         audio.uiClick();
         setActiveModal((m) => (m === 'party' ? null : 'party'));
-        return;
-      }
-      if (code === ow.rest && !activeModal) {
-        handleRestCampfire();
         return;
       }
 
@@ -1161,7 +1525,6 @@ export default function App() {
     handleCastSkill,
     handleDash,
     handleInteractNearby,
-    handleRestCampfire,
     handleUseItemTemplate,
     isRebindingKey,
     keybinds,
@@ -1210,6 +1573,14 @@ export default function App() {
         return;
       }
     }
+
+    if (hudChatOpen) {
+      setHudChatOpen(false);
+      return;
+    }
+
+    // On mobile touch, dedicated ARPG combat buttons handle attacks so accidental canvas taps don't misfire
+    if (isMobileTouchRef.current) return;
 
     // Left-Click is EXCLUSIVELY for Basic Attack aimed directly at the cursor! (SPACE handles all interactions)
     handleBasicAttack(worldPos);
@@ -1340,7 +1711,7 @@ export default function App() {
   }, [screen, alertedBoss, alertedElite, activeRegion?.id, activeRegion?.biome, muted]);
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#0d0b09]">
+    <div className="relative w-screen h-[100dvh] overflow-hidden bg-[#0d0b09]">
       {/* Isolated Full-Viewport HD-2D Canvas */}
       <canvas
         ref={canvasRef}
@@ -1351,7 +1722,7 @@ export default function App() {
         }}
         onClick={handleCanvasClick}
         onContextMenu={handleCanvasContextMenu}
-        className="block w-full h-full pixelated cursor-crosshair"
+        className="block w-full h-full pixelated cursor-crosshair touch-game-surface"
       />
 
       {/* Title & Character Creation Overlay */}
@@ -1383,6 +1754,13 @@ export default function App() {
             mpRemotePlayers={mpRef.current?.getRemotePlayersInRegion(player.regionId) || []}
             mpParty={mpRef.current?.party || null}
             mpIncomingInvites={mpRef.current?.incomingInvites || []}
+            mpChatMessages={mpRef.current?.chatMessages || []}
+            chatInputOpen={hudChatOpen}
+            onChatInputOpenChange={setHudChatOpen}
+            onSendChat={(channel, text) => {
+              mpRef.current?.sendChat(channel, text);
+              setHudVersion((v) => v + 1);
+            }}
             onRespondPartyInvite={(partyId, accept) => {
               audio.uiClick();
               mpRef.current?.respondInvite(partyId, accept);
@@ -1393,6 +1771,7 @@ export default function App() {
               if (townIntroActive || gatheringRef.current) return;
               clearHeldMovement();
               clearTargeting();
+              setHudChatOpen(false);
               audio.uiClick();
               setActiveModal(m);
             }}
@@ -1424,8 +1803,28 @@ export default function App() {
             }}
             onCancelTarget={clearTargeting}
             onWaitTurn={handleInteractNearby}
-            onRestCampfire={handleRestCampfire}
+            isMobileTouch={mobile.isMobileTouch}
           />
+
+          {/* Mobile Landscape ARPG Touch Controls (Virtual Analog Joystick + Right-Thumb Combat Cluster) */}
+          {mobile.isMobileTouch &&
+            !activeModal &&
+            !tutorialMode &&
+            !townIntroActive &&
+            !gatheringAction &&
+            !hudChatOpen && (
+              <MobileControls
+                player={player}
+                world={world}
+                onMoveVector={handleMobileMoveVector}
+                onBasicAttack={() => handleBasicAttack()}
+                onSubWeaponSkill={() => handleSubWeaponSkill()}
+                onDash={handleDash}
+                onSelectSkill={(sk) => handleCastSkill(sk)}
+                onUseQuickSlot={handleUseItemTemplate}
+                onInteract={handleInteractNearby}
+              />
+            )}
 
           {/* Unskippable 3-Second Mining / Harvesting Progress Cast Bar */}
           {gatheringAction && (
@@ -1623,8 +2022,44 @@ export default function App() {
             onTriggerOpenChest={() => {
               syncHud();
             }}
-            onRest={() => {
+            onRenamePlayer={(rawName) => {
+              const check = isPlayerNameValid(rawName);
+              if (!check.ok) {
+                return { ok: false, msg: check.reason || 'Invalid name.' };
+              }
+              if (mpRef.current?.isNameTakenByRemote(check.clean)) {
+                return {
+                  ok: false,
+                  msg: `Name "${check.clean}" is already taken by another online player.`,
+                };
+              }
+              const { player, world } = gameRef.current;
+              player.name = check.clean;
+              saveGame(gameRef.current);
+              const sh = player.statuses.find((s) => s.type === 'shield')?.power || 0;
+              mpRef.current?.sendLocalState(
+                {
+                  name: player.name,
+                  jobId: player.activeJob,
+                  jobTier: JOBS[player.activeJob]?.tier || 1,
+                  level: player.baseLevel,
+                  regionId: player.regionId,
+                  x: player.x,
+                  y: player.y,
+                  facing: player.facing,
+                  hp: Math.round(player.hp),
+                  maxHp: Math.round(player.maxHp),
+                  mp: Math.round(player.mp),
+                  maxMp: Math.round(player.maxMp),
+                  shield: Math.round(sh),
+                  isMoving: false,
+                  npcCount: player.allies.filter((a) => a.kind === 'party_npc').length,
+                },
+                true
+              );
+              pushLog(world, `Adventurer name changed to "${player.name}".`, 'system');
               syncHud();
+              return { ok: true, msg: `Renamed to ${player.name}!` };
             }}
             onStartGuildTrial={handleStartGuildTrial}
           />
@@ -1704,6 +2139,10 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+      {/* Mobile Portrait-to-Landscape Orientation Prompt */}
+      {mobile.isPortrait && !portraitDismissed && (
+        <MobilePortraitOverlay onDismiss={() => setPortraitDismissed(true)} />
       )}
     </div>
   );

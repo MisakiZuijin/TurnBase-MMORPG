@@ -1,10 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { JOB_LIST, JOBS, WEAPON_TYPE_LABELS } from '../data/jobs';
 import { JobId, StatKey } from '../types/game';
 import { getSpriteDataUrl } from '../engine/sprites';
 import { audio } from '../engine/audio';
 import { AudioSettingsPanel } from './AudioSettingsPanel';
-import { Volume2, X } from 'lucide-react';
+import {
+  isPlayerNameValid,
+  pickUniquePlayerName,
+  playerNameKey,
+  watchOnlinePlayerNames,
+} from '../engine/multiplayer';
+import { Check, RefreshCw, Volume2, X } from 'lucide-react';
 import valdrisLogo from '../assets/images/valdris_game_logo_1797769474316.jpg';
 
 interface TitleScreenProps {
@@ -18,6 +24,35 @@ interface TitleScreenProps {
 
 const STAT_KEYS: StatKey[] = ['str', 'dex', 'int', 'vit', 'agi', 'wis', 'luk'];
 
+const STARTER_NAME_POOL = [
+  'Kaelen',
+  'Lyra',
+  'Vaelor',
+  'Seraphina',
+  'Draven',
+  'Elara',
+  'Thorne',
+  'Isolde',
+  'Caspian',
+  'Sylva',
+  'Rowan',
+  'Freya',
+  'Alaric',
+  'Mira',
+  'Orin',
+  'Nyx',
+];
+
+function pickRandomStarterName(takenNames: string[] = []): string {
+  const takenSet = new Set(takenNames.map((n) => playerNameKey(n)));
+  const free = STARTER_NAME_POOL.filter((n) => !takenSet.has(playerNameKey(n)));
+  if (free.length > 0) {
+    return free[Math.floor(Math.random() * free.length)];
+  }
+  const base = STARTER_NAME_POOL[Math.floor(Math.random() * STARTER_NAME_POOL.length)];
+  return pickUniquePlayerName(base, takenNames);
+}
+
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   mode,
   hasSave,
@@ -26,9 +61,36 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onContinue,
   onStartNew,
 }) => {
-  const [heroName, setHeroName] = useState('Kaelen');
+  const [heroName, setHeroName] = useState(() => pickRandomStarterName());
+  const [hasEditedName, setHasEditedName] = useState(false);
+  const [onlineNames, setOnlineNames] = useState<string[]>([]);
   const [selectedJob, setSelectedJob] = useState<JobId>('knight');
   const [showAudioSettings, setShowAudioSettings] = useState(false);
+
+  useEffect(() => {
+    if (mode !== 'CREATE') return;
+    const stop = watchOnlinePlayerNames((names) => {
+      setOnlineNames(names);
+    });
+    return stop;
+  }, [mode]);
+
+  const takenNameSet = useMemo(
+    () => new Set(onlineNames.map((n) => playerNameKey(n)).filter(Boolean)),
+    [onlineNames]
+  );
+
+  // If the auto-generated default happens to collide with someone already online, auto-pick a free one
+  useEffect(() => {
+    if (mode !== 'CREATE' || hasEditedName) return;
+    if (takenNameSet.has(playerNameKey(heroName))) {
+      setHeroName(pickRandomStarterName(onlineNames));
+    }
+  }, [mode, hasEditedName, heroName, onlineNames, takenNameSet]);
+
+  const nameValidation = useMemo(() => isPlayerNameValid(heroName), [heroName]);
+  const isNameTaken = nameValidation.ok && takenNameSet.has(playerNameKey(nameValidation.clean));
+  const canStartAdventure = nameValidation.ok && !isNameTaken;
 
   const activeJobDef = JOBS[selectedJob];
 
@@ -42,39 +104,39 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
   if (mode === 'TITLE') {
     return (
-      <div className="fixed inset-0 z-20 flex flex-col items-center justify-between px-6 py-12 bg-gradient-to-b from-[#0d0b09]/70 via-[#0d0b09]/45 to-[#0d0b09]/88">
-        <div className="text-xs tracking-[0.22em] text-[#c8b392] uppercase">
+      <div className="fixed inset-0 z-20 flex flex-col items-center justify-between gap-3 px-4 sm:px-6 py-4 sm:py-6 md:py-12 overflow-y-auto touch-scroll bg-gradient-to-b from-[#0d0b09]/70 via-[#0d0b09]/45 to-[#0d0b09]/88">
+        <div className="text-[10px] sm:text-xs tracking-[0.2em] text-[#c8b392] uppercase text-center shrink-0">
           Open-World Real-Time Survival · HD-2D Medieval Action RPG
         </div>
 
-        <div className="flex flex-col items-center text-center max-w-2xl">
+        <div className="flex flex-col items-center text-center max-w-2xl my-auto">
           {/* Bespoke Valdris Crest Emblem */}
-          <div className="mb-4 relative flex items-center justify-center">
+          <div className="mb-2 sm:mb-3 md:mb-4 relative flex items-center justify-center">
             <div className="absolute inset-0 rounded-2xl bg-amber-500/20 blur-xl scale-110 pointer-events-none" />
-            <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-2xl p-1 bg-gradient-to-b from-[#f5d78e] via-[#a3722b] to-[#3f2b14] shadow-[0_8px_28px_rgba(0,0,0,0.85)]">
+            <div className="relative w-14 h-14 sm:w-20 sm:h-20 md:w-28 md:h-28 rounded-xl md:rounded-2xl p-0.5 sm:p-1 bg-gradient-to-b from-[#f5d78e] via-[#a3722b] to-[#3f2b14] shadow-[0_8px_28px_rgba(0,0,0,0.85)]">
               <img
                 src={valdrisLogo}
                 alt="Arthelgard of Valdris Emblem"
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-cover rounded-xl bg-[#0d0b09]"
+                className="w-full h-full object-cover rounded-lg md:rounded-xl bg-[#0d0b09]"
               />
             </div>
           </div>
 
-          <h1 className="font-display text-5xl md:text-6xl font-extrabold tracking-wider text-[#f7ebd4] drop-shadow-[0_4px_18px_rgba(0,0,0,0.85)]">
+          <h1 className="font-display text-2xl sm:text-4xl md:text-6xl font-extrabold tracking-wider text-[#f7ebd4] drop-shadow-[0_4px_18px_rgba(0,0,0,0.85)]">
             ARTHELGARD OF VALDRIS
           </h1>
-          <p className="mt-3 text-sm md:text-base text-[#d5c5ab] max-w-lg leading-relaxed">
+          <p className="mt-1.5 sm:mt-2.5 md:mt-3 text-xs sm:text-sm md:text-base text-[#d5c5ab] max-w-lg leading-snug md:leading-relaxed">
             Explore open regions and 50-floor dungeons in real time, master eleven distinct Jobs with 1H &amp; 2H weapons and Sub-Weapons, craft supplies, gather resources, and conquer ancient bosses.
           </p>
 
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
+          <div className="mt-4 sm:mt-6 md:mt-8 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 md:gap-4">
             <button
               onClick={() => {
                 audio.uiClick();
                 onGoCreate();
               }}
-              className="px-7 py-3 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-sm tracking-wide rounded border border-[#f5d78e]/60 transition-transform active:scale-[0.98] cursor-pointer whitespace-nowrap"
+              className="px-5 sm:px-7 py-2 sm:py-3 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-xs sm:text-sm tracking-wide rounded border border-[#f5d78e]/60 transition-transform active:scale-[0.98] cursor-pointer whitespace-nowrap"
             >
               Start New Adventure
             </button>
@@ -84,7 +146,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   audio.uiClick();
                   onContinue();
                 }}
-                className="px-6 py-3 bg-[#1d1712] hover:bg-[#2a2119] text-[#f3e6cf] font-semibold text-sm tracking-wide rounded border border-[#6b5336] transition-colors cursor-pointer whitespace-nowrap"
+                className="px-4 sm:px-6 py-2 sm:py-3 bg-[#1d1712] hover:bg-[#2a2119] text-[#f3e6cf] font-semibold text-xs sm:text-sm tracking-wide rounded border border-[#6b5336] transition-colors cursor-pointer whitespace-nowrap"
               >
                 Continue Journey
               </button>
@@ -94,16 +156,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 audio.uiClick();
                 setShowAudioSettings(true);
               }}
-              className="px-5 py-3 bg-[#17120e] hover:bg-[#261d15] text-[#e5d4b6] font-semibold text-sm tracking-wide rounded border border-[#523f2b] transition-colors cursor-pointer whitespace-nowrap flex items-center gap-2"
+              className="px-4 sm:px-5 py-2 sm:py-3 bg-[#17120e] hover:bg-[#261d15] text-[#e5d4b6] font-semibold text-xs sm:text-sm tracking-wide rounded border border-[#523f2b] transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 sm:gap-2"
             >
-              <Volume2 className="w-4 h-4 text-amber-300" />
+              <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-300" />
               <span>Settings</span>
             </button>
           </div>
         </div>
 
-        <div className="text-xs text-[#b8a58a] text-center font-mono-num">
-          WASD / Arrows: Free Move · Left-Click: Attack · Right-Click: Sub-Weapon Skill · SHIFT: Dash · SPACE: Interact · 1–6: Skills · 7–0: Items
+        <div className="text-[10px] sm:text-xs text-[#b8a58a] text-center font-mono-num shrink-0">
+          Desktop: WASD + Mouse + 1–6 · Mobile Landscape: Virtual Joystick + Right-Thumb Combat &amp; Smart Auto-Aim
         </div>
 
         {/* Main Menu Audio Settings Modal */}
@@ -142,13 +204,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
   // CREATE CHARACTER SCREEN
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center p-4 md:p-6 bg-[#0d0b09]/82 overflow-y-auto">
-      <div className="w-full max-w-5xl bg-[#16120e] border border-[#4a3a28] rounded-md shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+    <div className="fixed inset-0 z-20 flex items-center justify-center p-2 sm:p-4 md:p-6 bg-[#0d0b09]/82 overflow-y-auto touch-scroll">
+      <div className="w-full max-w-5xl bg-[#16120e] border border-[#4a3a28] rounded-md shadow-2xl overflow-hidden flex flex-col max-h-[96dvh]">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#34291d] bg-[#1c1611]">
-          <div>
-            <h2 className="font-display text-xl font-bold text-[#f4e6cc]">Valdris Adventurer Registration</h2>
-            <p className="text-xs text-[#a8957a] mt-0.5">
+        <div className="flex items-center justify-between gap-2 px-4 md:px-6 py-2.5 md:py-4 border-b border-[#34291d] bg-[#1c1611] shrink-0">
+          <div className="min-w-0">
+            <h2 className="font-display text-base sm:text-xl font-bold text-[#f4e6cc] truncate">Valdris Adventurer Registration</h2>
+            <p className="text-[11px] sm:text-xs text-[#a8957a] mt-0.5 truncate">
               Choose 1 of 5 Starter Jobs (11 total) · Multi-Job switching, Skill Trees &amp; Tier 2/3 evolutions unlock at the Guild
             </p>
           </div>
@@ -157,28 +219,73 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               audio.uiClick();
               onBackTitle();
             }}
-            className="px-3.5 py-1.5 text-xs font-medium text-[#cbbba0] hover:text-white border border-[#4a3a28] rounded hover:bg-[#2a2118] cursor-pointer whitespace-nowrap"
+            className="px-3 py-1.5 text-xs font-medium text-[#cbbba0] hover:text-white border border-[#4a3a28] rounded hover:bg-[#2a2118] cursor-pointer whitespace-nowrap shrink-0"
           >
             Back
           </button>
         </div>
 
         {/* Content */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 overflow-y-auto">
+        <div className="grid grid-cols-1 md:grid-cols-12 flex-1 overflow-y-auto touch-scroll">
           {/* Left: Name + 10 Job Grid */}
-          <div className="lg:col-span-7 p-5 border-b lg:border-b-0 lg:border-r border-[#34291d] flex flex-col gap-4">
+          <div className="md:col-span-7 p-3.5 md:p-5 border-b md:border-b-0 md:border-r border-[#34291d] flex flex-col gap-3.5 md:gap-4">
             <div>
-              <label className="block text-xs font-semibold text-[#c8b392] mb-1.5">
-                Adventurer Name
-              </label>
-              <input
-                type="text"
-                maxLength={18}
-                value={heroName}
-                onChange={(e) => setHeroName(e.target.value)}
-                placeholder="Enter adventurer name..."
-                className="w-full px-3.5 py-2 bg-[#0f0c09] border border-[#4a3a28] rounded text-sm text-[#f4e6cc] focus:outline-none focus:border-[#d4a24c]"
-              />
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label className="text-xs font-semibold text-[#c8b392]">
+                  Adventurer Name (Unique Online)
+                </label>
+                {nameValidation.ok && !isNameTaken ? (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-300">
+                    <Check className="w-3 h-3" />
+                    Available
+                  </span>
+                ) : isNameTaken ? (
+                  <span className="text-[10px] font-semibold text-rose-400">
+                    Already taken online
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-semibold text-amber-300">
+                    {nameValidation.reason}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={18}
+                  value={heroName}
+                  onChange={(e) => {
+                    setHasEditedName(true);
+                    setHeroName(e.target.value);
+                  }}
+                  placeholder="Enter unique adventurer name..."
+                  className={`flex-1 px-3.5 py-2 bg-[#0f0c09] border rounded text-sm text-[#f4e6cc] focus:outline-none ${
+                    isNameTaken
+                      ? 'border-rose-500/80 focus:border-rose-400'
+                      : !nameValidation.ok
+                        ? 'border-amber-600/70 focus:border-amber-400'
+                        : 'border-[#4a3a28] focus:border-[#d4a24c]'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    audio.uiClick();
+                    setHasEditedName(true);
+                    setHeroName(pickRandomStarterName(onlineNames));
+                  }}
+                  title="Pick a random available name"
+                  className="px-3 py-2 rounded bg-[#1d1711] hover:bg-[#2a2016] border border-[#4a3a28] text-xs font-semibold text-[#d4c2a3] hover:text-amber-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Random</span>
+                </button>
+              </div>
+              {isNameTaken && (
+                <p className="text-[11px] text-rose-300 mt-1">
+                  Another online player is already using &ldquo;{nameValidation.clean}&rdquo;. Please choose a different name.
+                </p>
+              )}
             </div>
 
             <div>
@@ -273,7 +380,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
 
           {/* Right: Selected Job Preview */}
-          <div className="lg:col-span-5 p-5 bg-[#120e0b] flex flex-col justify-between gap-4">
+          <div className="md:col-span-5 p-3.5 md:p-5 bg-[#120e0b] flex flex-col justify-between gap-3.5 md:gap-4">
             <div className="space-y-3.5">
               <div className="flex items-center gap-4 pb-3.5 border-b border-[#2e241a]">
                 <div className="w-20 h-22 bg-[#1c1610] border border-[#4a3a28] rounded flex items-center justify-center shrink-0">
@@ -370,13 +477,26 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 Starter Kit: Class Weapon · Armor · Bread &amp; Water · 30x HP &amp; MP Potions · 2 Lockpicks · 1 Bronze Key · 5 Free Stat Points · 2 Skill Points
               </div>
               <button
+                disabled={!canStartAdventure}
                 onClick={() => {
+                  if (!canStartAdventure) {
+                    audio.error();
+                    return;
+                  }
                   audio.levelUp();
-                  onStartNew(heroName, selectedJob);
+                  onStartNew(nameValidation.clean, selectedJob);
                 }}
-                className="w-full py-3 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-sm tracking-wide rounded border border-[#f5d78e]/60 transition-transform active:scale-[0.99] cursor-pointer"
+                className={`w-full py-3 font-bold text-sm tracking-wide rounded border transition-transform ${
+                  canStartAdventure
+                    ? 'bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] border-[#f5d78e]/60 active:scale-[0.99] cursor-pointer'
+                    : 'bg-[#2a2117] text-[#8a7962] border-[#443524] cursor-not-allowed'
+                }`}
               >
-                Enter Valdris Village as {activeJobDef.name}
+                {isNameTaken
+                  ? 'Name Already In Use — Choose Another'
+                  : !nameValidation.ok
+                    ? 'Enter a Valid Adventurer Name'
+                    : `Enter Valdris Village as ${activeJobDef.name}`}
               </button>
             </div>
           </div>

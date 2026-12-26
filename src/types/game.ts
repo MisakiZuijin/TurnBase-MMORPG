@@ -983,7 +983,6 @@ export type ActiveModal =
   | 'party'
   | 'chest'
   | 'npc'
-  | 'campfire'
   | 'settings';
 
 export interface RemotePlayerState {

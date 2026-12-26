@@ -112,6 +112,7 @@ export interface RenderContextState {
   rtSlashArcs: RealtimeSlashArc[];
   rtSkillEffects: RealtimeSkillEffect[];
   activeSkillAnim: ActiveHeroSkillAnim | null;
+  remoteSkillAnims: Record<string, ActiveHeroSkillAnim>;
   rtHazardZones: RealtimeHazardZone[];
   rtDashAfterimages: RealtimeDashAfterimage[];
   entityAnimStates: Record<string, EntityWalkAnimState>;
@@ -142,6 +143,7 @@ export function createRenderState(): RenderContextState {
     rtSlashArcs: [],
     rtSkillEffects: [],
     activeSkillAnim: null,
+    remoteSkillAnims: {},
     rtHazardZones: [],
     rtDashAfterimages: [],
     entityAnimStates: {},
@@ -281,13 +283,13 @@ function getNpcProximityGreeting(npc: NpcEntity, player: PlayerState, counter: n
     case 'innkeeper': {
       const lines = hpLow
         ? [
-            'You look battered! Care to rest and recover your strength?',
-            'Rough fight out there? Shall I prepare a warm bed?',
+            'You look battered! Catch your breath by the warm hearth!',
+            'Rough fight out there? Let the village warmth restore your strength!',
           ]
         : [
-            'Weary from the road? Care to rest for the night?',
-            'Need a warm bed and hot soup before heading out?',
-            'Welcome back! Want to restore your HP and stamina?',
+            'Weary from the road? Warm yourself by the hearth!',
+            'Feel free to cook fresh provisions at our inn hearth!',
+            'Welcome back to Valdris! The village aura speeds your recovery.',
           ];
       return lines[counter % lines.length];
     }
@@ -1509,15 +1511,80 @@ export function renderHD2DWorld(
           const sp = getAnimatedSpriteCanvas(rpSpriteKey, pose);
           const w = 44;
           const h = 48;
+
+          // Synchronized Remote Skill Cast Body Motion & Cast Ring (exact same motions as local player!)
+          const nowMs = performance.now();
+          let rSkillAnim: ActiveHeroSkillAnim | null = rc.remoteSkillAnims[rp.id] || null;
+          if (rSkillAnim && nowMs - rSkillAnim.startedAt >= rSkillAnim.durationMs) {
+            delete rc.remoteSkillAnims[rp.id];
+            rSkillAnim = null;
+          }
+          const rSkillMotion = !isDowned
+            ? computeHeroSkillMotionTransform(rSkillAnim, nowMs, faceSign)
+            : null;
+          const drawCx = cx + (rSkillMotion?.offsetX || 0);
+          const drawFootY = footY + (isDowned ? 4 : 0) + (rSkillMotion?.offsetY || 0);
+
+          if (rSkillMotion?.glowColor) {
+            ctx.save();
+            ctx.globalAlpha = 0.55 * (1 - rSkillMotion.progress * 0.5);
+            ctx.strokeStyle = rSkillMotion.glowColor;
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.ellipse(
+              cx,
+              footY,
+              20 + rSkillMotion.progress * 6,
+              8.5 + rSkillMotion.progress * 2.5,
+              0,
+              0,
+              Math.PI * 2
+            );
+            ctx.stroke();
+            ctx.restore();
+          }
+
           ctx.save();
           if (isDowned) ctx.globalAlpha = 0.45;
-          ctx.translate(cx, footY + (isDowned ? 4 : 0));
-          ctx.rotate(isDowned ? -0.45 : moving ? 0 : idle.tiltRad * faceSign);
-          ctx.scale(faceSign * idle.scaleX, idle.scaleY);
+          else if (rSkillMotion && rSkillMotion.alphaMult < 0.99) ctx.globalAlpha = rSkillMotion.alphaMult;
+          ctx.translate(drawCx, drawFootY);
+          ctx.rotate(
+            (isDowned ? -0.45 : moving ? 0 : idle.tiltRad * faceSign) + (rSkillMotion?.tiltRad || 0)
+          );
+          ctx.scale(
+            faceSign * idle.scaleX * (rSkillMotion?.scaleX ?? 1),
+            idle.scaleY * (rSkillMotion?.scaleY ?? 1)
+          );
           ctx.drawImage(sp, -w / 2, -h, w, h);
           ctx.restore();
-          if (!isDowned && !moving) {
-            drawIdleQuirkVfx(ctx, idle, cx, footY, w, h, faceSign);
+          if (!isDowned && !moving && !rSkillMotion) {
+            drawIdleQuirkVfx(ctx, idle, drawCx, drawFootY, w, h, faceSign);
+          }
+
+          // Active Shield Barrier Dome & Orbiting Guard Glints on remote player when shielded
+          if (!isDowned && rp.shield > 0) {
+            const shPulse = 0.72 + 0.25 * Math.sin(time * 5.2 + rpIdx);
+            const shY = py + TILE_H - 24;
+            ctx.save();
+            ctx.fillStyle = `rgba(96, 165, 250, ${0.14 * shPulse})`;
+            ctx.beginPath();
+            ctx.arc(cx, shY, 22, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = `rgba(125, 211, 252, ${0.88 * shPulse})`;
+            ctx.lineWidth = 2.4;
+            ctx.beginPath();
+            ctx.arc(cx, shY, 22, 0, Math.PI * 2);
+            ctx.stroke();
+            for (let si = 0; si < 3; si++) {
+              const sa = time * 2.8 + (si * Math.PI * 2) / 3;
+              const sx = cx + Math.cos(sa) * 22;
+              const sy = shY + Math.sin(sa) * 22;
+              ctx.fillStyle = '#e0f2fe';
+              ctx.beginPath();
+              ctx.arc(sx, sy, 2.3, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.restore();
           }
 
           // Overhead Nameplate + HP/Shield Bar
@@ -1756,14 +1823,16 @@ export function renderHD2DWorld(
     });
   });
 
-  // Dash Afterimages (crisp fading stride silhouettes behind player during Dash!)
+  // Dash Afterimages (crisp fading stride silhouettes behind local & remote players during Dash!)
   if (!isTitleBackdrop && rc.rtDashAfterimages && rc.rtDashAfterimages.length > 0) {
     const heroSp = getAnimatedSpriteCanvas(getPlayerHeroSpriteKey(player), 'walk1');
     const nowMs = performance.now();
     for (const img of rc.rtDashAfterimages) {
+      if (nowMs < img.createdAt) continue;
       const rem = 1 - Math.max(0, nowMs - img.createdAt) / Math.max(1, img.durationMs);
       if (rem <= 0) continue;
       const alpha = Math.max(0, Math.min(1, rem)) * 0.45;
+      const imgSp = img.spriteKey ? getAnimatedSpriteCanvas(img.spriteKey, 'walk1') : heroSp;
       queue.push({
         sortY: img.y + 0.65,
         draw: () => {
@@ -1775,7 +1844,7 @@ export function renderHD2DWorld(
           ctx.filter = 'brightness(1.5) saturate(1.4)';
           ctx.translate(ax, ay);
           ctx.scale(fSign, 1);
-          ctx.drawImage(heroSp, -21, -46, 42, 46);
+          ctx.drawImage(imgSp, -21, -46, 42, 46);
           ctx.restore();
         },
       });

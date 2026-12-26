@@ -113,6 +113,7 @@ export interface RealtimeProjectile {
   secondaryStatusApply?: { type: any; turns: number; power: number; chance: number };
   sourceMobId?: string;
   sourceName?: string;
+  visualOnly?: boolean;
 }
 
 export interface RealtimeSlashArc {
@@ -164,6 +165,7 @@ export interface RealtimeDashAfterimage {
   createdAt: number;
   durationMs: number;
   color: string;
+  spriteKey?: string;
 }
 
 export interface RoamWalkerState {
@@ -3310,6 +3312,18 @@ export function tickRealtimeWorld(
   for (const proj of rtState.projectiles) {
     proj.life += dt;
     if (proj.life >= proj.maxLife) {
+      if (proj.visualOnly) {
+        if (proj.visualStyle === 'flask' || proj.aoeRadius) {
+          fx.vfx(
+            proj.x,
+            proj.y,
+            proj.damageType === 'poison' ? 'poison' : proj.damageType === 'ice' ? 'ice' : proj.damageType === 'dark' ? 'dark' : 'fire',
+            proj.color,
+            Math.max(0.65, (proj.aoeRadius || 1.1) * 0.72)
+          );
+        }
+        continue;
+      }
       if (proj.owner === 'player' && proj.visualStyle === 'flask' && proj.aoeRadius) {
         detonateFlaskAoe(proj);
       }
@@ -3321,11 +3335,39 @@ export function tickRealtimeWorld(
     const tx = Math.floor(proj.x + 0.5);
     const ty = Math.floor(proj.y + 0.5);
     if (tx < 0 || tx >= region.width || ty < 0 || ty >= region.height || isTileOpaqueWall(region.tiles[ty][tx])) {
+      if (proj.visualOnly) {
+        fx.vfx(
+          proj.x,
+          proj.y,
+          proj.damageType === 'poison' ? 'poison' : proj.damageType === 'ice' ? 'ice' : proj.damageType === 'dark' ? 'dark' : 'fire',
+          proj.color,
+          proj.visualStyle === 'flask' || proj.aoeRadius ? Math.max(0.65, (proj.aoeRadius || 1.1) * 0.72) : 0.45
+        );
+        continue;
+      }
       if (proj.owner === 'player' && proj.visualStyle === 'flask' && proj.aoeRadius) {
         detonateFlaskAoe(proj);
       } else {
         fx.vfx(proj.x, proj.y, 'fire', proj.color, 0.45);
       }
+      continue;
+    }
+
+    if (proj.visualOnly) {
+      const hitMob = region.monsters.find(
+        (m) => Math.hypot(m.x - proj.x, m.y - proj.y) <= proj.radius + (m.tier === 'boss' ? 0.58 : 0.4)
+      );
+      if (hitMob) {
+        fx.vfx(
+          proj.x,
+          proj.y,
+          proj.damageType === 'poison' ? 'poison' : proj.damageType === 'ice' ? 'ice' : proj.damageType === 'dark' ? 'dark' : 'fire',
+          proj.color,
+          proj.aoeRadius ? proj.aoeRadius * 0.68 : 0.62
+        );
+        continue;
+      }
+      aliveProjectiles.push(proj);
       continue;
     }
 

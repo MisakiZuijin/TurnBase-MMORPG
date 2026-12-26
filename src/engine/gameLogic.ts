@@ -5835,51 +5835,6 @@ export function unequipItem(
   return { ok: true, msg };
 }
 
-export function restAtCampfireOrInn(player: PlayerState, world: WorldState, isInn: boolean): boolean {
-  const maxHunger = player.maxHunger || getMaxHungerForJob(player.activeJob);
-  const maxThirst = player.maxThirst || getMaxThirstForJob(player.activeJob);
-  if (isInn) {
-    const cost = hasPassive(player, 'bard') ? 16 : 20;
-    if (player.gold < cost) {
-      audio.error();
-      pushLog(world, `Not enough Gold to rest at the inn (requires ${cost} Gold).`, 'system');
-      return false;
-    }
-    player.gold -= cost;
-    player.hunger = maxHunger;
-    player.thirst = maxThirst;
-  } else {
-    player.hunger = Math.max(0, player.hunger - 8);
-    player.thirst = Math.max(0, player.thirst - 8);
-  }
-  const d = getDerivedStats(player);
-  player.maxHp = d.maxHp;
-  player.maxMp = d.maxMp;
-  player.maxStamina = d.maxStamina;
-  player.hp = player.maxHp;
-  player.mp = player.maxMp;
-  player.stamina = player.maxStamina;
-  player.statuses = player.statuses.filter((s) => !['poison', 'burn', 'bleed', 'curse', 'slow'].includes(s.type));
-  player.allies.forEach((a) => { a.hp = a.maxHp; });
-
-  world.hour = (world.hour + 6) % 24;
-  world.worldSeconds = (world.hour * 60 + world.minute) * 60 + (world.second || 0);
-  if (world.hour < 6) {
-    world.day += 1;
-    rotateDailyWorldEvent(world, player);
-  }
-  tickChestRegeneration(world, player.regionId);
-  audio.campfire();
-  pushLog(
-    world,
-    isInn
-      ? 'Rested soundly at the Warm Dawn Inn. HP, MP, Hunger & Thirst fully restored!'
-      : 'Rested by the warm Campfire. HP, MP & Stamina fully restored!',
-    'survival'
-  );
-  return true;
-}
-
 export function recruitNpcToParty(
   player: PlayerState,
   world: WorldState,

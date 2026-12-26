@@ -9,6 +9,9 @@ import {
   WorldEventId,
 } from '../types/game';
 import { MqttWsClient } from './mqttWsClient';
+import type { HeroSkillMotion, SkillAnimPattern } from './skillAnimations';
+import type { ProjectileVisualStyle, RealtimeProjectile } from './realtimeEngine';
+import type { VisualEffect } from '../types/game';
 
 export interface ServerClockSync {
   day: number;
@@ -17,6 +20,82 @@ export interface ServerClockSync {
   minute: number;
   second: number;
   worldEventId: WorldEventId;
+}
+
+export interface SyncedSkillEffectPayload {
+  pattern: SkillAnimPattern;
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  angle: number;
+  radiusTiles: number;
+  color: string;
+  secondaryColor: string;
+  variant?: string;
+  durationMs: number;
+}
+
+export interface SyncedHeroAnimPayload {
+  skillId: string;
+  skillName: string;
+  motion: HeroSkillMotion;
+  color: string;
+  angle: number;
+  durationMs: number;
+}
+
+export interface SyncedSlashArcPayload {
+  x: number;
+  y: number;
+  angle: number;
+  radius: number;
+  color: string;
+  durationMs: number;
+  fullCircle?: boolean;
+  spreadRad?: number;
+  lineWidth?: number;
+}
+
+export interface SyncedProjectilePayload {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  color: string;
+  damageType: RealtimeProjectile['damageType'];
+  radius: number;
+  aoeRadius?: number;
+  maxLife: number;
+  visualStyle?: ProjectileVisualStyle;
+  pierceLeft?: number;
+}
+
+export interface SyncedDashAfterimagePayload {
+  x: number;
+  y: number;
+  facing: 'left' | 'right';
+  durationMs: number;
+  color: string;
+  spriteKey?: string;
+  delayMs?: number;
+}
+
+export interface SyncedVfxPayload {
+  x: number;
+  y: number;
+  kind: VisualEffect['kind'];
+  color: string;
+  radius?: number;
+}
+
+export interface SyncedVisualActionPayload {
+  skillEffects?: SyncedSkillEffectPayload[];
+  heroAnim?: SyncedHeroAnimPayload;
+  slashArcs?: SyncedSlashArcPayload[];
+  projectiles?: SyncedProjectilePayload[];
+  dashAfterimages?: SyncedDashAfterimagePayload[];
+  vfx?: SyncedVfxPayload[];
 }
 
 export interface RemoteActionEvent {
@@ -30,6 +109,7 @@ export interface RemoteActionEvent {
   ty: number;
   radius: number;
   label: string;
+  visuals?: SyncedVisualActionPayload;
 }
 
 export interface PartyAssistEvent {
@@ -83,6 +163,7 @@ export interface MultiplayerCallbacks {
   onPartyAssist: (assist: PartyAssistEvent) => void;
   onPartySupport: (support: PartySupportEvent) => void;
   onNotice: (text: string) => void;
+  onNameAssigned?: (newName: string, originalName: string) => void;
 }
 
 const GLOBAL_MQTT_BROKERS = [
@@ -153,6 +234,156 @@ function computeSharedRealmClock(nowMs = Date.now()): ServerClockSync {
   };
 }
 
+export function normalizePlayerName(raw: string): string {
+  return String(raw || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 18);
+}
+
+export function playerNameKey(raw: string): string {
+  return normalizePlayerName(raw).toLowerCase();
+}
+
+export function isPlayerNameValid(raw: string): { ok: boolean; reason?: string; clean: string } {
+  const clean = normalizePlayerName(raw);
+  if (clean.length < 2) {
+    return { ok: false, reason: 'Name must be at least 2 characters.', clean };
+  }
+  if (!/^[A-Za-z0-9 _\-'#]+$/.test(clean)) {
+    return { ok: false, reason: 'Use only letters, numbers, spaces, - or _.', clean };
+  }
+  return { ok: true, clean };
+}
+
+export function pickUniquePlayerName(desired: string, takenNames: Iterable<string>): string {
+  const clean = normalizePlayerName(desired) || 'Adventurer';
+  const taken = new Set<string>();
+  for (const n of takenNames) {
+    const k = playerNameKey(n);
+    if (k) taken.add(k);
+  }
+  if (!taken.has(playerNameKey(clean))) return clean;
+  const base = clean.replace(/\s+#\d+$/, '').trim() || 'Adventurer';
+  for (let num = 2; num <= 999; num++) {
+    const suffix = ` #${num}`;
+    const candidate = `${base.slice(0, Math.max(2, 18 - suffix.length)).trim()}${suffix}`;
+    if (!taken.has(playerNameKey(candidate))) return candidate;
+  }
+  return `${base.slice(0, 12)} #${Math.floor(1000 + Math.random() * 8999)}`.slice(0, 18);
+}
+
+/**
+ * Lightweight live watcher for Character Creation so players immediately see
+ * which adventurer names are currently in use online (works on Vercel & local server).
+ */
+export function watchOnlinePlayerNames(onUpdate: (names: string[]) => void): () => void {
+  let stopped = false;
+  const byId = new Map<string, { name: string; seenAt: number }>();
+  let mqtt: MqttWsClient | null = null;
+  let brokerIdx = 0;
+
+  const emit = () => {
+    if (stopped) return;
+    const now = Date.now();
+    const list: string[] = [];
+    for (const [id, rec] of Array.from(byId.entries())) {
+      if (now - rec.seenAt > 25_000) {
+        byId.delete(id);
+      } else {
+        list.push(rec.name);
+      }
+    }
+    onUpdate(list);
+  };
+
+  // Also query local backend status if running locally (silently ignored on Vercel static)
+  if (typeof window !== 'undefined') {
+    fetch('/api/multiplayer/status', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!ct.includes('application/json')) return;
+        const data = (await res.json()) as { onlineNames?: unknown };
+        if (Array.isArray(data?.onlineNames)) {
+          data.onlineNames.forEach((n, idx) => {
+            if (typeof n === 'string' && n.trim()) {
+              byId.set(`local_${idx}_${playerNameKey(n)}`, { name: n.trim(), seenAt: Date.now() });
+            }
+          });
+          emit();
+        }
+      })
+      .catch(() => {
+        // Static host (e.g. Vercel) — rely on Global MQTT WSS below
+      });
+  }
+
+  const tryBroker = () => {
+    if (stopped || brokerIdx >= GLOBAL_MQTT_BROKERS.length) return;
+    const url = GLOBAL_MQTT_BROKERS[brokerIdx];
+    const client = new MqttWsClient({
+      url,
+      clientId: `aov_chk_${randomId('c', 8)}`,
+      keepAliveSec: 25,
+      onConnect: () => {
+        if (stopped) {
+          client.disconnect();
+          return;
+        }
+        client.subscribe([
+          `${REALM_TOPIC_PREFIX}/presence/hello`,
+          `${REALM_TOPIC_PREFIX}/presence/state`,
+          `${REALM_TOPIC_PREFIX}/presence/left`,
+        ]);
+        // Ping online players so they share their current names right away
+        client.publish(`${REALM_TOPIC_PREFIX}/presence/who`, JSON.stringify({ ts: Date.now() }));
+      },
+      onMessage: (topic, rawPayload) => {
+        if (stopped) return;
+        try {
+          const msg = JSON.parse(rawPayload) as Record<string, unknown>;
+          const pid = String(msg.id || '');
+          if (!pid) return;
+          if (topic.endsWith('/presence/left')) {
+            byId.delete(pid);
+            emit();
+            return;
+          }
+          const name = normalizePlayerName(String(msg.name || ''));
+          if (name) {
+            byId.set(pid, { name, seenAt: Date.now() });
+            emit();
+          }
+        } catch {
+          // ignore malformed payload
+        }
+      },
+      onClose: (opened) => {
+        if (stopped) return;
+        if (!opened) {
+          brokerIdx += 1;
+          tryBroker();
+        }
+      },
+    });
+    mqtt = client;
+    client.connect(4000);
+  };
+
+  tryBroker();
+
+  return () => {
+    stopped = true;
+    try {
+      mqtt?.disconnect();
+    } catch {
+      // ignore
+    }
+    mqtt = null;
+  };
+}
+
 export class MultiplayerClient {
   private mqtt: MqttWsClient | null = null;
   private ws: WebSocket | null = null;
@@ -176,6 +407,8 @@ export class MultiplayerClient {
   private lastKnownRealmDay = -1;
   private pendingJoinCode: string | null = null;
   private unloadHandlerBound: (() => void) | null = null;
+  private joinedAt = Date.now();
+  private remoteJoinedAt = new Map<string, number>();
 
   public connected = false;
   public transportMode: 'global' | 'ws' | 'sse' | 'none' = 'none';
@@ -208,6 +441,9 @@ export class MultiplayerClient {
   public connect(initialProfile: LocalPlayerBroadcast) {
     this.lastProfile = initialProfile;
     this.closedManually = false;
+    if (!this.connected) {
+      this.joinedAt = Date.now();
+    }
     if (this.connected) {
       this.publishHello(initialProfile);
       return;
@@ -221,6 +457,15 @@ export class MultiplayerClient {
     } else {
       this.openGlobalRelay();
     }
+  }
+
+  public isNameTakenByRemote(candidate: string): boolean {
+    const key = playerNameKey(candidate);
+    if (!key) return false;
+    for (const rp of this.remotePlayers.values()) {
+      if (playerNameKey(rp.name) === key) return true;
+    }
+    return false;
   }
 
   public disconnect() {
@@ -430,8 +675,48 @@ export class MultiplayerClient {
       isMoving: Boolean(profile.isMoving),
       partyId: this.party?.id || null,
       npcCount: profile.npcCount,
+      joinedAt: this.joinedAt,
       ts: Date.now(),
     };
+  }
+
+  private resolveLocalNameCollision() {
+    if (!this.lastProfile || !this.selfId) return;
+    const myKey = playerNameKey(this.lastProfile.name);
+    if (!myKey) return;
+
+    let conflictWinner: RemotePlayerState | null = null;
+    for (const rp of this.remotePlayers.values()) {
+      if (playerNameKey(rp.name) !== myKey) continue;
+      const rpJoined = this.remoteJoinedAt.get(rp.id) ?? 0;
+      const theyHavePriority =
+        rpJoined < this.joinedAt || (rpJoined === this.joinedAt && rp.id < this.selfId);
+      if (theyHavePriority) {
+        conflictWinner = rp;
+        break;
+      }
+    }
+
+    if (!conflictWinner) return;
+
+    const originalName = this.lastProfile.name;
+    const uniqueName = pickUniquePlayerName(
+      originalName,
+      Array.from(this.remotePlayers.values()).map((r) => r.name)
+    );
+    if (playerNameKey(uniqueName) === myKey) return;
+
+    this.lastProfile = { ...this.lastProfile, name: uniqueName };
+    if (this.party) {
+      this.syncPartyMembersFromPresence();
+      if (this.transportMode === 'global') {
+        this.broadcastGlobalPartySync(this.party);
+      }
+    }
+    this.callbacks.onNameAssigned?.(uniqueName, originalName);
+    if (this.transportMode === 'global') {
+      this.publishGlobalPresence('state', this.lastProfile);
+    }
   }
 
   private publishGlobalPresence(kind: 'hello' | 'state', profile: LocalPlayerBroadcast) {
@@ -545,11 +830,31 @@ export class MultiplayerClient {
       : topic;
 
     switch (subTopic) {
+      case 'presence/who': {
+        if (this.lastProfile) {
+          const jitter = 20 + Math.floor(Math.random() * 120);
+          window.setTimeout(() => {
+            if (this.transportMode === 'global' && this.connected && this.lastProfile) {
+              this.publishGlobalPresence('state', this.lastProfile);
+            }
+          }, jitter);
+        }
+        break;
+      }
+
       case 'presence/hello':
       case 'presence/state': {
         const pid = String(msg.id || '');
         if (!pid || pid === this.selfId) return;
+        const remoteJoinTs = Number(msg.joinedAt);
+        if (Number.isFinite(remoteJoinTs) && remoteJoinTs > 0) {
+          const existingJoin = this.remoteJoinedAt.get(pid);
+          this.remoteJoinedAt.set(pid, existingJoin ? Math.min(existingJoin, remoteJoinTs) : remoteJoinTs);
+        } else if (!this.remoteJoinedAt.has(pid)) {
+          this.remoteJoinedAt.set(pid, Date.now());
+        }
         this.upsertRemotePlayer(msg);
+        this.resolveLocalNameCollision();
 
         // If a newcomer just said hello, reply shortly with our state so they immediately see us even if we're idle!
         if (subTopic === 'presence/hello' && this.lastProfile) {
@@ -571,6 +876,7 @@ export class MultiplayerClient {
       case 'presence/left': {
         const pid = String(msg.id || '');
         if (!pid || pid === this.selfId) return;
+        this.remoteJoinedAt.delete(pid);
         this.removeRemotePlayer(pid);
         break;
       }
@@ -590,6 +896,10 @@ export class MultiplayerClient {
           ty: Number(msg.ty) || 0,
           radius: Number(msg.radius) || 1,
           label: String(msg.label || ''),
+          visuals:
+            msg.visuals && typeof msg.visuals === 'object'
+              ? (msg.visuals as SyncedVisualActionPayload)
+              : undefined,
         });
         break;
       }
@@ -599,8 +909,6 @@ export class MultiplayerClient {
         if (!cm.id || !cm.text) return;
         if (cm.channel === 'party') {
           if (!this.party || String(msg.partyId || '') !== this.party.id) return;
-        } else if (cm.channel === 'region') {
-          if (this.lastProfile && cm.regionId && cm.regionId !== this.lastProfile.regionId) return;
         }
         if (!this.chatMessages.some((m) => m.id === cm.id)) {
           this.chatMessages = [...this.chatMessages.slice(-59), cm];
@@ -1127,8 +1435,19 @@ export class MultiplayerClient {
         }
         break;
       }
+      case 'player:name_assigned': {
+        const assigned = normalizePlayerName(String(msg.name || ''));
+        const original = normalizePlayerName(String(msg.originalName || this.lastProfile?.name || ''));
+        if (assigned && this.lastProfile) {
+          this.lastProfile = { ...this.lastProfile, name: assigned };
+          this.callbacks.onNameAssigned?.(assigned, original || assigned);
+          this.callbacks.onStateChanged();
+        }
+        break;
+      }
       case 'player:left': {
         const pid = typeof msg.playerId === 'string' ? msg.playerId : '';
+        this.remoteJoinedAt.delete(pid);
         if (pid && this.remotePlayers.delete(pid)) this.callbacks.onStateChanged();
         break;
       }
@@ -1144,6 +1463,10 @@ export class MultiplayerClient {
           ty: Number(msg.ty) || 0,
           radius: Number(msg.radius) || 1,
           label: String(msg.label || ''),
+          visuals:
+            msg.visuals && typeof msg.visuals === 'object'
+              ? (msg.visuals as SyncedVisualActionPayload)
+              : undefined,
         });
         break;
       }
@@ -1313,7 +1636,8 @@ export class MultiplayerClient {
     tx: number,
     ty: number,
     radius = 1.1,
-    label = ''
+    label = '',
+    visuals?: SyncedVisualActionPayload
   ) {
     if (!this.connected) return;
     if (this.transportMode === 'global' && this.mqtt && this.selfId) {
@@ -1331,11 +1655,23 @@ export class MultiplayerClient {
           ty: Number(ty.toFixed(2)),
           radius,
           label,
+          ...(visuals ? { visuals } : {}),
         })
       );
       return;
     }
-    this.sendLocalServerJson({ type: 'player:action', kind, color, x, y, tx, ty, radius, label });
+    this.sendLocalServerJson({
+      type: 'player:action',
+      kind,
+      color,
+      x,
+      y,
+      tx,
+      ty,
+      radius,
+      label,
+      ...(visuals ? { visuals } : {}),
+    });
   }
 
   public createParty() {

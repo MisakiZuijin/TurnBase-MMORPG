@@ -493,6 +493,7 @@ class RetroAudio {
   private currentTrack: BgmTrackId | null = null;
   private bgmStep = 0;
   private unlockBound = false;
+  private userUnlocked = false;
   private settings: AudioVolumeSettings = loadSavedAudioSettings();
   private listeners: Set<(s: AudioVolumeSettings) => void> = new Set();
 
@@ -547,7 +548,7 @@ class RetroAudio {
     this.settings.master = clamp01(v);
     if (this.settings.master > 0 && this.settings.muted) {
       this.settings.muted = false;
-      if (this.currentTrack && this.bgmTimer === null) this.startBgmLoop();
+      if (this.currentTrack && this.bgmTimer === null && this.userUnlocked) this.startBgmLoop();
     }
     this.applyGains();
     this.persistSettings();
@@ -573,29 +574,57 @@ class RetroAudio {
   private bindGestureUnlock() {
     if (typeof window === 'undefined' || this.unlockBound) return;
     this.unlockBound = true;
+    const cleanup = () => {
+      window.removeEventListener('pointerdown', unlock, true);
+      window.removeEventListener('touchstart', unlock, true);
+      window.removeEventListener('keydown', unlock, true);
+      window.removeEventListener('click', unlock, true);
+    };
     const unlock = () => {
+      this.userUnlocked = true;
       if (this.settings.muted) return;
-      const ctx = this.ensureContext();
-      if (ctx && ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
-      }
-      if (this.currentTrack && this.bgmTimer === null) {
-        this.startBgmLoop();
+      const ctx = this.ensureContext(true);
+      if (!ctx) return;
+      if (ctx.state === 'running') {
+        if (this.currentTrack && this.bgmTimer === null) {
+          this.startBgmLoop();
+        }
+        cleanup();
+      } else if (ctx.state === 'suspended') {
+        ctx.resume().then(() => {
+          if (ctx.state === 'running') {
+            if (this.currentTrack && !this.settings.muted && this.bgmTimer === null) {
+              this.startBgmLoop();
+            }
+            cleanup();
+          }
+        }).catch(() => {});
       }
     };
-    window.addEventListener('pointerdown', unlock, { passive: true });
-    window.addEventListener('keydown', unlock, { passive: true });
+    // Use capture phase so audio unlocks BEFORE any button's React onClick SFX fires
+    window.addEventListener('pointerdown', unlock, { passive: true, capture: true });
+    window.addEventListener('touchstart', unlock, { passive: true, capture: true });
+    window.addEventListener('keydown', unlock, { passive: true, capture: true });
+    window.addEventListener('click', unlock, { passive: true, capture: true });
   }
 
-  private ensureContext(): AudioContext | null {
+  private ensureContext(fromGesture = false): AudioContext | null {
     if (this.settings.muted) return null;
+    if (!this.userUnlocked && !fromGesture) {
+      const hasActivation =
+        typeof navigator !== 'undefined' &&
+        (navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } }).userActivation
+          ?.hasBeenActive;
+      if (!hasActivation) return null;
+      this.userUnlocked = true;
+    }
     if (!this.ctx && typeof window !== 'undefined') {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         this.ctx = new AudioCtx();
       }
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.ctx && this.ctx.state === 'suspended' && (this.userUnlocked || fromGesture)) {
       this.ctx.resume().catch(() => {});
     }
     if (this.ctx && !this.masterGain) {
@@ -633,8 +662,8 @@ class RetroAudio {
     if (flag) {
       this.stopBgmTimer();
       this.applyGains();
-    } else {
-      const ctx = this.ensureContext();
+    } else if (this.userUnlocked) {
+      const ctx = this.ensureContext(true);
       if (ctx) {
         this.applyGains();
       }
@@ -647,7 +676,7 @@ class RetroAudio {
 
   public setBgmTrack(track: BgmTrackId | null) {
     if (track === this.currentTrack) {
-      if (track && !this.settings.muted && this.bgmTimer === null) {
+      if (track && !this.settings.muted && this.userUnlocked && this.bgmTimer === null) {
         this.startBgmLoop();
       }
       return;
@@ -655,7 +684,7 @@ class RetroAudio {
     this.currentTrack = track;
     this.bgmStep = 0;
     this.stopBgmTimer();
-    if (track && !this.settings.muted) {
+    if (track && !this.settings.muted && this.userUnlocked) {
       this.startBgmLoop();
     }
   }
@@ -673,7 +702,7 @@ class RetroAudio {
   }
 
   private startBgmLoop() {
-    if (typeof window === 'undefined' || !this.currentTrack || this.settings.muted) return;
+    if (typeof window === 'undefined' || !this.currentTrack || this.settings.muted || !this.userUnlocked) return;
     this.stopBgmTimer();
     const spec = BGM_TRACKS[this.currentTrack];
     if (!spec) return;
@@ -746,7 +775,7 @@ class RetroAudio {
   }
 
   private playBgmStep() {
-    if (this.settings.muted || !this.currentTrack || this.settings.bgm <= 0.001) return;
+    if (this.settings.muted || !this.currentTrack || this.settings.bgm <= 0.001 || !this.userUnlocked) return;
     const ctx = this.ensureContext();
     if (!ctx || ctx.state !== 'running') return;
 
@@ -789,9 +818,9 @@ class RetroAudio {
     gainPeak = 0.08,
     delay = 0
   ) {
-    if (this.settings.sfx <= 0.001) return;
+    if (this.settings.sfx <= 0.001 || !this.userUnlocked) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain) return;
+    if (!ctx || ctx.state !== 'running' || !this.sfxGain) return;
 
     const now = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
@@ -813,9 +842,9 @@ class RetroAudio {
   }
 
   private playNoise(duration: number, gainPeak = 0.07, highpass = 600, delay = 0) {
-    if (this.settings.sfx <= 0.001) return;
+    if (this.settings.sfx <= 0.001 || !this.userUnlocked) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain) return;
+    if (!ctx || ctx.state !== 'running' || !this.sfxGain) return;
 
     const now = ctx.currentTime + delay;
     const bufferSize = Math.floor(ctx.sampleRate * duration);

@@ -456,6 +456,24 @@ function registerClient(
   return client;
 }
 
+function makeUniqueServerName(desired: string, selfId: string): string {
+  const clean = desired.replace(/\s+/g, ' ').trim().slice(0, 18) || 'Adventurer';
+  const taken = new Set<string>();
+  for (const p of players.values()) {
+    if (p.id !== selfId && p.name) {
+      taken.add(p.name.trim().toLowerCase());
+    }
+  }
+  if (!taken.has(clean.toLowerCase())) return clean;
+  const base = clean.replace(/\s+#\d+$/, '').trim() || 'Adventurer';
+  for (let num = 2; num <= 999; num++) {
+    const suffix = ` #${num}`;
+    const candidate = `${base.slice(0, Math.max(2, 18 - suffix.length)).trim()}${suffix}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${base.slice(0, 12)} #${Math.floor(1000 + Math.random() * 8999)}`.slice(0, 18);
+}
+
 function handleIncomingPayload(client: ServerPlayer, msg: Record<string, unknown>) {
   const now = Date.now();
   client.isAlive = true;
@@ -479,7 +497,16 @@ function handleIncomingPayload(client: ServerPlayer, msg: Record<string, unknown
       const prevJob = client.jobId;
       const prevName = client.name;
 
-      client.name = sanitizeText(msg.name, 20, client.name);
+      const desiredName = sanitizeText(msg.name, 18, client.name);
+      const uniqueName = makeUniqueServerName(desiredName, client.id);
+      client.name = uniqueName;
+      if (uniqueName.toLowerCase() !== desiredName.toLowerCase()) {
+        sendToPlayer(client, {
+          type: 'player:name_assigned',
+          name: uniqueName,
+          originalName: desiredName,
+        });
+      }
       client.jobId = sanitizeJobId(msg.jobId ?? client.jobId);
       const rawTier = Number(msg.jobTier);
       client.jobTier = rawTier === 3 ? 3 : rawTier === 2 ? 2 : 1;
@@ -523,7 +550,7 @@ function handleIncomingPayload(client: ServerPlayer, msg: Record<string, unknown
     }
 
     case 'player:action': {
-      if (now - client.lastActionAt < 75) return;
+      if (now - client.lastActionAt < 55) return;
       client.lastActionAt = now;
 
       const kind = sanitizeText(msg.kind, 24, 'slash');
@@ -532,8 +559,24 @@ function handleIncomingPayload(client: ServerPlayer, msg: Record<string, unknown
       const y = clampNum(msg.y, -5, 220, client.y);
       const tx = clampNum(msg.tx, -5, 220, x);
       const ty = clampNum(msg.ty, -5, 220, y);
-      const radius = clampNum(msg.radius, 0.3, 6, 1.1);
-      const label = sanitizeText(msg.label, 32, '');
+      const radius = clampNum(msg.radius, 0.3, 12, 1.1);
+      const label = sanitizeText(msg.label, 36, '');
+
+      // Pass through bounded visual animation payload so remote players see identical skill/weapon VFX
+      let visuals: Record<string, unknown> | undefined;
+      if (msg.visuals && typeof msg.visuals === 'object' && !Array.isArray(msg.visuals)) {
+        const rawV = msg.visuals as Record<string, unknown>;
+        const cleanV: Record<string, unknown> = {};
+        if (Array.isArray(rawV.skillEffects)) cleanV.skillEffects = rawV.skillEffects.slice(0, 6);
+        if (rawV.heroAnim && typeof rawV.heroAnim === 'object' && !Array.isArray(rawV.heroAnim)) {
+          cleanV.heroAnim = rawV.heroAnim;
+        }
+        if (Array.isArray(rawV.slashArcs)) cleanV.slashArcs = rawV.slashArcs.slice(0, 8);
+        if (Array.isArray(rawV.projectiles)) cleanV.projectiles = rawV.projectiles.slice(0, 12);
+        if (Array.isArray(rawV.dashAfterimages)) cleanV.dashAfterimages = rawV.dashAfterimages.slice(0, 8);
+        if (Array.isArray(rawV.vfx)) cleanV.vfx = rawV.vfx.slice(0, 10);
+        if (Object.keys(cleanV).length > 0) visuals = cleanV;
+      }
 
       broadcastRegion(
         client.regionId,
@@ -549,6 +592,7 @@ function handleIncomingPayload(client: ServerPlayer, msg: Record<string, unknown
           ty,
           radius,
           label,
+          ...(visuals ? { visuals } : {}),
         },
         client.id
       );
@@ -873,7 +917,9 @@ function handleIncomingPayload(client: ServerPlayer, msg: Record<string, unknown
           if (m) sendToPlayer(m, { type: 'chat:message', message: chatMsg });
         }
       } else {
-        broadcastRegion(client.regionId, { type: 'chat:message', message: chatMsg });
+        for (const p of players.values()) {
+          sendToPlayer(p, { type: 'chat:message', message: chatMsg });
+        }
       }
       break;
     }
@@ -901,6 +947,7 @@ async function startServer() {
   app.get('/api/multiplayer/status', (_req, res) => {
     res.json({
       onlineCount: players.size,
+      onlineNames: Array.from(players.values()).map((p) => p.name),
       ...getClockPayload(),
     });
   });

@@ -7,12 +7,28 @@
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
   }
 
+  html,
   body {
     font-family: var(--font-sans);
     background-color: #0d0b09;
     color: #ede4d3;
     user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
     overflow: hidden;
+    height: 100dvh;
+    width: 100vw;
+  }
+
+  .touch-game-surface {
+    touch-action: none;
+  }
+
+  .touch-scroll {
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
   }
 
   h1, h2, h3, .font-display {

@@ -80,7 +80,7 @@ const TOWN_TOUR_STOPS: TownIntroStop[] = [
     npcId: 'npc_inn',
     roleLabel: 'Warm Dawn Innkeeper',
     speech:
-      'And finally, welcome to Warm Dawn Inn! Rest here to restore 100% of your HP, MP, Stamina, Hunger, and Thirst, and save your progress safely. Valdris stands behind you — good luck out there!',
+      'And finally, welcome to Warm Dawn Inn! Standing inside Valdris Village or beside any Campfire restores your HP, MP, and Stamina naturally at 2.5x speed, and you can cook meals anytime. Valdris stands behind you — good luck out there!',
     tip: 'You are now ready to explore Valdris Village and claim your first bounty.',
   },
 ];

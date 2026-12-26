@@ -111,7 +111,6 @@ import {
   pushLog,
   recruitNpcToParty,
   reforgeEquipmentItem,
-  restAtCampfireOrInn,
   setAllyTactic,
   syncQuestBoardForPlayer,
   THROWABLE_SLOT_PREFIX,
@@ -209,7 +208,7 @@ interface GameModalsProps {
   onMutate: () => void;
   onUseInventoryItem: (templateId: string) => void;
   onTriggerOpenChest: (chest: ChestEntity, method: 'free' | 'key' | 'lockpick') => void;
-  onRest: (isInn: boolean) => void;
+  onRenamePlayer?: (newName: string) => { ok: boolean; msg: string };
   onStartGuildTrial?: (tier: 2 | 3) => void;
 }
 
@@ -411,7 +410,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onMutate,
   onUseInventoryItem,
   onTriggerOpenChest,
-  onRest,
+  onRenamePlayer,
   onStartGuildTrial,
 }) => {
   const [craftTab, setCraftTab] = useState<'refining' | 'smithing' | 'alchemy' | 'cooking'>('refining');
@@ -421,6 +420,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const [chatDraft, setChatDraft] = useState('');
   const [partyCodeDraft, setPartyCodeDraft] = useState('');
   const [copiedInvite, setCopiedInvite] = useState<'code' | 'link' | null>(null);
+  const [renamingHero, setRenamingHero] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renameMsg, setRenameMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [rebinding, setRebinding] = useState<
     { context: 'overworld'; action: OverworldAction } | { context: 'battle'; action: BattleActionKey } | null
   >(null);
@@ -723,7 +725,6 @@ export const GameModals: React.FC<GameModalsProps> = ({
     party: 'Party & Online Players',
     chest: 'Treasure Chest',
     npc: activeNpc ? `${activeNpc.name} — ${activeNpc.title}` : 'NPC Interaction',
-    campfire: 'Campfire Rest',
     settings: 'Settings',
   };
   const onlinePartyPlayerCount = Math.max(1, mpParty?.members.length || 1);
@@ -926,16 +927,16 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center p-2.5 md:p-5 bg-black/55 backdrop-blur-[1px]"
+      className="fixed inset-0 z-30 flex items-center justify-center p-1.5 sm:p-3 md:p-5 bg-black/55 backdrop-blur-[1px]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-5xl max-h-[90vh] bg-[#16120e] border border-[#5a452e] rounded-md shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-5xl max-h-[96dvh] md:max-h-[90vh] bg-[#16120e] border border-[#5a452e] rounded-md shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header with Live Mini Vitals & Gold */}
         <div
-          className={`flex items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b transition-colors ${
+          className={`flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-5 py-2 sm:py-3 border-b transition-colors shrink-0 ${
             isInLiveCombat
               ? 'bg-[#2a1212] border-rose-700/80'
               : 'bg-[#1e1812] border-[#3a2d1f]'
@@ -1028,7 +1029,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
         )}
 
         {/* Body */}
-        <div className="p-4 sm:p-5 overflow-y-auto flex-1 text-sm">
+        <div className="p-3 sm:p-5 overflow-y-auto touch-scroll flex-1 text-sm">
           {/* === CHARACTER & PROGRESSION (Priority Order: Overview & Combat -> Base Stats w/ ! Popups -> Weapon Mastery -> Life Skills) === */}
           {activeModal === 'character' && (
             <div className="space-y-5" onClick={() => setOpenStatInfo(null)}>
@@ -1043,7 +1044,69 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     />
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-display text-lg font-bold text-[#f7ebd4]">{player.name}</span>
+                        {renamingHero && onRenamePlayer ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const res = onRenamePlayer(renameDraft);
+                              if (res.ok) {
+                                audio.uiClick();
+                                setRenamingHero(false);
+                                setRenameMsg({ ok: true, text: res.msg });
+                              } else {
+                                audio.error();
+                                setRenameMsg({ ok: false, text: res.msg });
+                              }
+                            }}
+                            className="flex items-center gap-1.5 flex-wrap"
+                          >
+                            <input
+                              type="text"
+                              maxLength={18}
+                              value={renameDraft}
+                              onChange={(e) => {
+                                setRenameDraft(e.target.value);
+                                setRenameMsg(null);
+                              }}
+                              autoFocus
+                              placeholder="Unique name..."
+                              className="px-2 py-0.5 bg-[#0f0c09] border border-[#6b5336] rounded text-sm text-[#f7ebd4] w-40 focus:outline-none focus:border-amber-400"
+                            />
+                            <button
+                              type="submit"
+                              className="px-2 py-0.5 rounded bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] text-[11px] font-bold cursor-pointer"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingHero(false);
+                                setRenameMsg(null);
+                              }}
+                              className="px-2 py-0.5 rounded bg-[#251c14] hover:bg-[#33271b] text-[#cbbba0] text-[11px] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </form>
+                        ) : (
+                          <>
+                            <span className="font-display text-lg font-bold text-[#f7ebd4]">{player.name}</span>
+                            {onRenamePlayer && (
+                              <button
+                                onClick={() => {
+                                  audio.uiClick();
+                                  setRenameDraft(player.name);
+                                  setRenameMsg(null);
+                                  setRenamingHero(true);
+                                }}
+                                className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-[#241c13] hover:bg-[#33271a] border border-[#4a3926] text-[#c8b392] hover:text-amber-200 cursor-pointer"
+                              >
+                                Rename
+                              </button>
+                            )}
+                          </>
+                        )}
                         <span className="px-2 py-0.5 text-[11px] font-mono-num font-bold rounded bg-[#271e14] border border-[#5a4326] text-amber-300">
                           Main Lv.{player.mainLevel || player.baseLevel}
                         </span>
@@ -1051,6 +1114,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
                           Job Base Lv.{player.baseLevel}/{MAX_PLAYER_LEVEL}
                         </span>
                       </div>
+                      {renameMsg && (
+                        <div className={`text-[11px] mt-0.5 ${renameMsg.ok ? 'text-emerald-300' : 'text-rose-400'}`}>
+                          {renameMsg.text}
+                        </div>
+                      )}
                       <div className="text-xs text-[#d4a24c] font-semibold">
                         {activeJob.name} · JLv.{player.jobProgress[player.activeJob].level}
                         {(() => {
@@ -3548,23 +3616,20 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 </div>
               )}
 
-              {/* Innkeeper */}
+              {/* Innkeeper (No time-skipping rest; hearth cooking & passive village recovery info) */}
               {activeNpc.role === 'innkeeper' && (
                 <div className="space-y-3">
-                  <button
-                    onClick={() => {
-                      const ok = restAtCampfireOrInn(player, world, true);
-                      if (ok) {
-                        setNpcNotice('You slept soundly! HP, MP, Stamina, Hunger & Thirst restored to 100%.');
-                        onRest(true);
-                      } else {
-                        setNpcNotice('Not enough Gold to stay at the inn.');
-                      }
-                    }}
-                    className="px-5 py-2.5 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold rounded cursor-pointer"
-                  >
-                    Rest &amp; Hot Meal ({Math.round(20 * discountMult)} Gold)
-                  </button>
+                  <div className="p-3 bg-[#1d1610] border border-[#5a4326] rounded text-xs text-[#d6c5ab] leading-relaxed">
+                    Stay warm inside Valdris Village or beside any Campfire to naturally recover HP, MP, and Stamina at <span className="text-amber-300 font-semibold">2.5x speed</span> while the world clock keeps flowing in real time.
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => onSwitchModal('crafting')}
+                      className="px-4 py-2 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-xs rounded cursor-pointer"
+                    >
+                      Cook Meals at Hearth
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -5330,44 +5395,6 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </div>
           )}
 
-          {/* === CAMPFIRE MODAL === */}
-          {activeModal === 'campfire' && (
-            <div className="space-y-4 max-w-md mx-auto text-center">
-              <img
-                src={getSpriteDataUrl('campfire')}
-                alt="Campfire"
-                className="w-16 h-16 pixelated mx-auto"
-              />
-              <p className="text-xs text-[#cbbba0]">
-                Rest beside the campfire to fully restore HP, MP, and Stamina and clear status ailments (advances time by 6 hours; slightly reduces Hunger &amp; Thirst).
-              </p>
-              <div className="flex flex-wrap justify-center gap-3">
-                <button
-                  onClick={() => {
-                    restAtCampfireOrInn(player, world, false);
-                    onRest(false);
-                    onClose();
-                  }}
-                  className="px-5 py-2.5 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-xs rounded cursor-pointer"
-                >
-                  Rest 6 Hours
-                </button>
-                <button
-                  onClick={() => onSwitchModal('crafting')}
-                  className="px-4 py-2.5 bg-[#2a2016] hover:bg-[#382b1d] border border-[#6b5336] text-[#f4e6cc] font-semibold text-xs rounded cursor-pointer"
-                >
-                  Cook Food
-                </button>
-                <button
-                  onClick={onClose}
-                  className="px-4 py-2.5 bg-[#1e1711] hover:bg-[#2c2219] text-[#cbbba0] text-xs rounded cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* === SETTINGS, CONTROLS & FULL GUIDE MODAL === */}
           {activeModal === 'settings' && (
             <div className="space-y-4 max-w-2xl mx-auto">
@@ -5816,7 +5843,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     <div className="p-3 rounded bg-[#18130e] border border-[#32261a] space-y-1">
                       <div className="font-bold text-amber-300">1. Exploration &amp; Survival</div>
                       <p className="text-[11px] text-[#c4b299] leading-relaxed">
-                        Walk step-by-step across 19 open-world zones (Lv. 1–50). Glowing rings mark harvestable ores, herbs, timber, and wild food. Keep Hunger &amp; Thirst above 25% to prevent ATK/MAG penalties, and rest at Campfires or Inns.
+                        Walk step-by-step across 19 open-world zones (Lv. 1–50). Glowing rings mark harvestable ores, herbs, timber, and wild food. Keep Hunger &amp; Thirst above 25% to prevent ATK/MAG penalties, and recover naturally near Campfires or inside Valdris Village (2.5x regen).
                       </p>
                     </div>
                     <div className="p-3 rounded bg-[#18130e] border border-[#32261a] space-y-1">
@@ -6319,7 +6346,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                 : 'bg-[#261d15] text-[#b8a58a]'
                             }`}
                           >
-                            Region
+                            Global
                           </button>
                           <button
                             onClick={() => setChatChannel('party')}
@@ -6339,7 +6366,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       >
                         {filteredChat.length === 0 ? (
                           <div className="text-[#8e7c64] italic text-[10.5px]">
-                            No messages yet in {chatChannel} chat. Say hello!
+                            No messages yet in {chatChannel === 'party' ? 'party' : 'global'} chat. Say hello!
                           </div>
                         ) : (
                           filteredChat.map((m) => (
@@ -6369,7 +6396,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                           placeholder={
                             chatChannel === 'party'
                               ? 'Message party members...'
-                              : `Message players in ${world.regions[player.regionId]?.name || 'region'}...`
+                              : 'Message all online players...'
                           }
                           className="flex-1 px-2.5 py-1.5 rounded bg-[#110d0a] border border-[#463625] focus:border-amber-500 focus:outline-none text-xs text-[#f7ebd4] placeholder-[#7d6c56]"
                         />

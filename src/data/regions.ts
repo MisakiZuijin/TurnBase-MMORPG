@@ -424,7 +424,7 @@ function buildDesaAwal(): RegionState {
     {
       id: 'npc_inn', name: 'Bram the Innkeeper', title: 'Warm Dawn Inn', role: 'innkeeper',
       spriteKey: 'npc_innkeeper', x: 9, y: 5, level: 5, hp: 100, maxHp: 100, atk: 5, def: 5, range: 1,
-      dialogue: ['Welcome to the Warm Dawn Inn! A good night’s rest will fully restore your HP, MP, Stamina, Hunger, and Thirst.'],
+      dialogue: ['Welcome to the Warm Dawn Inn! Pull up beside our hearth to cook hearty meals and let Valdris Village naturally restore your vigor at 2.5x speed.'],
     },
     {
       id: 'npc_quest_board', name: 'Valdris Quest Board', title: 'Quest Board', role: 'quest_board',
