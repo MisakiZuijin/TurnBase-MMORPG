@@ -394,47 +394,117 @@ export const HUD: React.FC<HUDProps> = ({
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
-      {/* === LEFT RAIL: Clean Hero Vitals + Hide/Show Menu + Vertical Quick Items & Actions === */}
+      {/* === LEFT RAIL: Ultra-Slim Hero Vitals on Mobile | Full Vitals + Menu + Quick Rail on Desktop === */}
       <div
         className={`fixed top-2 flex flex-col items-start gap-1 ${
-          isMobileTouch ? 'max-w-[178px]' : 'left-2 gap-1.5 max-w-[234px]'
+          isMobileTouch ? 'max-w-[164px]' : 'left-2 gap-1.5 max-w-[234px]'
         }`}
         style={isMobileTouch ? { left: 'max(0.5rem, env(safe-area-inset-left))' } : undefined}
       >
-        {/* 1. Legible Hero Vitals Card */}
-        <div
-          className={`pointer-events-auto bg-[#120e0b]/92 backdrop-blur-[2px] border border-[#4a3927] rounded-md shadow-lg ${
-            isMobileTouch ? 'w-[172px] px-2 py-1.5 space-y-1' : 'w-[222px] px-2.5 py-2 space-y-1.5'
-          }`}
-        >
+        {isMobileTouch ? (
+          /* Mobile Landscape Ultra-Slim Hero Vitals Strip (~44px tall) */
+          <div className="pointer-events-auto w-[156px] bg-[#120e0b]/84 backdrop-blur-[2px] border border-[#4a3927]/85 rounded-lg px-1.5 py-1 shadow-lg">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onOpenModal('character')}
+                aria-label="Open Character Stats"
+                className="relative w-8 h-8 bg-[#1b1510] border border-[#5a452d] active:border-[#d4a24c] rounded flex items-center justify-center shrink-0"
+              >
+                <img
+                  src={getSpriteDataUrl(getPlayerHeroSpriteKey(player))}
+                  alt={player.name}
+                  className="w-6 h-7 pixelated"
+                />
+                {player.statPoints > 0 && (
+                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-500 text-[#120d08] font-mono-num text-[8px] font-extrabold flex items-center justify-center">
+                    +
+                  </span>
+                )}
+              </button>
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center justify-between gap-1 leading-none">
+                  <span className="font-display font-bold text-[10.5px] text-[#f7ebd4] truncate">
+                    {player.name}
+                  </span>
+                  <span className="font-mono-num text-[9px] font-bold text-amber-300 shrink-0">
+                    Lv.{player.baseLevel}
+                  </span>
+                </div>
+                {/* HP bar with crisp inline reading */}
+                <div className="relative h-2.5 bg-[#251d15] rounded-sm overflow-hidden">
+                  <div
+                    className="h-full bg-red-600 transition-all duration-150"
+                    style={{ width: `${Math.max(0, Math.min(100, (player.hp / Math.max(1, player.maxHp)) * 100))}%` }}
+                  />
+                  <span className="absolute inset-0 flex items-center justify-center font-mono-num text-[8px] font-bold text-white drop-shadow">
+                    {player.hp}/{player.maxHp}
+                  </span>
+                </div>
+                {/* MP + ST split slim bars */}
+                <div className="grid grid-cols-2 gap-1">
+                  <div className="h-1.5 bg-[#251d15] rounded-sm overflow-hidden">
+                    <div
+                      className="h-full bg-blue-500 transition-all duration-150"
+                      style={{ width: `${Math.max(0, Math.min(100, (player.mp / Math.max(1, player.maxMp)) * 100))}%` }}
+                    />
+                  </div>
+                  <div className="h-1.5 bg-[#251d15] rounded-sm overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-500 transition-all duration-150"
+                      style={{ width: `${Math.max(0, Math.min(100, (player.stamina / Math.max(1, player.maxStamina)) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+            {/* Conditional compact alert line (only when hungry/thirsty or poisoned/burning/bleeding) */}
+            {(derived.isHungry ||
+              derived.isThirsty ||
+              player.statuses.some((s) => s.type === 'poison' || s.type === 'burn' || s.type === 'bleed')) && (
+              <div className="mt-1 pt-0.5 border-t border-[#292017] flex items-center gap-1.5 text-[8.5px] font-semibold leading-none">
+                {derived.isHungry && <span className="text-orange-400">Hungry</span>}
+                {derived.isThirsty && <span className="text-sky-400">Thirsty</span>}
+                {player.statuses
+                  .filter((s) => s.type === 'poison' || s.type === 'burn' || s.type === 'bleed')
+                  .slice(0, 2)
+                  .map((st, idx) => (
+                    <span key={`${st.type}_${idx}`} className="text-rose-400 uppercase font-mono-num">
+                      !{st.type}
+                    </span>
+                  ))}
+              </div>
+            )}
+          </div>
+        ) : (
+        /* Desktop 1. Legible Hero Vitals Card */
+        <div className="pointer-events-auto w-[222px] bg-[#120e0b]/92 backdrop-blur-[2px] border border-[#4a3927] rounded-md px-2.5 py-2 shadow-lg space-y-1.5">
           {/* Single-row clean identity */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <button
               onClick={() => onOpenModal('character')}
               title={`Character Stats (${formatKeyCode(ow.openCharacter)})`}
-              className={`${
-                isMobileTouch ? 'w-7 h-7' : 'w-8 h-9'
-              } bg-[#1b1510] border border-[#523f2a] hover:border-[#d4a24c] rounded flex items-center justify-center shrink-0 cursor-pointer transition-colors`}
+              className="w-8 h-9 bg-[#1b1510] border border-[#523f2a] hover:border-[#d4a24c] rounded flex items-center justify-center shrink-0 cursor-pointer transition-colors"
             >
               <img
                 src={getSpriteDataUrl(getPlayerHeroSpriteKey(player))}
                 alt={player.name}
-                className={isMobileTouch ? 'w-5 h-6 pixelated' : 'w-6 h-7 pixelated'}
+                className="w-6 h-7 pixelated"
               />
             </button>
             <div className="min-w-0 flex-1 leading-tight">
               <div className="flex items-center justify-between gap-1">
-                <span className={`font-display font-bold ${isMobileTouch ? 'text-[11px]' : 'text-xs'} text-[#f7ebd4] truncate`}>
+                <span className="font-display font-bold text-xs text-[#f7ebd4] truncate">
                   {player.name}
                 </span>
                 <span
                   title="Global Main Level (never resets when switching Jobs)"
-                  className="font-mono-num text-[9.5px] font-bold text-amber-300 shrink-0"
+                  className="font-mono-num text-[10px] font-bold text-amber-300 shrink-0"
                 >
                   MLv.{player.mainLevel || player.baseLevel}
                 </span>
               </div>
-              <div className={`${isMobileTouch ? 'text-[9.5px]' : 'text-[10.5px]'} text-[#d4a24c] truncate mt-0.5`}>
+              <div className="text-[10.5px] text-[#d4a24c] truncate mt-0.5">
                 {job.name}{' '}
                 <span className="font-mono-num text-[#a69378]">
                   Lv.{player.baseLevel} · J{jobProg.level}
@@ -494,7 +564,7 @@ export const HUD: React.FC<HUDProps> = ({
           </div>
 
           {/* Live Out-of-Combat Regen / Campfire 2.5x + Auto-Potion Indicator (Desktop full view) */}
-          {!isMobileTouch && (
+          {true && (
             <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-[#292017] text-[9px] font-mono-num">
               <span className="flex items-center gap-1 truncate">
                 <HeartPulse
@@ -668,8 +738,10 @@ export const HUD: React.FC<HUDProps> = ({
             );
           })()}
         </div>
+        )}
 
-        {/* 2. Collapsible Left-Corner Hero Menu (Hide / Show) */}
+        {/* 2. Collapsible Left-Corner Hero Menu (Desktop only; Mobile consolidates all menus & tools into Top-Right Hub) */}
+        {!isMobileTouch && (
         <div className="pointer-events-auto relative">
           <button
             onClick={() => setMenuOpen((v) => !v)}
@@ -768,6 +840,7 @@ export const HUD: React.FC<HUDProps> = ({
             </div>
           )}
         </div>
+        )}
 
         {/* 3. Vertical Quick-Use Items + Context Actions (Desktop Left Side; Mobile uses bottom-left/right thumb clusters) */}
         {!isMobileTouch && (
@@ -1073,19 +1146,33 @@ export const HUD: React.FC<HUDProps> = ({
               Cancel (Esc)
             </button>
           </div>
-        ) : (
-          <div
-            className={`pointer-events-auto bg-[#120e0b]/84 backdrop-blur-[2px] border border-[#463625] rounded shadow-md text-center ${
-              isMobileTouch ? 'px-2 py-0.5' : 'px-3 py-1'
-            }`}
+        ) : isMobileTouch ? (
+          /* Mobile Landscape: Ultra-Slim Single-Line Region + Clock + World Event Pill */
+          <button
+            type="button"
+            onClick={() => setWorldEventOpen((v) => !v)}
+            className="pointer-events-auto flex items-center justify-center gap-1.5 px-2.5 py-1 bg-[#120e0b]/80 backdrop-blur-[2px] border border-[#463625]/85 rounded-full shadow-md text-[10px] leading-none max-w-full"
           >
-            <div className={`flex items-center justify-center gap-1 flex-wrap leading-tight ${isMobileTouch ? 'text-[10px]' : 'text-[11px] gap-1.5'}`}>
-              <span className={`font-display font-bold text-[#f7ebd4] ${isMobileTouch ? 'text-[10.5px]' : 'text-xs'}`}>
+            <span className="font-display font-bold text-[#f7ebd4] truncate">{region.name}</span>
+            {region.dungeonFloor && region.dungeonMaxFloors && (
+              <span className="font-mono-num font-bold text-amber-300 shrink-0">
+                F{region.dungeonFloor}
+              </span>
+            )}
+            <span className="text-[#8e7c64]">·</span>
+            <span className="font-mono-num text-[#cbbba0] shrink-0">{timeStr}</span>
+            <span className="text-[#8e7c64]">·</span>
+            {renderWorldEventIcon('w-3 h-3 shrink-0')}
+          </button>
+        ) : (
+          <div className="pointer-events-auto bg-[#120e0b]/84 backdrop-blur-[2px] border border-[#463625] rounded px-3 py-1 shadow-md text-center">
+            <div className="flex items-center justify-center gap-1.5 flex-wrap text-[11px] leading-tight">
+              <span className="font-display font-bold text-xs text-[#f7ebd4]">
                 {region.name}
               </span>
               {region.dungeonFloor && region.dungeonMaxFloors && (
                 <span
-                  className={`text-[9.5px] font-mono-num font-bold ${
+                  className={`text-[10px] font-mono-num font-bold ${
                     region.dungeonFloor % 10 === 0 ? 'text-rose-300' : 'text-amber-300'
                   }`}
                 >
@@ -1093,17 +1180,15 @@ export const HUD: React.FC<HUDProps> = ({
                   {region.dungeonFloor % 10 === 0 ? ' BOSS' : ''}
                 </span>
               )}
-              {!isMobileTouch && (
-                <span className={`text-[10px] font-semibold ${dangerColor}`}>
-                  · {region.dangerLabel}
-                </span>
-              )}
-              <span className="text-[9.5px] font-mono-num text-[#b8a58a]">
-                · D{world.day} {timeStr}{!isMobileTouch ? ` (${getTimeOfDayLabel(world.hour)})` : ''}
+              <span className={`text-[10px] font-semibold ${dangerColor}`}>
+                · {region.dangerLabel}
+              </span>
+              <span className="text-[10px] font-mono-num text-[#b8a58a]">
+                · D{world.day} {timeStr} ({getTimeOfDayLabel(world.hour)})
               </span>
               {!region.isSafeZone && player.baseLevel < region.minLevel && (
-                <span className="text-[9.5px] text-rose-400 font-bold">
-                  · Lv.{region.minLevel}+
+                <span className="text-[10px] text-rose-400 font-bold">
+                  · Rec. Lv.{region.minLevel}+
                 </span>
               )}
             </div>
@@ -1112,7 +1197,7 @@ export const HUD: React.FC<HUDProps> = ({
             <button
               onClick={() => setWorldEventOpen((v) => !v)}
               title="View Daily World Event Effects (resets at Midnight)"
-              className="mt-0.5 pt-0.5 border-t border-[#2c2117] w-full flex items-center justify-center gap-1 text-[9.5px] hover:brightness-125 transition-all cursor-pointer"
+              className="mt-1 pt-0.5 border-t border-[#2c2117] w-full flex items-center justify-center gap-1.5 text-[10px] hover:brightness-125 transition-all cursor-pointer"
             >
               {renderWorldEventIcon('w-3 h-3 shrink-0')}
               <span
@@ -1121,11 +1206,9 @@ export const HUD: React.FC<HUDProps> = ({
               >
                 {activeWorldEvent.name}
               </span>
-              {!isMobileTouch && (
-                <span className="text-[#c8b99e] font-mono-num hidden sm:inline truncate">
-                  · {activeWorldEvent.shortTag}
-                </span>
-              )}
+              <span className="text-[#c8b99e] font-mono-num hidden sm:inline truncate">
+                · {activeWorldEvent.shortTag}
+              </span>
               <span className="text-[#8e7c64] font-mono-num shrink-0">
                 ({eventResetLabel})
               </span>
@@ -1136,7 +1219,7 @@ export const HUD: React.FC<HUDProps> = ({
               )}
             </button>
 
-            {trackedQuest && !isMobileTouch && (
+            {trackedQuest && (
               <button
                 onClick={() => onOpenModal('quests')}
                 title="Open Quest Journal (Q)"
@@ -1318,19 +1401,200 @@ export const HUD: React.FC<HUDProps> = ({
         )}
       </div>
 
-      {/* === RIGHT RAIL: Consolidated Gold + Tools + Minimap + Minimizable Action Log === */}
+      {/* === RIGHT RAIL: Unified 3-Button Hub on Mobile | Full Tools + Minimap + Log + Chat on Desktop === */}
       <div
-        className={`fixed top-2 flex flex-col items-end ${isMobileTouch ? 'gap-1' : 'right-2 gap-1.5'}`}
+        className={`fixed top-2 flex flex-col items-end ${isMobileTouch ? 'gap-1.5' : 'right-2 gap-1.5'}`}
         style={isMobileTouch ? { right: 'max(0.5rem, env(safe-area-inset-right))' } : undefined}
       >
-        {/* Consolidated Gold, Utility & Panel Toggles */}
-        <div
-          className={`pointer-events-auto flex items-center gap-0.5 sm:gap-1 bg-[#120e0b]/90 backdrop-blur-[2px] border border-[#463625] rounded shadow-md text-[11px] ${
-            isMobileTouch ? 'px-1.5 py-0.5' : 'px-2 py-1'
-          }`}
-        >
-          <div className="flex items-center gap-1 pr-1 font-mono-num font-bold text-[#fbbf24] whitespace-nowrap text-[10.5px]">
-            <Coins className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-400" />
+        {isMobileTouch ? (
+          <>
+            {/* Mobile Landscape: Clean 3-Button Top-Right Cluster (Chat, Map, Unified Hub) */}
+            <div className="pointer-events-auto flex items-center gap-1 bg-[#120e0b]/84 backdrop-blur-[2px] border border-[#463625]/85 rounded-lg p-1 shadow-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  if (chatInputOpen) {
+                    onChatInputOpenChange?.(false);
+                    setChatCollapsed(true);
+                  } else {
+                    setMinimapOpen(false);
+                    setChatCollapsed(false);
+                    onChatInputOpenChange?.(true);
+                  }
+                }}
+                aria-label="Toggle Global & Party Chat"
+                className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors ${
+                  chatInputOpen || !chatCollapsed
+                    ? 'bg-[#172636] text-sky-300 border border-sky-500/60'
+                    : 'text-[#d5c5ab] active:bg-[#261d15]'
+                }`}
+              >
+                <MessageSquare className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setMinimapOpen((v) => !v);
+                }}
+                aria-label="Toggle Minimap"
+                className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors ${
+                  minimapOpen
+                    ? 'bg-[#2a1f13] text-amber-300 border border-amber-500/60'
+                    : 'text-[#d5c5ab] active:bg-[#261d15]'
+                }`}
+              >
+                <MapIcon className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMinimapOpen(false);
+                  if (chatInputOpen) {
+                    onChatInputOpenChange?.(false);
+                    setChatCollapsed(true);
+                  }
+                  setMenuOpen((v) => !v);
+                }}
+                aria-label="Open Unified Game Hub"
+                className={`relative h-8 px-2.5 rounded-md flex items-center gap-1.5 text-[11px] font-semibold transition-colors ${
+                  menuOpen
+                    ? 'bg-[#2e2214] text-amber-300 border border-amber-400/75'
+                    : 'bg-[#201811] text-[#f3e5cc] border border-[#4e3b27]'
+                }`}
+              >
+                {menuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+                <span>Hub</span>
+                {!menuOpen && (menuAlertCount > 0 || mpIncomingInvites.length > 0) && (
+                  <span className="font-mono-num text-[9px] px-1 rounded-full bg-amber-500 text-[#120d08] font-extrabold leading-tight">
+                    {menuAlertCount + mpIncomingInvites.length}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {/* Unified Mobile Quick Hub Drawer (All Menus + Gold + Save + Mute + Fullscreen + Settings in 1 tidy panel) */}
+            {menuOpen && (
+              <div className="pointer-events-auto w-[256px] max-w-[82vw] bg-[#130f0b]/96 backdrop-blur-sm border border-[#5c462e] rounded-lg p-2 shadow-2xl space-y-2 z-30">
+                {/* Summary Strip: Gold + Hunger/Thirst + Online */}
+                <div className="flex items-center justify-between gap-2 px-1.5 py-1 rounded bg-[#1b150f] border border-[#302419] text-[10px] font-mono-num">
+                  <span className="flex items-center gap-1 font-bold text-amber-300">
+                    <Coins className="w-3 h-3 text-amber-400" />
+                    {player.gold}G
+                  </span>
+                  <span className="flex items-center gap-2 text-[#cbbba0]">
+                    <span className={hPct < 25 ? 'text-orange-400 font-bold' : ''}>
+                      Food {Math.round(player.hunger)}
+                    </span>
+                    <span className={tPct < 25 ? 'text-sky-400 font-bold' : ''}>
+                      Water {Math.round(player.thirst)}
+                    </span>
+                  </span>
+                </div>
+
+                {/* 2-Column Unified Game Menu Grid */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <MobileHubTile
+                    icon={<User className="w-3.5 h-3.5 text-amber-300" />}
+                    label="Hero"
+                    badge={player.statPoints > 0 ? `+${player.statPoints}` : undefined}
+                    onClick={() => handleMenuNav('character')}
+                  />
+                  <MobileHubTile
+                    icon={<Backpack className="w-3.5 h-3.5 text-emerald-300" />}
+                    label="Bag"
+                    badge={`${bagUsedSlots}/${bagMaxSlots}`}
+                    onClick={() => handleMenuNav('inventory')}
+                  />
+                  <MobileHubTile
+                    icon={<BookOpen className="w-3.5 h-3.5 text-sky-300" />}
+                    label="Skills"
+                    badge={(player.skillPoints || 0) > 0 ? `${player.skillPoints} SP` : undefined}
+                    onClick={() => handleMenuNav('jobs')}
+                  />
+                  <MobileHubTile
+                    icon={<Hammer className="w-3.5 h-3.5 text-orange-300" />}
+                    label="Craft"
+                    onClick={() => handleMenuNav('crafting')}
+                  />
+                  <MobileHubTile
+                    icon={<ScrollText className="w-3.5 h-3.5 text-amber-200" />}
+                    label="Quests"
+                    badge={
+                      claimableQuests.length > 0
+                        ? `${claimableQuests.length}!`
+                        : activeQuests.length > 0
+                          ? String(activeQuests.length)
+                          : undefined
+                    }
+                    onClick={() => handleMenuNav('quests')}
+                  />
+                  <MobileHubTile
+                    icon={<Users className="w-3.5 h-3.5 text-emerald-300" />}
+                    label="Party"
+                    badge={
+                      mpIncomingInvites.length > 0
+                        ? `${mpIncomingInvites.length}!`
+                        : mpParty && mpParty.members.length > 1
+                          ? `${mpParty.members.length}/${MAX_PARTY_TOTAL_MEMBERS}`
+                          : `${mpOnlineCount} on`
+                    }
+                    onClick={() => handleMenuNav('party')}
+                  />
+                  <MobileHubTile
+                    icon={<Compass className="w-3.5 h-3.5 text-purple-300" />}
+                    label="World Map"
+                    onClick={() => handleMenuNav('worldmap')}
+                  />
+                  <MobileHubTile
+                    icon={<Settings className="w-3.5 h-3.5 text-[#d8c8ae]" />}
+                    label="Settings"
+                    onClick={() => handleMenuNav('settings')}
+                  />
+                </div>
+
+                {/* Consolidated Utilities Row: Save, Sound, Fullscreen */}
+                <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#2d2217]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSave();
+                      setMenuOpen(false);
+                    }}
+                    className="flex items-center justify-center gap-1 py-1.5 rounded bg-[#1d1610] active:bg-[#2a2016] border border-[#3d2f20] text-[10px] font-semibold text-emerald-300"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Save</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onToggleMute}
+                    className="flex items-center justify-center gap-1 py-1.5 rounded bg-[#1d1610] active:bg-[#2a2016] border border-[#3d2f20] text-[10px] font-semibold text-[#e5d5b7]"
+                  >
+                    {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-amber-300" />}
+                    <span>{muted ? 'Muted' : 'Audio'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void requestMobileLandscapeFullscreen();
+                      setMenuOpen(false);
+                    }}
+                    className="flex items-center justify-center gap-1 py-1.5 rounded bg-[#1d1610] active:bg-[#2a2016] border border-[#3d2f20] text-[10px] font-semibold text-amber-200"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span>Full</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+        /* Desktop Consolidated Gold, Utility & Panel Toggles */
+        <div className="pointer-events-auto flex items-center gap-1 px-2 py-1 bg-[#120e0b]/90 backdrop-blur-[2px] border border-[#463625] rounded shadow-md text-[11px]">
+          <div className="flex items-center gap-1 pr-1 font-mono-num font-bold text-[#fbbf24] whitespace-nowrap">
+            <Coins className="w-3.5 h-3.5 text-amber-400" />
             <span>{player.gold}G</span>
           </div>
           <span className="w-px h-3.5 bg-[#3a2d1f]" />
@@ -1352,27 +1616,6 @@ export const HUD: React.FC<HUDProps> = ({
                 : mpOnlineCount}
             </span>
           </button>
-          {isMobileTouch && (
-            <button
-              onClick={() => {
-                if (chatInputOpen) {
-                  onChatInputOpenChange?.(false);
-                  setChatCollapsed(true);
-                } else {
-                  setChatCollapsed(false);
-                  onChatInputOpenChange?.(true);
-                }
-              }}
-              title="Toggle Global & Party Chat"
-              className={`p-1 rounded transition-colors cursor-pointer ${
-                chatInputOpen || !chatCollapsed
-                  ? 'text-sky-300 bg-[#172330]'
-                  : 'text-[#cbbba0] hover:bg-[#261d15] hover:text-sky-300'
-              }`}
-            >
-              <MessageSquare className="w-3.5 h-3.5" />
-            </button>
-          )}
           <span className="w-px h-3.5 bg-[#3a2d1f]" />
           <button
             onClick={onSave}
@@ -1391,7 +1634,7 @@ export const HUD: React.FC<HUDProps> = ({
           <button
             onClick={() => setMinimapOpen((v) => !v)}
             title={minimapOpen ? 'Hide Minimap' : 'Show Minimap'}
-            className={`${isMobileTouch ? 'flex' : 'hidden md:flex'} p-1 rounded transition-colors cursor-pointer ${
+            className={`hidden md:flex p-1 rounded transition-colors cursor-pointer ${
               minimapOpen
                 ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
                 : 'text-[#9e8c72] hover:bg-[#261d15] hover:text-[#e5d5b7]'
@@ -1399,51 +1642,38 @@ export const HUD: React.FC<HUDProps> = ({
           >
             <MapIcon className="w-3.5 h-3.5" />
           </button>
-          {!isMobileTouch && (
-            <button
-              onClick={() => setLogMode((m) => (m === 'closed' ? 'expanded' : 'closed'))}
-              title={logMode === 'closed' ? 'Open Action Log' : 'Close Action Log'}
-              className={`hidden md:flex p-1 rounded transition-colors cursor-pointer ${
-                logMode !== 'closed'
-                  ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
-                  : 'text-[#9e8c72] hover:bg-[#261d15] hover:text-[#e5d5b7]'
-              }`}
-            >
-              <ScrollText className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {isMobileTouch ? (
-            <button
-              onClick={() => {
-                void requestMobileLandscapeFullscreen();
-              }}
-              title="Fullscreen Landscape Mode"
-              className="p-1 rounded text-[#cbbba0] hover:bg-[#261d15] hover:text-amber-300 transition-colors cursor-pointer"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-            </button>
-          ) : (
-            <button
-              onClick={() => setControlsHelpOpen((v) => !v)}
-              title="Quick Controls & Tips"
-              className={`p-1 rounded transition-colors cursor-pointer ${
-                controlsHelpOpen
-                  ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
-                  : 'text-[#cbbba0] hover:bg-[#261d15] hover:text-amber-300'
-              }`}
-            >
-              <HelpCircle className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <button
+            onClick={() => setLogMode((m) => (m === 'closed' ? 'expanded' : 'closed'))}
+            title={logMode === 'closed' ? 'Open Action Log' : 'Close Action Log'}
+            className={`hidden md:flex p-1 rounded transition-colors cursor-pointer ${
+              logMode !== 'closed'
+                ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
+                : 'text-[#9e8c72] hover:bg-[#261d15] hover:text-[#e5d5b7]'
+            }`}
+          >
+            <ScrollText className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => setControlsHelpOpen((v) => !v)}
+            title="Quick Controls & Tips"
+            className={`p-1 rounded transition-colors cursor-pointer ${
+              controlsHelpOpen
+                ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
+                : 'text-[#cbbba0] hover:bg-[#261d15] hover:text-amber-300'
+            }`}
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
+          </button>
           <button
             onClick={() => onOpenModal('settings')}
             title="Settings & Audio (Esc)"
-            className="flex items-center gap-1 pl-1.5 pr-1.5 sm:pr-2 py-0.5 rounded bg-[#231b13] hover:bg-[#31251a] border border-[#4c3a27] text-[#e8d9be] hover:text-[#fbbf24] transition-colors cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1 pl-1.5 pr-2 py-0.5 rounded bg-[#231b13] hover:bg-[#31251a] border border-[#4c3a27] text-[#e8d9be] hover:text-[#fbbf24] transition-colors cursor-pointer whitespace-nowrap"
           >
             <Settings className="w-3 h-3" />
-            {!isMobileTouch && <span className="hidden sm:inline font-medium text-[10px]">Settings</span>}
+            <span className="hidden sm:inline font-medium text-[10px]">Settings</span>
           </button>
         </div>
+        )}
 
         {/* Instant Quick Controls & Tips Popover */}
         {controlsHelpOpen && (
@@ -2237,5 +2467,26 @@ const MenuDrawerBtn: React.FC<{
       {badge && <span className={`font-mono-num text-[10px] font-bold ${badgeColor}`}>{badge}</span>}
       <span className="font-mono-num text-[9px] text-[#8d7b63]">({hotkey})</span>
     </span>
+  </button>
+);
+
+const MobileHubTile: React.FC<{
+  icon: React.ReactNode;
+  label: string;
+  badge?: string;
+  onClick: () => void;
+}> = ({ icon, label, badge, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className="flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-md bg-[#1b150f] active:bg-[#2a2016] border border-[#3a2c1e] text-[#efe2ca] text-[11px] font-semibold transition-colors whitespace-nowrap"
+  >
+    <span className="flex items-center gap-1.5 min-w-0">
+      <span className="shrink-0">{icon}</span>
+      <span className="truncate">{label}</span>
+    </span>
+    {badge && (
+      <span className="font-mono-num text-[9.5px] font-bold text-amber-300 shrink-0">{badge}</span>
+    )}
   </button>
 );

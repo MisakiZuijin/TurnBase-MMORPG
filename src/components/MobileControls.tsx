@@ -14,6 +14,7 @@ import { getSubWeaponActiveSkillInfo } from '../engine/realtimeEngine';
 import { getSpriteDataUrl } from '../engine/sprites';
 import { requestMobileLandscapeFullscreen } from '../hooks/useMobileLandscape';
 import {
+  ChevronRight,
   FlaskConical,
   Hand,
   Maximize2,
@@ -23,6 +24,7 @@ import {
   Sprout,
   Swords,
   Wind,
+  X,
 } from 'lucide-react';
 
 interface MobileControlsProps {
@@ -51,6 +53,10 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   const region = world.regions[player.regionId];
   const derived = getDerivedStats(player);
   const equippedSlots = getEquippedActionSlots(player);
+  const activeEquippedSlots = equippedSlots
+    .map((slot, idx) => ({ slot, idx }))
+    .filter((entry): entry is { slot: NonNullable<typeof entry.slot>; idx: number } => Boolean(entry.slot));
+
   const subInfo = getSubWeaponActiveSkillInfo(player);
   const offhandTpl = player.equipment.subWeapon
     ? ITEM_TEMPLATES[player.equipment.subWeapon.templateId]
@@ -66,7 +72,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       ? Math.max(0.1, dashRegenSec - (player.dashRegenAccum || 0))
       : 0;
 
-  // Context-aware Interact detection
+  // Context-aware Interact detection — only pops up prominently when near an NPC, chest, or node
   const isOneTileAway = (x: number, y: number) => Math.hypot(x - player.x, y - player.y) <= 1.85;
   const nearbyNpc = region.npcs.find((n) => isOneTileAway(n.x, n.y));
   const nearbyChest = !nearbyNpc
@@ -87,6 +93,15 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           ? 'Mine'
           : 'Pick'
         : 'Act';
+
+  // Collapsible Quick Consumables tray (shows primary slot 1-tap + toggle for all 4 slots)
+  const [potionsOpen, setPotionsOpen] = useState(false);
+
+  // Pick the first usable quick slot as the primary 1-tap quick potion button
+  const primaryQuickId =
+    player.quickSlots.find((id) => id && countItem(player, id) > 0) || player.quickSlots[0] || null;
+  const primaryQuickTpl = primaryQuickId ? ITEM_TEMPLATES[primaryQuickId] : null;
+  const primaryQuickQty = primaryQuickId ? countItem(player, primaryQuickId) : 0;
 
   // Virtual Analog Thumbstick (pointer-captured multi-touch)
   const joyBaseRef = useRef<HTMLDivElement | null>(null);
@@ -168,55 +183,15 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
-      {/* === BOTTOM-LEFT: Analog Virtual Joystick + Quick Consumables Strip === */}
+      {/* === BOTTOM-LEFT: Low-Profile Translucent Joystick + Side-Tucked 1-Tap Quick Potion === */}
       <div
-        className="fixed flex flex-col items-start gap-2 pointer-events-none"
+        className="fixed flex items-end gap-2.5 pointer-events-none"
         style={{
-          left: 'max(12px, env(safe-area-inset-left))',
-          bottom: 'max(10px, env(safe-area-inset-bottom))',
+          left: 'max(14px, env(safe-area-inset-left))',
+          bottom: 'max(12px, env(safe-area-inset-bottom))',
         }}
       >
-        {/* 4 Quick Potion / Food Slots right above joystick for effortless left-thumb healing */}
-        <div className="pointer-events-auto flex items-center gap-1 bg-[#120e0b]/82 backdrop-blur-[2px] border border-[#4a3927]/80 rounded-lg p-1 shadow-lg">
-          {player.quickSlots.slice(0, 4).map((tplId, idx) => {
-            const tpl = tplId ? ITEM_TEMPLATES[tplId] : null;
-            const qty = tplId ? countItem(player, tplId) : 0;
-            const disabled = !tpl || qty <= 0;
-            return (
-              <button
-                key={idx}
-                type="button"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  if (!disabled && tplId) onUseQuickSlot(tplId);
-                }}
-                disabled={disabled}
-                className={`relative w-9 h-9 rounded border flex items-center justify-center transition-transform active:scale-95 ${
-                  disabled
-                    ? 'bg-[#100c09]/70 border-[#2b2218] opacity-40'
-                    : 'bg-[#1f1711] border-[#664e32] active:border-amber-400'
-                }`}
-              >
-                {tpl ? (
-                  <>
-                    <img
-                      src={getSpriteDataUrl(tpl.spriteKey)}
-                      alt={tpl.name}
-                      className="w-5 h-5 pixelated"
-                    />
-                    <span className="absolute bottom-0 right-0.5 font-mono-num text-[8.5px] font-bold text-amber-200 leading-none drop-shadow">
-                      {qty}
-                    </span>
-                  </>
-                ) : (
-                  <span className="font-mono-num text-[9px] text-[#5e4f3d]">{idx + 7}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Analog 360° Touch Joystick */}
+        {/* Translucent 360° Touch Joystick (94px — low-profile & brightens on touch) */}
         <div
           ref={joyBaseRef}
           onPointerDown={(e) => {
@@ -245,138 +220,139 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             if (joyPointerIdRef.current !== e.pointerId) return;
             resetJoystick();
           }}
-          className={`pointer-events-auto touch-game-surface relative w-[108px] h-[108px] rounded-full border-2 flex items-center justify-center transition-colors ${
+          className={`pointer-events-auto touch-game-surface relative w-[94px] h-[94px] rounded-full border-2 flex items-center justify-center transition-opacity transition-colors ${
             joyActive
-              ? 'bg-[#1a140d]/72 border-amber-400/75 shadow-[0_0_18px_rgba(245,158,11,0.22)]'
-              : 'bg-[#120e0b]/58 border-[#5c4730]/75'
+              ? 'bg-[#1a140d]/70 border-amber-400/80 opacity-100 shadow-[0_0_16px_rgba(245,158,11,0.2)]'
+              : 'bg-[#120e0b]/42 border-[#6e563a]/55 opacity-75'
           }`}
         >
-          {/* Subtle inner compass crosshairs */}
-          <div className="pointer-events-none absolute inset-3 rounded-full border border-[#6b5336]/30" />
-          <div className="pointer-events-none absolute w-1.5 h-1.5 rounded-full bg-amber-300/35" />
-
-          {/* Tactile thumb knob */}
+          <div className="pointer-events-none absolute inset-3 rounded-full border border-[#6b5336]/25" />
           <div
-            className={`pointer-events-none w-11 h-11 rounded-full border-2 shadow-lg transition-colors ${
+            className={`pointer-events-none w-10 h-10 rounded-full border-2 shadow-lg transition-colors ${
               joyActive
                 ? 'bg-gradient-to-b from-[#d9a24b] to-[#8c5d1f] border-[#fef3d6]'
-                : 'bg-gradient-to-b from-[#453524] to-[#261c13] border-[#8c6e49]'
+                : 'bg-gradient-to-b from-[#453524]/90 to-[#261c13]/90 border-[#8c6e49]/80'
             }`}
             style={{
               transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
             }}
           />
         </div>
-      </div>
 
-      {/* === BOTTOM-RIGHT: Ergonomic Mobile ARPG Action Cluster (Skills + Dash + Sub + Interact + Big ATK) === */}
-      <div
-        className="fixed flex items-end gap-2 pointer-events-none"
-        style={{
-          right: 'max(12px, env(safe-area-inset-right))',
-          bottom: 'max(10px, env(safe-area-inset-bottom))',
-        }}
-      >
-        {/* 2x3 Compact Skill & Throwable Grid */}
-        <div className="pointer-events-auto grid grid-cols-3 gap-1.5 bg-[#120e0b]/78 backdrop-blur-[2px] border border-[#4a3927]/75 rounded-lg p-1.5 shadow-lg">
-          {Array.from({ length: 6 }).map((_, idx) => {
-            const slot = equippedSlots[idx];
-            if (!slot) {
-              return (
-                <div
-                  key={idx}
-                  className="w-10 h-10 rounded-md border border-[#2a2016] bg-[#100c09]/65 flex items-center justify-center text-[9px] font-mono-num text-[#524536]"
-                >
-                  {idx + 1}
-                </div>
-              );
-            }
-
-            if (slot.kind === 'throwable') {
-              const tpl = ITEM_TEMPLATES[slot.templateId];
-              const qty = countItem(player, slot.templateId);
-              const cd = player.throwableCd || 0;
-              const disabled = qty <= 0 || cd > 0.05;
-              return (
-                <button
-                  key={`throw_${slot.templateId}_${idx}`}
-                  type="button"
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (!disabled) onUseQuickSlot(slot.templateId);
-                  }}
-                  className={`relative w-10 h-10 rounded-md border flex flex-col items-center justify-center overflow-hidden active:scale-95 transition-transform ${
-                    disabled
-                      ? 'bg-[#120e0b] border-[#2e2419] opacity-55'
-                      : 'bg-[#182218] border-emerald-500/75'
-                  }`}
-                >
-                  {tpl ? (
-                    <img src={getSpriteDataUrl(tpl.spriteKey)} alt={tpl.name} className="w-5 h-5 pixelated" />
-                  ) : (
-                    <FlaskConical className="w-4 h-4 text-emerald-300" />
-                  )}
-                  <span className="text-[8px] font-mono-num font-bold text-emerald-200 leading-none">
-                    x{qty}
-                  </span>
-                  {cd > 0.05 && (
-                    <div className="absolute inset-0 bg-black/70 flex items-center justify-center font-mono-num text-[10px] font-bold text-amber-300">
-                      {cd.toFixed(0)}s
-                    </div>
-                  )}
-                </button>
-              );
-            }
-
-            const sk = slot.skill;
-            const skLv = Math.max(1, getSkillLevel(player, sk.id));
-            const eff = getEffectiveSkill(sk, skLv, player);
-            const cd = player.cooldowns[sk.id] || 0;
-            const onCd = cd > 0.05;
-            const canAfford = player.mp >= eff.mpCost && player.stamina >= eff.staminaCost;
-            const disabled = onCd || !canAfford;
-
-            return (
+        {/* Compact Quick-Consumable Dock beside Joystick (1-Tap Primary + Expandable 4-Slot Tray) */}
+        <div className="pointer-events-auto flex items-center gap-1.5 mb-1">
+          {!potionsOpen ? (
+            <div className="flex items-center gap-1">
               <button
-                key={sk.id}
+                type="button"
+                disabled={!primaryQuickTpl || primaryQuickQty <= 0}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (primaryQuickId && primaryQuickQty > 0) onUseQuickSlot(primaryQuickId);
+                }}
+                className={`relative w-10 h-10 rounded-full border flex items-center justify-center shadow-md active:scale-95 transition-transform ${
+                  !primaryQuickTpl || primaryQuickQty <= 0
+                    ? 'bg-[#120e0b]/55 border-[#382b1d]/60 opacity-45'
+                    : 'bg-[#1b140e]/82 border-[#755a39] active:border-amber-400'
+                }`}
+              >
+                {primaryQuickTpl ? (
+                  <>
+                    <img
+                      src={getSpriteDataUrl(primaryQuickTpl.spriteKey)}
+                      alt={primaryQuickTpl.name}
+                      className="w-5 h-5 pixelated"
+                    />
+                    <span className="absolute -bottom-0.5 right-0.5 font-mono-num text-[9px] font-bold text-amber-200 leading-none drop-shadow">
+                      {primaryQuickQty}
+                    </span>
+                  </>
+                ) : (
+                  <FlaskConical className="w-4 h-4 text-[#7c6a54]" />
+                )}
+              </button>
+              <button
                 type="button"
                 onPointerDown={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  if (!disabled) onSelectSkill(sk);
+                  setPotionsOpen(true);
                 }}
-                className={`relative w-10 h-10 rounded-md border flex flex-col items-center justify-center px-0.5 overflow-hidden active:scale-95 transition-transform ${
-                  disabled
-                    ? 'bg-[#120e0b]/90 border-[#33271b] opacity-60'
-                    : 'bg-[#211912]/95 border-[#6b5234]'
-                }`}
+                aria-label="More Quick Items"
+                className="w-7 h-7 rounded-full bg-[#120e0b]/70 border border-[#523f2a]/80 text-[#cbbba0] active:border-amber-400 flex items-center justify-center shadow"
               >
-                <span
-                  className="absolute top-0 inset-x-0 h-1"
-                  style={{ backgroundColor: sk.color || '#f59e0b' }}
-                />
-                <span className="text-[8.5px] font-bold text-[#f7ebd4] leading-tight text-center line-clamp-2 mt-0.5">
-                  {sk.name.split(' ')[0]}
-                </span>
-                {eff.mpCost > 0 && (
-                  <span className="font-mono-num text-[7.5px] text-sky-300 leading-none">
-                    {eff.mpCost}
-                  </span>
-                )}
-                {onCd && (
-                  <div className="absolute inset-0 bg-black/72 flex items-center justify-center font-mono-num text-[10px] font-bold text-amber-300">
-                    {cd >= 10 ? `${Math.ceil(cd)}` : cd.toFixed(1)}
-                  </div>
-                )}
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
-            );
-          })}
+            </div>
+          ) : (
+            <div className="flex items-center gap-1 bg-[#120e0b]/88 backdrop-blur-xs border border-[#523f2a] rounded-full px-1.5 py-1 shadow-xl">
+              {player.quickSlots.slice(0, 4).map((tplId, idx) => {
+                const tpl = tplId ? ITEM_TEMPLATES[tplId] : null;
+                const qty = tplId ? countItem(player, tplId) : 0;
+                const disabled = !tpl || qty <= 0;
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    disabled={disabled}
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!disabled && tplId) {
+                        onUseQuickSlot(tplId);
+                        setPotionsOpen(false);
+                      }
+                    }}
+                    className={`relative w-9 h-9 rounded-full border flex items-center justify-center active:scale-95 transition-transform ${
+                      disabled
+                        ? 'bg-[#100c09]/70 border-[#2b2218] opacity-40'
+                        : 'bg-[#211811] border-[#6e5435] active:border-amber-400'
+                    }`}
+                  >
+                    {tpl ? (
+                      <>
+                        <img
+                          src={getSpriteDataUrl(tpl.spriteKey)}
+                          alt={tpl.name}
+                          className="w-5 h-5 pixelated"
+                        />
+                        <span className="absolute bottom-0 right-0.5 font-mono-num text-[8.5px] font-bold text-amber-200 leading-none drop-shadow">
+                          {qty}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="font-mono-num text-[9px] text-[#5e4f3d]">{idx + 1}</span>
+                    )}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setPotionsOpen(false);
+                }}
+                aria-label="Collapse Quick Items"
+                className="w-7 h-7 rounded-full bg-[#241b13] text-[#c8b392] flex items-center justify-center"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
+      </div>
 
-        {/* Primary Right-Thumb Arc: Interact, Dash, Sub-Weapon, and Big Forged ATK Button */}
-        <div className="pointer-events-auto relative w-[124px] h-[122px]">
-          {/* Context Interact Button (Left of ATK) */}
+      {/* === CONTEXTUAL INTERACT PROMPT (Appears cleanly above right thumb ONLY when near NPC/Chest/Resource) === */}
+      {hasNearbyInteract && (
+        <div
+          className="fixed pointer-events-auto"
+          style={{
+            right: 'max(14px, env(safe-area-inset-right))',
+            bottom: 'max(132px, calc(env(safe-area-inset-bottom) + 122px))',
+          }}
+        >
           <button
             type="button"
             onPointerDown={(e) => {
@@ -384,25 +360,125 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               e.stopPropagation();
               onInteract();
             }}
-            className={`absolute left-0 bottom-1 w-11 h-11 rounded-full border-2 flex flex-col items-center justify-center shadow-lg active:scale-95 transition-all ${
-              hasNearbyInteract
-                ? 'bg-[#362511]/95 border-amber-400 text-amber-200 shadow-amber-500/35'
-                : 'bg-[#17120d]/85 border-[#4d3c29] text-[#a89578]'
-            }`}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-[#2f200e]/92 border border-amber-400 text-amber-100 shadow-[0_4px_18px_rgba(245,158,11,0.35)] active:scale-95 transition-transform"
           >
             {nearbyRes ? (
               nearbyResIsOre ? (
-                <Pickaxe className="w-3.5 h-3.5 text-amber-300" />
+                <Pickaxe className="w-4 h-4 text-amber-300" />
               ) : (
-                <Sprout className="w-3.5 h-3.5 text-emerald-300" />
+                <Sprout className="w-4 h-4 text-emerald-300" />
               )
             ) : (
-              <Hand className={`w-3.5 h-3.5 ${hasNearbyInteract ? 'text-amber-300' : 'text-[#9c8a70]'}`} />
+              <Hand className="w-4 h-4 text-amber-300" />
             )}
-            <span className="text-[8px] font-bold leading-none mt-0.5">{interactLabel}</span>
+            <span className="text-xs font-bold tracking-wide">{interactLabel}</span>
           </button>
+        </div>
+      )}
 
-          {/* Dash Button (Upper-Left of ATK) */}
+      {/* === BOTTOM-RIGHT: Unboxed Translucent Skill Buttons + Ergonomic ATK / Dash / Sub Arc === */}
+      <div
+        className="fixed flex items-end gap-2 pointer-events-none"
+        style={{
+          right: 'max(14px, env(safe-area-inset-right))',
+          bottom: 'max(12px, env(safe-area-inset-bottom))',
+        }}
+      >
+        {/* Floating Equipped Skills Only (no heavy box background, no empty filler tiles) */}
+        {activeEquippedSlots.length > 0 && (
+          <div
+            className={`pointer-events-auto grid gap-1.5 mb-0.5 ${
+              activeEquippedSlots.length <= 2
+                ? 'grid-cols-2'
+                : activeEquippedSlots.length <= 4
+                  ? 'grid-cols-2'
+                  : 'grid-cols-3'
+            }`}
+          >
+            {activeEquippedSlots.map(({ slot, idx }) => {
+              if (slot.kind === 'throwable') {
+                const tpl = ITEM_TEMPLATES[slot.templateId];
+                const qty = countItem(player, slot.templateId);
+                const cd = player.throwableCd || 0;
+                const disabled = qty <= 0 || cd > 0.05;
+                return (
+                  <button
+                    key={`throw_${slot.templateId}_${idx}`}
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!disabled) onUseQuickSlot(slot.templateId);
+                    }}
+                    className={`relative w-10 h-10 rounded-full border flex flex-col items-center justify-center overflow-hidden shadow-md active:scale-95 transition-transform ${
+                      disabled
+                        ? 'bg-[#120e0b]/60 border-[#2e2419] opacity-45'
+                        : 'bg-[#152217]/82 border-emerald-500/75'
+                    }`}
+                  >
+                    {tpl ? (
+                      <img src={getSpriteDataUrl(tpl.spriteKey)} alt={tpl.name} className="w-5 h-5 pixelated" />
+                    ) : (
+                      <FlaskConical className="w-4 h-4 text-emerald-300" />
+                    )}
+                    <span className="text-[7.5px] font-mono-num font-bold text-emerald-200 leading-none">
+                      x{qty}
+                    </span>
+                    {cd > 0.05 && (
+                      <div className="absolute inset-0 bg-black/72 flex items-center justify-center font-mono-num text-[10px] font-bold text-amber-300">
+                        {cd.toFixed(0)}s
+                      </div>
+                    )}
+                  </button>
+                );
+              }
+
+              const sk = slot.skill;
+              const skLv = Math.max(1, getSkillLevel(player, sk.id));
+              const eff = getEffectiveSkill(sk, skLv, player);
+              const cd = player.cooldowns[sk.id] || 0;
+              const onCd = cd > 0.05;
+              const canAfford = player.mp >= eff.mpCost && player.stamina >= eff.staminaCost;
+              const disabled = onCd || !canAfford;
+
+              return (
+                <button
+                  key={sk.id}
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!disabled) onSelectSkill(sk);
+                  }}
+                  className={`relative w-10 h-10 rounded-full border flex flex-col items-center justify-center px-1 overflow-hidden shadow-md active:scale-95 transition-transform ${
+                    disabled
+                      ? 'bg-[#120e0b]/65 border-[#33271b] opacity-55'
+                      : 'bg-[#1b140e]/82 border-[#6e5435]'
+                  }`}
+                  style={!disabled ? { borderColor: sk.color || '#d4a24c' } : undefined}
+                >
+                  <span className="text-[8.5px] font-bold text-[#f7ebd4] leading-tight text-center truncate max-w-[34px]">
+                    {sk.name.split(' ')[0]}
+                  </span>
+                  {eff.mpCost > 0 && (
+                    <span className="font-mono-num text-[7.5px] text-sky-300 leading-none">
+                      {eff.mpCost}
+                    </span>
+                  )}
+                  {onCd && (
+                    <div className="absolute inset-0 bg-black/75 flex items-center justify-center font-mono-num text-[10px] font-bold text-amber-300">
+                      {cd >= 10 ? `${Math.ceil(cd)}` : cd.toFixed(1)}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Primary Right-Thumb Cluster: Dash + Sub-Weapon + Big Forged ATK */}
+        <div className="pointer-events-auto relative w-[108px] h-[106px]">
+          {/* Dash Button (Left of ATK) */}
           <button
             type="button"
             onPointerDown={(e) => {
@@ -410,46 +486,45 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               e.stopPropagation();
               onDash();
             }}
-            className={`absolute left-3 top-2 w-11 h-11 rounded-full border-2 flex flex-col items-center justify-center shadow-lg active:scale-95 transition-transform ${
+            className={`absolute left-0 bottom-1 w-10 h-10 rounded-full border-2 flex flex-col items-center justify-center shadow-lg active:scale-95 transition-transform ${
               curDashCharges > 0
-                ? 'bg-[#122533]/92 border-cyan-400/85 text-cyan-200'
-                : 'bg-[#120e0b]/85 border-[#33271b] text-[#7a6955] opacity-75'
+                ? 'bg-[#11222f]/85 border-cyan-400/80 text-cyan-200'
+                : 'bg-[#120e0b]/70 border-[#33271b] text-[#7a6955] opacity-70'
             }`}
           >
             <Wind className="w-3.5 h-3.5" />
-            <span className="font-mono-num text-[8px] font-bold leading-none mt-0.5">
+            <span className="font-mono-num text-[7.5px] font-bold leading-none mt-0.5">
               {curDashCharges > 0 ? `${curDashCharges}/${maxDashCharges}` : `${dashRegenRem.toFixed(1)}s`}
             </span>
           </button>
 
-          {/* Sub-Weapon Button (Directly Above ATK) */}
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              if (subInfo.available && !onSubCd) onSubWeaponSkill();
-            }}
-            className={`absolute right-1.5 top-0 w-11 h-11 rounded-full border-2 flex flex-col items-center justify-center shadow-lg overflow-hidden active:scale-95 transition-transform ${
-              !subInfo.available
-                ? 'bg-[#120e0b]/75 border-[#2d2319] opacity-50'
-                : onSubCd
-                  ? 'bg-[#120e0b]/90 border-[#3d3023] opacity-80'
-                  : 'bg-[#152232]/92 border-sky-400/85 text-sky-200'
-            }`}
-          >
-            {offhandTpl ? (
-              <img src={getSpriteDataUrl(offhandTpl.spriteKey)} alt={offhandTpl.name} className="w-5 h-5 pixelated" />
-            ) : (
-              <Shield className="w-4 h-4 text-sky-300" />
-            )}
-            <span className="text-[7.5px] font-bold leading-none">SUB</span>
-            {onSubCd && (
-              <div className="absolute inset-0 bg-black/72 flex items-center justify-center font-mono-num text-[9.5px] font-bold text-sky-200">
-                {subCd.toFixed(1)}
-              </div>
-            )}
-          </button>
+          {/* Sub-Weapon Button (Above-Left of ATK — only bright if sub-weapon skill available) */}
+          {subInfo.available && (
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!onSubCd) onSubWeaponSkill();
+              }}
+              className={`absolute right-2 top-0 w-10 h-10 rounded-full border-2 flex flex-col items-center justify-center shadow-lg overflow-hidden active:scale-95 transition-transform ${
+                onSubCd
+                  ? 'bg-[#120e0b]/82 border-[#3d3023] opacity-75'
+                  : 'bg-[#152232]/85 border-sky-400/80 text-sky-200'
+              }`}
+            >
+              {offhandTpl ? (
+                <img src={getSpriteDataUrl(offhandTpl.spriteKey)} alt={offhandTpl.name} className="w-5 h-5 pixelated" />
+              ) : (
+                <Shield className="w-4 h-4 text-sky-300" />
+              )}
+              {onSubCd && (
+                <div className="absolute inset-0 bg-black/75 flex items-center justify-center font-mono-num text-[9.5px] font-bold text-sky-200">
+                  {subCd.toFixed(1)}
+                </div>
+              )}
+            </button>
+          )}
 
           {/* Primary Forged ATK Button (Hold to Auto-Attack) */}
           <button
@@ -458,10 +533,10 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             onPointerUp={stopAtkHold}
             onPointerCancel={stopAtkHold}
             onPointerLeave={stopAtkHold}
-            className="touch-game-surface absolute right-0 bottom-0 w-[64px] h-[64px] rounded-full border-2 border-[#f5d78e] bg-gradient-to-b from-[#d99d3e] via-[#a86d1f] to-[#5c390f] shadow-[0_6px_22px_rgba(0,0,0,0.75)] flex flex-col items-center justify-center active:scale-95 transition-transform"
+            className="touch-game-surface absolute right-0 bottom-0 w-[60px] h-[60px] rounded-full border-2 border-[#f5d78e] bg-gradient-to-b from-[#d99d3e] via-[#a86d1f] to-[#5c390f] shadow-[0_6px_20px_rgba(0,0,0,0.72)] flex flex-col items-center justify-center active:scale-95 transition-transform"
           >
-            <Swords className="w-6 h-6 text-[#fef6e4] drop-shadow" />
-            <span className="text-[9px] font-display font-extrabold tracking-wider text-[#fef6e4] leading-none mt-0.5">
+            <Swords className="w-5 h-5 text-[#fef6e4] drop-shadow" />
+            <span className="text-[8.5px] font-display font-extrabold tracking-wider text-[#fef6e4] leading-none mt-0.5">
               ATK
             </span>
           </button>
@@ -494,7 +569,7 @@ export const MobilePortraitOverlay: React.FC<MobilePortraitOverlayProps> = ({ on
           <button
             type="button"
             onClick={() => {
-              requestMobileLandscapeFullscreen();
+              void requestMobileLandscapeFullscreen();
             }}
             className="w-full py-2.5 px-4 rounded-lg bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
           >
