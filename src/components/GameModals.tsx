@@ -181,7 +181,7 @@ interface GameModalsProps {
   muted: boolean;
   keybinds: KeybindConfig;
   mpConnected?: boolean;
-  mpTransportMode?: 'ws' | 'sse' | 'none';
+  mpTransportMode?: 'global' | 'ws' | 'sse' | 'none';
   mpSelfId?: string | null;
   mpRemotePlayers?: RemotePlayerState[];
   mpParty?: MultiplayerPartyState | null;
@@ -5926,8 +5926,14 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       }`}
                     >
                       {mpConnected
-                        ? `${mpRemotePlayers.length + 1} Online · ${mpTransportMode === 'sse' ? 'HTTP' : 'WS'}`
-                        : 'Reconnecting...'}
+                        ? `${mpRemotePlayers.length + 1} Online · ${
+                            mpTransportMode === 'global'
+                              ? 'GLOBAL'
+                              : mpTransportMode === 'sse'
+                                ? 'HTTP'
+                                : 'WS'
+                          }`
+                        : 'Connecting...'}
                     </span>
                     {mpParty && (
                       <button

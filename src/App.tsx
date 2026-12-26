@@ -1380,6 +1380,7 @@ export default function App() {
             mpConnected={!!mpRef.current?.connected}
             mpSelfId={mpRef.current?.selfId || null}
             mpOnlineCount={mpRef.current?.getOnlineCount() || 1}
+            mpRemotePlayers={mpRef.current?.getRemotePlayersInRegion(player.regionId) || []}
             mpParty={mpRef.current?.party || null}
             mpIncomingInvites={mpRef.current?.incomingInvites || []}
             onRespondPartyInvite={(partyId, accept) => {

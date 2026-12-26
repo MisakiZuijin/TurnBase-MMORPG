@@ -126,7 +126,7 @@ function sanitizeRegionId(raw: unknown): string {
   if (typeof raw === 'string' && /^[a-z0-9_]{2,40}$/.test(raw)) {
     return raw;
   }
-  return 'valdris_town';
+  return 'desa_awal';
 }
 
 function sanitizeJobId(raw: unknown): string {
@@ -422,7 +422,7 @@ function registerClient(
     jobId: 'knight',
     jobTier: 1,
     level: 1,
-    regionId: 'valdris_town',
+    regionId: 'desa_awal',
     x: 19,
     y: 15,
     facing: 'right',

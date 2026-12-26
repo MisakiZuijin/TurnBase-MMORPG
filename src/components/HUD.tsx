@@ -5,6 +5,7 @@ import {
   MultiplayerInvite,
   MultiplayerPartyState,
   PlayerState,
+  RemotePlayerState,
   SkillDef,
   WorldState,
 } from '../types/game';
@@ -90,6 +91,7 @@ interface HUDProps {
   mpConnected?: boolean;
   mpSelfId?: string | null;
   mpOnlineCount?: number;
+  mpRemotePlayers?: RemotePlayerState[];
   mpParty?: MultiplayerPartyState | null;
   mpIncomingInvites?: MultiplayerInvite[];
   onRespondPartyInvite?: (partyId: string, accept: boolean) => void;
@@ -128,6 +130,7 @@ export const HUD: React.FC<HUDProps> = ({
   mpConnected = false,
   mpSelfId = null,
   mpOnlineCount = 1,
+  mpRemotePlayers = [],
   mpParty = null,
   mpIncomingInvites = [],
   onRespondPartyInvite,
@@ -212,9 +215,10 @@ export const HUD: React.FC<HUDProps> = ({
 
   useEffect(() => {
     if (minimapOpen && minimapRef.current) {
-      renderMinimap(minimapRef.current, region, player);
+      const partyIds = new Set<string>(mpParty?.members.map((m) => m.id) || []);
+      renderMinimap(minimapRef.current, region, player, mpRemotePlayers, partyIds);
     }
-  }, [region, player, player.x, player.y, world.turn, minimapOpen]);
+  }, [region, player, player.x, player.y, world.turn, minimapOpen, mpRemotePlayers, mpParty]);
 
   const timeStr = `${String(world.hour).padStart(2, '0')}:${String(world.minute).padStart(2, '0')}:${String(world.second || 0).padStart(2, '0')}`;
   const regenState = getPlayerRegenState(player, region);

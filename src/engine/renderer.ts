@@ -3486,7 +3486,9 @@ export function renderHD2DWorld(
 export function renderMinimap(
   canvas: HTMLCanvasElement,
   region: RegionState,
-  player: PlayerState
+  player: PlayerState,
+  remotePlayers?: RemotePlayerState[],
+  partyMemberIds?: Set<string>
 ) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -3585,6 +3587,24 @@ export function renderMinimap(
     const sz = m.tier === 'boss' ? Math.max(4.5, cellW + 1.5) : Math.max(3, cellW);
     ctx.fillRect(m.x * cellW, m.y * cellH, sz, sz);
   });
+
+  // Live Remote Players in the same region (bright emerald for party, sky-cyan for open-world adventurers)
+  if (remotePlayers && remotePlayers.length > 0) {
+    remotePlayers.forEach((rp) => {
+      if (rp.regionId !== region.id) return;
+      const isMate = !!partyMemberIds?.has(rp.id);
+      const rpx = rp.renderX * cellW + cellW / 2;
+      const rpy = rp.renderY * cellH + cellH / 2;
+      ctx.fillStyle = '#09090b';
+      ctx.beginPath();
+      ctx.arc(rpx, rpy, Math.max(3.8, cellW * 0.72), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = isMate ? '#34d399' : '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(rpx, rpy, Math.max(2.5, cellW * 0.48), 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
 
   // High-contrast Player Marker
   const px = player.x * cellW + cellW / 2;

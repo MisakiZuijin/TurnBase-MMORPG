@@ -2,11 +2,13 @@ import {
   JobId,
   MultiplayerChatMessage,
   MultiplayerInvite,
+  MultiplayerPartyMember,
   MultiplayerPartyState,
   RegionId,
   RemotePlayerState,
   WorldEventId,
 } from '../types/game';
+import { MqttWsClient } from './mqttWsClient';
 
 export interface ServerClockSync {
   day: number;
@@ -83,24 +85,98 @@ export interface MultiplayerCallbacks {
   onNotice: (text: string) => void;
 }
 
+const GLOBAL_MQTT_BROKERS = [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+];
+const REALM_TOPIC_PREFIX = 'arthelgard_valdris_v1/realm/public';
+const MAX_PARTY_PLAYERS = 3;
+const WORLD_TIME_SCALE = 12;
+const WORLD_CLOCK_EPOCH_MS = Date.UTC(2025, 0, 1, 0, 0, 0);
+const STALE_PLAYER_MS = 16_000;
+const INVITE_TTL_MS = 60_000;
+
+const VALID_WORLD_EVENTS: WorldEventId[] = [
+  'dense_fog',
+  'monster_frenzy',
+  'blood_eclipse',
+  'fortunes_bounty',
+  'astral_surge',
+  'gale_winds',
+  'iron_tempest',
+  'harvest_blessing',
+  'cursed_miasma',
+  'solar_radiance',
+];
+
+function randomId(prefix: string, len = 10): string {
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let out = `${prefix}_`;
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    const bytes = new Uint8Array(len);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < len; i++) out += chars[bytes[i] % chars.length];
+  } else {
+    for (let i = 0; i < len; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+function generatePartyCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    const bytes = new Uint8Array(6);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < 6; i++) code += alphabet[bytes[i] % alphabet.length];
+  } else {
+    for (let i = 0; i < 6; i++) code += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return code;
+}
+
+function computeSharedRealmClock(nowMs = Date.now()): ServerClockSync {
+  const elapsedGameSec = Math.max(0, Math.floor(((nowMs - WORLD_CLOCK_EPOCH_MS) / 1000) * WORLD_TIME_SCALE));
+  const dayIndex = Math.floor(elapsedGameSec / 86400);
+  const secInDay = elapsedGameSec % 86400;
+  // Deterministic non-repeating daily event hash
+  const hash = (dayIndex * 2654435761) >>> 0;
+  const worldEventId = VALID_WORLD_EVENTS[hash % VALID_WORLD_EVENTS.length] || 'solar_radiance';
+  return {
+    day: (dayIndex % 999) + 1,
+    worldSeconds: secInDay,
+    hour: Math.floor(secInDay / 3600),
+    minute: Math.floor((secInDay % 3600) / 60),
+    second: secInDay % 60,
+    worldEventId,
+  };
+}
+
 export class MultiplayerClient {
+  private mqtt: MqttWsClient | null = null;
   private ws: WebSocket | null = null;
   private es: EventSource | null = null;
   private wsOpenTimer: number | null = null;
-  private sseHeartbeatTimer: number | null = null;
+  private heartbeatTimer: number | null = null;
+  private clockTimer: number | null = null;
   private reconnectTimer: number | null = null;
-  private reconnectDelayMs = 1200;
+  private reconnectDelayMs = 1400;
   private closedManually = false;
+  private brokerIndex = 0;
+  private globalBrokerFailures = 0;
+  private fallbackToLocalServer = false;
   private preferSse = false;
   private sessionToken: string | null = null;
   private callbacks: MultiplayerCallbacks;
   private lastProfile: LocalPlayerBroadcast | null = null;
   private lastSentAt = 0;
+  private lastSentSignature = '';
+  private lastKnownRealmDay = -1;
   private pendingJoinCode: string | null = null;
   private unloadHandlerBound: (() => void) | null = null;
 
   public connected = false;
-  public transportMode: 'ws' | 'sse' | 'none' = 'none';
+  public transportMode: 'global' | 'ws' | 'sse' | 'none' = 'none';
   public selfId: string | null = null;
   public remotePlayers = new Map<string, RemotePlayerState>();
   public party: MultiplayerPartyState | null = null;
@@ -122,7 +198,7 @@ export class MultiplayerClient {
       } catch {
         // ignore URL parse error
       }
-      this.unloadHandlerBound = () => this.sendLeaveBeacon();
+      this.unloadHandlerBound = () => this.handlePageUnload();
       window.addEventListener('beforeunload', this.unloadHandlerBound);
     }
   }
@@ -131,22 +207,24 @@ export class MultiplayerClient {
     this.lastProfile = initialProfile;
     this.closedManually = false;
     if (this.connected) {
-      this.sendJson({ type: 'player:hello', ...initialProfile });
+      this.publishHello(initialProfile);
       return;
     }
-    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) return;
-    if (this.es && this.es.readyState !== EventSource.CLOSED) return;
-    if (this.preferSse) {
-      this.openSse();
+    if (this.mqtt || (this.ws && this.ws.readyState === WebSocket.CONNECTING) || (this.es && this.es.readyState !== EventSource.CLOSED)) {
+      return;
+    }
+    if (this.fallbackToLocalServer) {
+      if (this.preferSse) this.openLocalSse();
+      else this.openLocalSocket();
     } else {
-      this.openSocket();
+      this.openGlobalRelay();
     }
   }
 
   public disconnect() {
     this.closedManually = true;
     this.clearTimers();
-    this.sendLeaveBeacon();
+    this.handlePageUnload();
     this.closeTransports();
     this.connected = false;
     this.transportMode = 'none';
@@ -171,9 +249,13 @@ export class MultiplayerClient {
       window.clearTimeout(this.wsOpenTimer);
       this.wsOpenTimer = null;
     }
-    if (this.sseHeartbeatTimer !== null) {
-      window.clearInterval(this.sseHeartbeatTimer);
-      this.sseHeartbeatTimer = null;
+    if (this.heartbeatTimer !== null) {
+      window.clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    if (this.clockTimer !== null) {
+      window.clearInterval(this.clockTimer);
+      this.clockTimer = null;
     }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
@@ -182,6 +264,11 @@ export class MultiplayerClient {
   }
 
   private closeTransports() {
+    if (this.mqtt) {
+      const m = this.mqtt;
+      this.mqtt = null;
+      m.disconnect();
+    }
     if (this.ws) {
       const s = this.ws;
       this.ws = null;
@@ -208,27 +295,576 @@ export class MultiplayerClient {
     }
   }
 
-  private sendLeaveBeacon() {
-    if (this.transportMode !== 'sse' || !this.selfId || !this.sessionToken) return;
-    if (typeof navigator === 'undefined') return;
-    try {
-      const payload = JSON.stringify({ selfId: this.selfId, sessionToken: this.sessionToken });
-      if (navigator.sendBeacon) {
-        const blob = new Blob([payload], { type: 'application/json' });
-        navigator.sendBeacon('/api/mp/leave', blob);
+  private handlePageUnload() {
+    if (this.transportMode === 'global' && this.mqtt && this.selfId) {
+      this.mqtt.publish(`${REALM_TOPIC_PREFIX}/presence/left`, JSON.stringify({ id: this.selfId }));
+      return;
+    }
+    if (this.transportMode === 'sse' && this.selfId && this.sessionToken && typeof navigator !== 'undefined') {
+      try {
+        const payload = JSON.stringify({ selfId: this.selfId, sessionToken: this.sessionToken });
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon('/api/mp/leave', new Blob([payload], { type: 'application/json' }));
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
   }
 
-  private openSocket() {
+  // =========================================================================
+  // PRIMARY TRANSPORT: Global Serverless Open-World WSS Relay (Vercel-Ready!)
+  // =========================================================================
+  private openGlobalRelay() {
     if (typeof window === 'undefined') return;
     this.closeTransports();
-    if (this.wsOpenTimer !== null) {
-      window.clearTimeout(this.wsOpenTimer);
-      this.wsOpenTimer = null;
+    this.clearTimers();
+
+    const myId = this.selfId || randomId('p', 10);
+    this.selfId = myId;
+    const brokerUrl = GLOBAL_MQTT_BROKERS[this.brokerIndex % GLOBAL_MQTT_BROKERS.length];
+
+    const client = new MqttWsClient({
+      url: brokerUrl,
+      clientId: `valdris_${myId}_${Math.floor(Math.random() * 9999)}`,
+      keepAliveSec: 25,
+      will: {
+        topic: `${REALM_TOPIC_PREFIX}/presence/left`,
+        payload: JSON.stringify({ id: myId }),
+      },
+      onConnect: () => {
+        if (this.mqtt !== client || this.closedManually) return;
+        this.connected = true;
+        this.transportMode = 'global';
+        this.reconnectDelayMs = 1400;
+        this.globalBrokerFailures = 0;
+
+        client.subscribe([`${REALM_TOPIC_PREFIX}/#`]);
+
+        // Deterministic shared global realm clock so all Vercel players share identical time & daily event
+        const clk = computeSharedRealmClock();
+        this.lastKnownRealmDay = clk.day;
+        this.callbacks.onClockSync(clk, false);
+
+        if (this.lastProfile) {
+          this.publishHello(this.lastProfile);
+        }
+
+        if (this.pendingJoinCode) {
+          const code = this.pendingJoinCode;
+          this.pendingJoinCode = null;
+          window.setTimeout(() => this.joinPartyByCode(code), 650);
+        }
+
+        // Periodic presence heartbeat (every 4.5s) so standing-still players always remain visible
+        this.heartbeatTimer = window.setInterval(() => {
+          if (this.transportMode !== 'global' || !this.connected || !this.lastProfile) return;
+          if (performance.now() - this.lastSentAt >= 3800) {
+            this.publishGlobalPresence('state', this.lastProfile);
+          }
+        }, 4500);
+
+        // Shared realm clock tick check (detect daily world event rollover cleanly)
+        this.clockTimer = window.setInterval(() => {
+          if (this.transportMode !== 'global' || !this.connected) return;
+          const nextClk = computeSharedRealmClock();
+          const rolled = this.lastKnownRealmDay > 0 && nextClk.day !== this.lastKnownRealmDay;
+          this.lastKnownRealmDay = nextClk.day;
+          this.callbacks.onClockSync(nextClk, rolled);
+        }, 12_000);
+
+        this.callbacks.onStateChanged();
+      },
+      onMessage: (topic, rawPayload) => {
+        if (this.mqtt !== client || this.closedManually) return;
+        this.handleGlobalRelayMessage(topic, rawPayload);
+      },
+      onClose: (opened) => {
+        if (this.mqtt === client) this.mqtt = null;
+        this.clearTimers();
+        this.connected = false;
+        this.transportMode = 'none';
+        this.remotePlayers.clear();
+        this.callbacks.onStateChanged();
+        if (this.closedManually) return;
+
+        if (!opened) {
+          this.globalBrokerFailures += 1;
+          this.brokerIndex = (this.brokerIndex + 1) % GLOBAL_MQTT_BROKERS.length;
+          if (this.globalBrokerFailures >= GLOBAL_MQTT_BROKERS.length) {
+            // All public WSS brokers blocked on this network -> fall back to local Node backend if present
+            this.fallbackToLocalServer = true;
+            this.openLocalSocket();
+            return;
+          }
+          // Try next global broker immediately
+          this.openGlobalRelay();
+        } else {
+          this.scheduleReconnect();
+        }
+      },
+    });
+
+    this.mqtt = client;
+    client.connect(4500);
+  }
+
+  private buildPresencePayload(profile: LocalPlayerBroadcast) {
+    return {
+      id: this.selfId,
+      name: profile.name.slice(0, 20),
+      jobId: profile.jobId,
+      jobTier: profile.jobTier,
+      level: profile.level,
+      regionId: profile.regionId,
+      x: Number(profile.x.toFixed(2)),
+      y: Number(profile.y.toFixed(2)),
+      facing: profile.facing,
+      hp: Math.round(profile.hp),
+      maxHp: Math.max(1, Math.round(profile.maxHp)),
+      mp: Math.round(profile.mp),
+      maxMp: Math.max(1, Math.round(profile.maxMp)),
+      shield: Math.round(profile.shield),
+      isMoving: Boolean(profile.isMoving),
+      partyId: this.party?.id || null,
+      npcCount: profile.npcCount,
+      ts: Date.now(),
+    };
+  }
+
+  private publishGlobalPresence(kind: 'hello' | 'state', profile: LocalPlayerBroadcast) {
+    if (!this.mqtt || !this.connected || !this.selfId) return;
+    this.lastSentAt = performance.now();
+    const payload = this.buildPresencePayload(profile);
+    this.mqtt.publish(`${REALM_TOPIC_PREFIX}/presence/${kind}`, JSON.stringify(payload));
+  }
+
+  private publishHello(profile: LocalPlayerBroadcast) {
+    if (this.transportMode === 'global') {
+      this.publishGlobalPresence('hello', profile);
+      return;
     }
+    this.sendLocalServerJson({ type: 'player:hello', ...profile });
+  }
+
+  private buildLocalMemberRecord(isLeader: boolean): MultiplayerPartyMember | null {
+    if (!this.selfId || !this.lastProfile) return null;
+    const p = this.lastProfile;
+    return {
+      id: this.selfId,
+      name: p.name,
+      jobId: p.jobId,
+      jobTier: p.jobTier,
+      level: p.level,
+      regionId: p.regionId,
+      hp: Math.round(p.hp),
+      maxHp: Math.max(1, Math.round(p.maxHp)),
+      mp: Math.round(p.mp),
+      maxMp: Math.max(1, Math.round(p.maxMp)),
+      shield: Math.round(p.shield),
+      x: Number(p.x.toFixed(2)),
+      y: Number(p.y.toFixed(2)),
+      isLeader,
+    };
+  }
+
+  private remoteToMemberRecord(rp: RemotePlayerState, isLeader: boolean): MultiplayerPartyMember {
+    return {
+      id: rp.id,
+      name: rp.name,
+      jobId: rp.jobId,
+      jobTier: rp.jobTier,
+      level: rp.level,
+      regionId: rp.regionId,
+      hp: rp.hp,
+      maxHp: rp.maxHp,
+      mp: rp.mp,
+      maxMp: rp.maxMp,
+      shield: rp.shield,
+      x: rp.x,
+      y: rp.y,
+      isLeader,
+    };
+  }
+
+  private syncPartyMembersFromPresence() {
+    if (!this.party || !this.selfId) return;
+    const updated: MultiplayerPartyMember[] = [];
+    for (const m of this.party.members) {
+      if (m.id === this.selfId) {
+        const me = this.buildLocalMemberRecord(m.id === this.party.leaderId);
+        if (me) updated.push(me);
+        else updated.push(m);
+      } else {
+        const rp = this.remotePlayers.get(m.id);
+        if (rp) updated.push(this.remoteToMemberRecord(rp, m.id === this.party.leaderId));
+        else updated.push(m);
+      }
+    }
+    this.party = { ...this.party, members: updated };
+  }
+
+  private broadcastGlobalPartySync(party: MultiplayerPartyState | null, targetPartyId?: string) {
+    if (!this.mqtt || !this.connected) return;
+    this.mqtt.publish(
+      `${REALM_TOPIC_PREFIX}/party/sync`,
+      JSON.stringify({
+        partyId: party?.id || targetPartyId || '',
+        party,
+        fromId: this.selfId,
+      })
+    );
+  }
+
+  private pushSystemChat(channel: 'system' | 'party', text: string) {
+    const cm: MultiplayerChatMessage = {
+      id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      channel,
+      senderId: 'system',
+      senderName: 'Party',
+      text,
+      timestamp: Date.now(),
+    };
+    this.chatMessages = [...this.chatMessages.slice(-59), cm];
+  }
+
+  private handleGlobalRelayMessage(topic: string, rawPayload: string) {
+    let msg: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(rawPayload);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      msg = parsed as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const subTopic = topic.startsWith(`${REALM_TOPIC_PREFIX}/`)
+      ? topic.slice(REALM_TOPIC_PREFIX.length + 1)
+      : topic;
+
+    switch (subTopic) {
+      case 'presence/hello':
+      case 'presence/state': {
+        const pid = String(msg.id || '');
+        if (!pid || pid === this.selfId) return;
+        this.upsertRemotePlayer(msg);
+
+        // If a newcomer just said hello, reply shortly with our state so they immediately see us even if we're idle!
+        if (subTopic === 'presence/hello' && this.lastProfile) {
+          const jitter = 40 + Math.floor(Math.random() * 180);
+          window.setTimeout(() => {
+            if (this.transportMode === 'global' && this.connected && this.lastProfile) {
+              this.publishGlobalPresence('state', this.lastProfile);
+            }
+          }, jitter);
+        }
+
+        if (this.party && this.party.members.some((m) => m.id === pid)) {
+          this.syncPartyMembersFromPresence();
+        }
+        this.callbacks.onStateChanged();
+        break;
+      }
+
+      case 'presence/left': {
+        const pid = String(msg.id || '');
+        if (!pid || pid === this.selfId) return;
+        this.removeRemotePlayer(pid);
+        break;
+      }
+
+      case 'action': {
+        const pid = String(msg.playerId || '');
+        if (!pid || pid === this.selfId) return;
+        if (this.lastProfile && msg.regionId && msg.regionId !== this.lastProfile.regionId) return;
+        this.callbacks.onRemoteAction({
+          playerId: pid,
+          playerName: String(msg.playerName || 'Player'),
+          kind: String(msg.kind || 'slash'),
+          color: String(msg.color || '#f8fafc'),
+          x: Number(msg.x) || 0,
+          y: Number(msg.y) || 0,
+          tx: Number(msg.tx) || 0,
+          ty: Number(msg.ty) || 0,
+          radius: Number(msg.radius) || 1,
+          label: String(msg.label || ''),
+        });
+        break;
+      }
+
+      case 'chat': {
+        const cm = msg as unknown as MultiplayerChatMessage;
+        if (!cm.id || !cm.text) return;
+        if (cm.channel === 'party') {
+          if (!this.party || String(msg.partyId || '') !== this.party.id) return;
+        } else if (cm.channel === 'region') {
+          if (this.lastProfile && cm.regionId && cm.regionId !== this.lastProfile.regionId) return;
+        }
+        if (!this.chatMessages.some((m) => m.id === cm.id)) {
+          this.chatMessages = [...this.chatMessages.slice(-59), cm];
+          this.callbacks.onStateChanged();
+        }
+        break;
+      }
+
+      case 'party/invite': {
+        if (String(msg.targetId || '') !== this.selfId) return;
+        if (this.party) {
+          this.mqtt?.publish(
+            `${REALM_TOPIC_PREFIX}/party/notice`,
+            JSON.stringify({
+              targetId: msg.fromId,
+              text: `${this.lastProfile?.name || 'Player'} is already in a party.`,
+            })
+          );
+          return;
+        }
+        const inv: MultiplayerInvite = {
+          partyId: String(msg.partyId || ''),
+          fromId: String(msg.fromId || ''),
+          fromName: String(msg.fromName || 'Adventurer'),
+          fromJobId: (msg.fromJobId as JobId) || 'knight',
+          fromLevel: Number(msg.fromLevel) || 1,
+          memberCount: Number(msg.memberCount) || 1,
+          expiresAt: Number(msg.expiresAt) || Date.now() + INVITE_TTL_MS,
+        };
+        if (inv.partyId && !this.incomingInvites.some((i) => i.partyId === inv.partyId)) {
+          this.incomingInvites = [...this.incomingInvites, inv];
+          this.callbacks.onNotice(`${inv.fromName} (Lv.${inv.fromLevel}) invited you to their party!`);
+          this.callbacks.onStateChanged();
+        }
+        break;
+      }
+
+      case 'party/respond': {
+        if (!this.party || this.party.leaderId !== this.selfId) return;
+        if (String(msg.partyId || '') !== this.party.id) return;
+        const fromId = String(msg.fromId || '');
+        const fromName = String(msg.fromName || 'Adventurer');
+        if (!fromId || fromId === this.selfId) return;
+
+        if (!msg.accept) {
+          this.callbacks.onNotice(`${fromName} declined your party invite.`);
+          return;
+        }
+        if (this.party.members.some((m) => m.id === fromId)) {
+          this.broadcastGlobalPartySync(this.party);
+          return;
+        }
+        if (this.party.members.length >= MAX_PARTY_PLAYERS) {
+          this.mqtt?.publish(
+            `${REALM_TOPIC_PREFIX}/party/notice`,
+            JSON.stringify({ targetId: fromId, text: `Party is already full (max ${MAX_PARTY_PLAYERS} players).` })
+          );
+          return;
+        }
+
+        const joinMember = this.buildMemberFromPayload(msg.member as Record<string, unknown> | undefined, fromId);
+        if (!joinMember) return;
+        this.party = {
+          ...this.party,
+          members: [...this.party.members, joinMember],
+        };
+        this.syncPartyMembersFromPresence();
+        this.broadcastGlobalPartySync(this.party);
+        this.pushSystemChat('party', `${joinMember.name} (Lv.${joinMember.level}) joined the party!`);
+        this.callbacks.onStateChanged();
+        break;
+      }
+
+      case 'party/join_req': {
+        if (!this.party || this.party.leaderId !== this.selfId) return;
+        const reqCode = String(msg.code || '').toUpperCase();
+        if (!reqCode || reqCode !== this.party.code) return;
+        const fromId = String(msg.fromId || '');
+        if (!fromId || fromId === this.selfId) return;
+
+        if (this.party.members.some((m) => m.id === fromId)) {
+          this.broadcastGlobalPartySync(this.party);
+          return;
+        }
+        if (this.party.members.length >= MAX_PARTY_PLAYERS) {
+          this.mqtt?.publish(
+            `${REALM_TOPIC_PREFIX}/party/notice`,
+            JSON.stringify({ targetId: fromId, text: `Party ${reqCode} is already full (max ${MAX_PARTY_PLAYERS} players).` })
+          );
+          return;
+        }
+
+        const joinMember = this.buildMemberFromPayload(msg.member as Record<string, unknown> | undefined, fromId);
+        if (!joinMember) return;
+        this.party = {
+          ...this.party,
+          members: [...this.party.members, joinMember],
+        };
+        this.syncPartyMembersFromPresence();
+        this.broadcastGlobalPartySync(this.party);
+        this.pushSystemChat('party', `${joinMember.name} (Lv.${joinMember.level}) joined via code ${reqCode}!`);
+        this.callbacks.onStateChanged();
+        break;
+      }
+
+      case 'party/sync': {
+        const incomingParty = msg.party as MultiplayerPartyState | null;
+        const pid = String(msg.partyId || '');
+        if (!incomingParty) {
+          if (this.party && this.party.id === pid) {
+            this.party = null;
+            this.callbacks.onStateChanged();
+          }
+          return;
+        }
+        const iAmMember = incomingParty.members.some((m) => m.id === this.selfId);
+        if (iAmMember) {
+          const wasInParty = this.party?.id === incomingParty.id;
+          this.party = incomingParty;
+          this.syncPartyMembersFromPresence();
+          if (!wasInParty) {
+            this.callbacks.onNotice(`Joined party (${incomingParty.members.length}/${MAX_PARTY_PLAYERS} players)!`);
+            if (this.lastProfile) this.publishGlobalPresence('state', this.lastProfile);
+          }
+          this.callbacks.onStateChanged();
+        } else if (this.party && this.party.id === incomingParty.id) {
+          // Removed / kicked from party
+          this.party = null;
+          this.callbacks.onNotice('You are no longer in the party.');
+          this.callbacks.onStateChanged();
+        }
+        break;
+      }
+
+      case 'party/leave': {
+        if (!this.party || String(msg.partyId || '') !== this.party.id) return;
+        const leftId = String(msg.fromId || '');
+        if (!leftId || leftId === this.selfId) return;
+        const leftMember = this.party.members.find((m) => m.id === leftId);
+        if (!leftMember) return;
+        const remaining = this.party.members.filter((m) => m.id !== leftId);
+        if (remaining.length <= 1) {
+          this.party = null;
+          this.pushSystemChat('system', `${leftMember.name} left the party. Party disbanded.`);
+        } else {
+          const nextLeader = this.party.leaderId === leftId ? remaining[0].id : this.party.leaderId;
+          this.party = {
+            ...this.party,
+            leaderId: nextLeader,
+            members: remaining.map((m) => ({ ...m, isLeader: m.id === nextLeader })),
+          };
+          this.pushSystemChat('party', `${leftMember.name} left the party.`);
+          if (nextLeader === this.selfId) {
+            this.broadcastGlobalPartySync(this.party);
+          }
+        }
+        this.callbacks.onStateChanged();
+        break;
+      }
+
+      case 'party/notice': {
+        if (String(msg.targetId || '') !== this.selfId) return;
+        if (typeof msg.text === 'string' && msg.text) {
+          this.callbacks.onNotice(msg.text);
+        }
+        break;
+      }
+
+      case 'party/assist': {
+        if (!this.party || String(msg.partyId || '') !== this.party.id) return;
+        const fromId = String(msg.fromId || '');
+        if (!fromId || fromId === this.selfId) return;
+        this.callbacks.onPartyAssist({
+          fromId,
+          fromName: String(msg.fromName || 'Teammate'),
+          regionId: (msg.regionId as RegionId) || 'desa_awal',
+          templateId: String(msg.templateId || ''),
+          mobName: String(msg.mobName || 'Monster'),
+          x: Number(msg.x) || 0,
+          y: Number(msg.y) || 0,
+          damage: Number(msg.damage) || 0,
+          killed: Boolean(msg.killed),
+          baseExp: Number(msg.baseExp) || 0,
+          jobExp: Number(msg.jobExp) || 0,
+          gold: Number(msg.gold) || 0,
+        });
+        break;
+      }
+
+      case 'party/support': {
+        if (!this.party || String(msg.partyId || '') !== this.party.id) return;
+        const fromId = String(msg.fromId || '');
+        if (!fromId || fromId === this.selfId) return;
+        if (this.lastProfile && msg.regionId && msg.regionId !== this.lastProfile.regionId) return;
+        if (this.lastProfile && typeof msg.x === 'number' && typeof msg.y === 'number') {
+          if (Math.hypot(this.lastProfile.x - msg.x, this.lastProfile.y - msg.y) > 15) return;
+        }
+        this.callbacks.onPartySupport({
+          fromId,
+          fromName: String(msg.fromName || 'Teammate'),
+          healAmount: Number(msg.healAmount) || 0,
+          shieldAmount: Number(msg.shieldAmount) || 0,
+          buffType: String(msg.buffType || ''),
+          buffPower: Number(msg.buffPower) || 0,
+          buffTurns: Number(msg.buffTurns) || 0,
+          skillName: String(msg.skillName || 'Support'),
+        });
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  private buildMemberFromPayload(raw: Record<string, unknown> | undefined, fallbackId: string): MultiplayerPartyMember | null {
+    const rp = this.remotePlayers.get(fallbackId);
+    if (rp) return this.remoteToMemberRecord(rp, false);
+    if (!raw) return null;
+    return {
+      id: fallbackId,
+      name: String(raw.name || 'Adventurer'),
+      jobId: (raw.jobId as JobId) || 'knight',
+      jobTier: raw.jobTier === 3 ? 3 : raw.jobTier === 2 ? 2 : 1,
+      level: Number(raw.level) || 1,
+      regionId: (raw.regionId as RegionId) || 'desa_awal',
+      hp: Number(raw.hp) || 100,
+      maxHp: Math.max(1, Number(raw.maxHp) || 100),
+      mp: Number(raw.mp) || 50,
+      maxMp: Math.max(1, Number(raw.maxMp) || 50),
+      shield: Number(raw.shield) || 0,
+      x: Number(raw.x) || 19,
+      y: Number(raw.y) || 15,
+      isLeader: false,
+    };
+  }
+
+  private removeRemotePlayer(pid: string) {
+    let changed = this.remotePlayers.delete(pid);
+    if (this.party && this.party.members.some((m) => m.id === pid)) {
+      const leftMember = this.party.members.find((m) => m.id === pid);
+      const remaining = this.party.members.filter((m) => m.id !== pid);
+      if (remaining.length <= 1) {
+        this.party = null;
+        if (leftMember) this.pushSystemChat('system', `${leftMember.name} disconnected. Party disbanded.`);
+      } else {
+        const nextLeader = this.party.leaderId === pid ? remaining[0].id : this.party.leaderId;
+        this.party = {
+          ...this.party,
+          leaderId: nextLeader,
+          members: remaining.map((m) => ({ ...m, isLeader: m.id === nextLeader })),
+        };
+        if (leftMember) this.pushSystemChat('party', `${leftMember.name} disconnected.`);
+      }
+      changed = true;
+    }
+    if (changed) this.callbacks.onStateChanged();
+  }
+
+  // =========================================================================
+  // FALLBACK TRANSPORT: Local Node.js Server (WS -> SSE) if Global WSS Blocked
+  // =========================================================================
+  private openLocalSocket() {
+    if (typeof window === 'undefined') return;
+    this.closeTransports();
+    this.clearTimers();
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${window.location.host}/ws`;
@@ -238,20 +874,19 @@ export class MultiplayerClient {
       ws = new WebSocket(url);
     } catch {
       this.preferSse = true;
-      this.openSse();
+      this.openLocalSse();
       return;
     }
 
     this.ws = ws;
     let opened = false;
 
-    // If WS cannot upgrade within 2.6s (e.g. proxy blocks WS), seamlessly switch to HTTP SSE
     this.wsOpenTimer = window.setTimeout(() => {
       this.wsOpenTimer = null;
       if (!opened && this.ws === ws && !this.closedManually) {
         this.preferSse = true;
         this.closeTransports();
-        this.openSse();
+        this.openLocalSse();
       }
     }, 2600);
 
@@ -263,9 +898,9 @@ export class MultiplayerClient {
       }
       this.connected = true;
       this.transportMode = 'ws';
-      this.reconnectDelayMs = 1200;
+      this.reconnectDelayMs = 1400;
       if (this.lastProfile) {
-        this.sendJson({ type: 'player:hello', ...this.lastProfile });
+        this.sendLocalServerJson({ type: 'player:hello', ...this.lastProfile });
       }
       this.callbacks.onStateChanged();
     };
@@ -274,9 +909,9 @@ export class MultiplayerClient {
       try {
         const msg = JSON.parse(String(evt.data));
         if (!msg || typeof msg !== 'object') return;
-        this.handleMessage(msg);
+        this.handleLocalServerMessage(msg);
       } catch {
-        // ignore malformed packets
+        // ignore
       }
     };
 
@@ -294,34 +929,32 @@ export class MultiplayerClient {
       this.callbacks.onStateChanged();
       if (this.closedManually) return;
       if (!opened) {
-        // WebSocket failed before opening -> immediately switch to real-time HTTP SSE transport
         this.preferSse = true;
-        this.openSse();
+        this.openLocalSse();
       } else {
         this.scheduleReconnect();
       }
     };
 
     ws.onerror = () => {
-      // onclose handles cleanup & automatic SSE fallback
+      // onclose handles cleanup
     };
   }
 
-  private openSse() {
+  private openLocalSse() {
     if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+      this.fallbackToLocalServer = false;
       this.scheduleReconnect();
       return;
     }
     this.closeTransports();
-    if (this.sseHeartbeatTimer !== null) {
-      window.clearInterval(this.sseHeartbeatTimer);
-      this.sseHeartbeatTimer = null;
-    }
+    this.clearTimers();
 
     let es: EventSource;
     try {
       es = new EventSource('/api/mp/stream');
     } catch {
+      this.fallbackToLocalServer = false;
       this.scheduleReconnect();
       return;
     }
@@ -334,21 +967,18 @@ export class MultiplayerClient {
         if (!this.connected) {
           this.connected = true;
           this.transportMode = 'sse';
-          this.reconnectDelayMs = 1200;
+          this.reconnectDelayMs = 1400;
         }
-        this.handleMessage(msg);
+        this.handleLocalServerMessage(msg);
       } catch {
-        // ignore malformed SSE chunk
+        // ignore
       }
     };
 
     es.onerror = () => {
       if (this.es !== es) return;
       this.closeTransports();
-      if (this.sseHeartbeatTimer !== null) {
-        window.clearInterval(this.sseHeartbeatTimer);
-        this.sseHeartbeatTimer = null;
-      }
+      this.clearTimers();
       this.connected = false;
       this.transportMode = 'none';
       this.sessionToken = null;
@@ -357,15 +987,17 @@ export class MultiplayerClient {
       this.incomingInvites = [];
       this.callbacks.onStateChanged();
       if (!this.closedManually) {
+        // Rotate back to global relay on retry
+        this.fallbackToLocalServer = false;
+        this.globalBrokerFailures = 0;
         this.scheduleReconnect();
       }
     };
 
-    // Keep SSE session active even while idle
-    this.sseHeartbeatTimer = window.setInterval(() => {
+    this.heartbeatTimer = window.setInterval(() => {
       if (this.transportMode === 'sse' && this.connected && this.selfId && this.sessionToken) {
         if (performance.now() - this.lastSentAt > 12_000) {
-          this.sendJson({ type: 'ping' });
+          this.sendLocalServerJson({ type: 'ping' });
         }
       }
     }, 14_000);
@@ -378,49 +1010,181 @@ export class MultiplayerClient {
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       if (this.closedManually) return;
-      if (this.preferSse) {
-        this.openSse();
+      if (this.fallbackToLocalServer) {
+        if (this.preferSse) this.openLocalSse();
+        else this.openLocalSocket();
       } else {
-        this.openSocket();
+        this.openGlobalRelay();
       }
     }, delay);
   }
 
-  private sendJson(payload: Record<string, unknown>) {
+  private sendLocalServerJson(payload: Record<string, unknown>) {
     if (this.transportMode === 'ws' && this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify(payload));
       } catch {
-        // ignore transient socket error
+        // ignore
       }
       return;
     }
-
     if (this.transportMode === 'sse' && this.selfId && this.sessionToken) {
-      const body = JSON.stringify({
-        selfId: this.selfId,
-        sessionToken: this.sessionToken,
-        payload,
-      });
       fetch('/api/mp/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body,
+        body: JSON.stringify({
+          selfId: this.selfId,
+          sessionToken: this.sessionToken,
+          payload,
+        }),
         keepalive: payload.type !== 'player:state',
-      })
-        .then((res) => {
-          if (res.status === 401 && !this.closedManually && this.transportMode === 'sse') {
-            // Session expired on server; reconnect cleanly
-            this.closeTransports();
-            this.connected = false;
-            this.transportMode = 'none';
-            this.sessionToken = null;
-            this.openSse();
+      }).catch(() => {
+        // ignore
+      });
+    }
+  }
+
+  private handleLocalServerMessage(msg: Record<string, unknown>) {
+    switch (msg.type) {
+      case 'welcome': {
+        this.selfId = typeof msg.selfId === 'string' ? msg.selfId : null;
+        this.sessionToken = typeof msg.sessionToken === 'string' ? msg.sessionToken : null;
+        if (msg.transport === 'sse' || msg.transport === 'ws') {
+          this.transportMode = msg.transport;
+          this.connected = true;
+        }
+        this.remotePlayers.clear();
+        if (Array.isArray(msg.players)) {
+          for (const rawP of msg.players) {
+            if (rawP && typeof rawP === 'object') this.upsertRemotePlayer(rawP as Record<string, unknown>);
           }
-        })
-        .catch(() => {
-          // transient fetch failure
+        }
+        if (msg.clock && typeof msg.clock === 'object') {
+          this.callbacks.onClockSync(msg.clock as ServerClockSync, false);
+        }
+        if (this.lastProfile) this.sendLocalServerJson({ type: 'player:hello', ...this.lastProfile });
+        if (this.pendingJoinCode) {
+          const code = this.pendingJoinCode;
+          this.pendingJoinCode = null;
+          this.sendLocalServerJson({ type: 'party:join_code', code });
+        }
+        this.callbacks.onStateChanged();
+        break;
+      }
+      case 'roster:sync': {
+        if (Array.isArray(msg.players)) {
+          const activeIds = new Set<string>();
+          for (const rawP of msg.players) {
+            if (rawP && typeof rawP === 'object') {
+              const id = String((rawP as Record<string, unknown>).id || '');
+              if (id && id !== this.selfId) {
+                activeIds.add(id);
+                this.upsertRemotePlayer(rawP as Record<string, unknown>);
+              }
+            }
+          }
+          for (const existingId of Array.from(this.remotePlayers.keys())) {
+            if (!activeIds.has(existingId)) this.remotePlayers.delete(existingId);
+          }
+          this.callbacks.onStateChanged();
+        }
+        break;
+      }
+      case 'world:clock': {
+        if (msg.clock && typeof msg.clock === 'object') {
+          this.callbacks.onClockSync(msg.clock as ServerClockSync, Boolean(msg.dayRolled));
+        }
+        break;
+      }
+      case 'player:upsert': {
+        if (msg.player && typeof msg.player === 'object') {
+          this.upsertRemotePlayer(msg.player as Record<string, unknown>);
+          this.callbacks.onStateChanged();
+        }
+        break;
+      }
+      case 'player:left': {
+        const pid = typeof msg.playerId === 'string' ? msg.playerId : '';
+        if (pid && this.remotePlayers.delete(pid)) this.callbacks.onStateChanged();
+        break;
+      }
+      case 'player:action': {
+        this.callbacks.onRemoteAction({
+          playerId: String(msg.playerId || ''),
+          playerName: String(msg.playerName || 'Player'),
+          kind: String(msg.kind || 'slash'),
+          color: String(msg.color || '#f8fafc'),
+          x: Number(msg.x) || 0,
+          y: Number(msg.y) || 0,
+          tx: Number(msg.tx) || 0,
+          ty: Number(msg.ty) || 0,
+          radius: Number(msg.radius) || 1,
+          label: String(msg.label || ''),
         });
+        break;
+      }
+      case 'party:update': {
+        this.party = msg.party ? (msg.party as MultiplayerPartyState) : null;
+        this.callbacks.onStateChanged();
+        break;
+      }
+      case 'party:invite_received': {
+        if (msg.invite && typeof msg.invite === 'object') {
+          const inv = msg.invite as MultiplayerInvite;
+          if (!this.incomingInvites.some((i) => i.partyId === inv.partyId)) {
+            this.incomingInvites = [...this.incomingInvites, inv];
+            this.callbacks.onNotice(`${inv.fromName} (Lv.${inv.fromLevel}) invited you to their party!`);
+            this.callbacks.onStateChanged();
+          }
+        }
+        break;
+      }
+      case 'party:notice': {
+        if (typeof msg.text === 'string' && msg.text) this.callbacks.onNotice(msg.text);
+        break;
+      }
+      case 'party:assist': {
+        this.callbacks.onPartyAssist({
+          fromId: String(msg.fromId || ''),
+          fromName: String(msg.fromName || 'Teammate'),
+          regionId: (msg.regionId as RegionId) || 'desa_awal',
+          templateId: String(msg.templateId || ''),
+          mobName: String(msg.mobName || 'Monster'),
+          x: Number(msg.x) || 0,
+          y: Number(msg.y) || 0,
+          damage: Number(msg.damage) || 0,
+          killed: Boolean(msg.killed),
+          baseExp: Number(msg.baseExp) || 0,
+          jobExp: Number(msg.jobExp) || 0,
+          gold: Number(msg.gold) || 0,
+        });
+        break;
+      }
+      case 'party:support': {
+        this.callbacks.onPartySupport({
+          fromId: String(msg.fromId || ''),
+          fromName: String(msg.fromName || 'Teammate'),
+          healAmount: Number(msg.healAmount) || 0,
+          shieldAmount: Number(msg.shieldAmount) || 0,
+          buffType: String(msg.buffType || ''),
+          buffPower: Number(msg.buffPower) || 0,
+          buffTurns: Number(msg.buffTurns) || 0,
+          skillName: String(msg.skillName || 'Support'),
+        });
+        break;
+      }
+      case 'chat:message': {
+        if (msg.message && typeof msg.message === 'object') {
+          const cm = msg.message as MultiplayerChatMessage;
+          if (!this.chatMessages.some((m) => m.id === cm.id)) {
+            this.chatMessages = [...this.chatMessages.slice(-59), cm];
+            this.callbacks.onStateChanged();
+          }
+        }
+        break;
+      }
+      default:
+        break;
     }
   }
 
@@ -430,7 +1194,7 @@ export class MultiplayerClient {
     const prev = this.remotePlayers.get(id);
     const x = Number(raw.x) || 0;
     const y = Number(raw.y) || 0;
-    const regionId = (raw.regionId as RegionId) || 'valdris_town';
+    const regionId = (raw.regionId as RegionId) || 'desa_awal';
     const switchedRegion =
       !prev || prev.regionId !== regionId || Math.hypot(x - prev.renderX, y - prev.renderY) > 6;
 
@@ -458,187 +1222,29 @@ export class MultiplayerClient {
     });
   }
 
-  private handleMessage(msg: Record<string, unknown>) {
-    switch (msg.type) {
-      case 'welcome': {
-        this.selfId = typeof msg.selfId === 'string' ? msg.selfId : null;
-        this.sessionToken = typeof msg.sessionToken === 'string' ? msg.sessionToken : null;
-        if (msg.transport === 'sse') {
-          this.transportMode = 'sse';
-          this.connected = true;
-        } else if (msg.transport === 'ws') {
-          this.transportMode = 'ws';
-          this.connected = true;
-        }
-        this.remotePlayers.clear();
-        if (Array.isArray(msg.players)) {
-          for (const rawP of msg.players) {
-            if (rawP && typeof rawP === 'object') {
-              this.upsertRemotePlayer(rawP as Record<string, unknown>);
-            }
-          }
-        }
-        if (msg.clock && typeof msg.clock === 'object') {
-          this.callbacks.onClockSync(msg.clock as ServerClockSync, false);
-        }
-        if (this.lastProfile) {
-          this.sendJson({ type: 'player:hello', ...this.lastProfile });
-        }
-        if (this.pendingJoinCode) {
-          const code = this.pendingJoinCode;
-          this.pendingJoinCode = null;
-          this.sendJson({ type: 'party:join_code', code });
-        }
-        this.callbacks.onStateChanged();
-        break;
-      }
-
-      case 'roster:sync': {
-        if (Array.isArray(msg.players)) {
-          const activeIds = new Set<string>();
-          for (const rawP of msg.players) {
-            if (rawP && typeof rawP === 'object') {
-              const id = String((rawP as Record<string, unknown>).id || '');
-              if (id && id !== this.selfId) {
-                activeIds.add(id);
-                this.upsertRemotePlayer(rawP as Record<string, unknown>);
-              }
-            }
-          }
-          for (const existingId of Array.from(this.remotePlayers.keys())) {
-            if (!activeIds.has(existingId)) {
-              this.remotePlayers.delete(existingId);
-            }
-          }
-          this.callbacks.onStateChanged();
-        }
-        break;
-      }
-
-      case 'world:clock': {
-        if (msg.clock && typeof msg.clock === 'object') {
-          this.callbacks.onClockSync(msg.clock as ServerClockSync, Boolean(msg.dayRolled));
-        }
-        break;
-      }
-
-      case 'player:upsert': {
-        if (msg.player && typeof msg.player === 'object') {
-          this.upsertRemotePlayer(msg.player as Record<string, unknown>);
-          this.callbacks.onStateChanged();
-        }
-        break;
-      }
-
-      case 'player:left': {
-        const pid = typeof msg.playerId === 'string' ? msg.playerId : '';
-        if (pid && this.remotePlayers.delete(pid)) {
-          this.callbacks.onStateChanged();
-        }
-        break;
-      }
-
-      case 'player:action': {
-        this.callbacks.onRemoteAction({
-          playerId: String(msg.playerId || ''),
-          playerName: String(msg.playerName || 'Player'),
-          kind: String(msg.kind || 'slash'),
-          color: String(msg.color || '#f8fafc'),
-          x: Number(msg.x) || 0,
-          y: Number(msg.y) || 0,
-          tx: Number(msg.tx) || 0,
-          ty: Number(msg.ty) || 0,
-          radius: Number(msg.radius) || 1,
-          label: String(msg.label || ''),
-        });
-        break;
-      }
-
-      case 'party:update': {
-        this.party = msg.party ? (msg.party as MultiplayerPartyState) : null;
-        this.callbacks.onStateChanged();
-        break;
-      }
-
-      case 'party:invite_received': {
-        if (msg.invite && typeof msg.invite === 'object') {
-          const inv = msg.invite as MultiplayerInvite;
-          if (!this.incomingInvites.some((i) => i.partyId === inv.partyId)) {
-            this.incomingInvites = [...this.incomingInvites, inv];
-            this.callbacks.onNotice(`${inv.fromName} (Lv.${inv.fromLevel}) invited you to their party!`);
-            this.callbacks.onStateChanged();
-          }
-        }
-        break;
-      }
-
-      case 'party:notice': {
-        if (typeof msg.text === 'string' && msg.text) {
-          this.callbacks.onNotice(msg.text);
-        }
-        break;
-      }
-
-      case 'party:assist': {
-        this.callbacks.onPartyAssist({
-          fromId: String(msg.fromId || ''),
-          fromName: String(msg.fromName || 'Teammate'),
-          regionId: (msg.regionId as RegionId) || 'valdris_town',
-          templateId: String(msg.templateId || ''),
-          mobName: String(msg.mobName || 'Monster'),
-          x: Number(msg.x) || 0,
-          y: Number(msg.y) || 0,
-          damage: Number(msg.damage) || 0,
-          killed: Boolean(msg.killed),
-          baseExp: Number(msg.baseExp) || 0,
-          jobExp: Number(msg.jobExp) || 0,
-          gold: Number(msg.gold) || 0,
-        });
-        break;
-      }
-
-      case 'party:support': {
-        this.callbacks.onPartySupport({
-          fromId: String(msg.fromId || ''),
-          fromName: String(msg.fromName || 'Teammate'),
-          healAmount: Number(msg.healAmount) || 0,
-          shieldAmount: Number(msg.shieldAmount) || 0,
-          buffType: String(msg.buffType || ''),
-          buffPower: Number(msg.buffPower) || 0,
-          buffTurns: Number(msg.buffTurns) || 0,
-          skillName: String(msg.skillName || 'Support'),
-        });
-        break;
-      }
-
-      case 'chat:message': {
-        if (msg.message && typeof msg.message === 'object') {
-          const cm = msg.message as MultiplayerChatMessage;
-          if (!this.chatMessages.some((m) => m.id === cm.id)) {
-            this.chatMessages = [...this.chatMessages.slice(-59), cm];
-            this.callbacks.onStateChanged();
-          }
-        }
-        break;
-      }
-
-      default:
-        break;
-    }
-  }
-
+  // =========================================================================
+  // PUBLIC GAMEPLAY API (Works identically across Global Relay & Local Server)
+  // =========================================================================
   public interpolateRemotePlayers(dt: number) {
     const smooth = Math.min(1, dt * 11);
-    const now = Date.now();
-    let prunedInvite = false;
+    const nowWall = Date.now();
+    const nowPerf = performance.now();
+    let changed = false;
+
     if (this.incomingInvites.length > 0) {
-      const kept = this.incomingInvites.filter((inv) => inv.expiresAt > now);
+      const kept = this.incomingInvites.filter((inv) => inv.expiresAt > nowWall);
       if (kept.length !== this.incomingInvites.length) {
         this.incomingInvites = kept;
-        prunedInvite = true;
+        changed = true;
       }
     }
-    for (const rp of this.remotePlayers.values()) {
+
+    const staleIds: string[] = [];
+    for (const [id, rp] of this.remotePlayers.entries()) {
+      if (this.transportMode === 'global' && nowPerf - rp.lastUpdateAt > STALE_PLAYER_MS) {
+        staleIds.push(id);
+        continue;
+      }
       rp.renderX += (rp.x - rp.renderX) * smooth;
       rp.renderY += (rp.y - rp.renderY) * smooth;
       if (Math.hypot(rp.x - rp.renderX, rp.y - rp.renderY) < 0.015) {
@@ -646,7 +1252,12 @@ export class MultiplayerClient {
         rp.renderY = rp.y;
       }
     }
-    if (prunedInvite) {
+
+    for (const sid of staleIds) {
+      this.removeRemotePlayer(sid);
+    }
+
+    if (changed) {
       this.callbacks.onStateChanged();
     }
   }
@@ -655,10 +1266,19 @@ export class MultiplayerClient {
     this.lastProfile = profile;
     if (!this.connected) return;
     const now = performance.now();
-    const throttleMs = this.transportMode === 'sse' ? 140 : 80;
+    const throttleMs = this.transportMode === 'global' ? 120 : this.transportMode === 'sse' ? 140 : 80;
+    const sig = `${profile.regionId}|${profile.x.toFixed(2)}|${profile.y.toFixed(2)}|${profile.facing}|${Math.round(profile.hp)}|${profile.level}|${profile.jobId}|${profile.isMoving ? 1 : 0}`;
+    if (!force && sig === this.lastSentSignature && now - this.lastSentAt < 4000) return;
     if (!force && now - this.lastSentAt < throttleMs) return;
+    this.lastSentSignature = sig;
     this.lastSentAt = now;
-    this.sendJson({ type: 'player:state', ...profile });
+
+    if (this.transportMode === 'global') {
+      this.publishGlobalPresence('state', profile);
+      if (this.party) this.syncPartyMembersFromPresence();
+    } else {
+      this.sendLocalServerJson({ type: 'player:state', ...profile });
+    }
   }
 
   public sendAction(
@@ -672,35 +1292,171 @@ export class MultiplayerClient {
     label = ''
   ) {
     if (!this.connected) return;
-    this.sendJson({ type: 'player:action', kind, color, x, y, tx, ty, radius, label });
+    if (this.transportMode === 'global' && this.mqtt && this.selfId) {
+      this.mqtt.publish(
+        `${REALM_TOPIC_PREFIX}/action`,
+        JSON.stringify({
+          playerId: this.selfId,
+          playerName: this.lastProfile?.name || 'Adventurer',
+          regionId: this.lastProfile?.regionId || 'desa_awal',
+          kind,
+          color,
+          x: Number(x.toFixed(2)),
+          y: Number(y.toFixed(2)),
+          tx: Number(tx.toFixed(2)),
+          ty: Number(ty.toFixed(2)),
+          radius,
+          label,
+        })
+      );
+      return;
+    }
+    this.sendLocalServerJson({ type: 'player:action', kind, color, x, y, tx, ty, radius, label });
   }
 
   public createParty() {
-    this.sendJson({ type: 'party:create' });
+    if (!this.connected) return;
+    if (this.transportMode === 'global') {
+      if (this.party) return;
+      const me = this.buildLocalMemberRecord(true);
+      if (!me || !this.selfId) return;
+      const code = generatePartyCode();
+      this.party = {
+        id: randomId('pty', 8),
+        code,
+        leaderId: this.selfId,
+        members: [me],
+      };
+      this.callbacks.onNotice(`Party ready! Share code ${code} so friends can join immediately.`);
+      if (this.lastProfile) this.publishGlobalPresence('state', this.lastProfile);
+      this.callbacks.onStateChanged();
+      return;
+    }
+    this.sendLocalServerJson({ type: 'party:create' });
   }
 
   public joinPartyByCode(code: string) {
     const cleaned = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (!cleaned) return;
-    this.sendJson({ type: 'party:join_code', code: cleaned });
+    if (!cleaned || !this.connected) return;
+    if (this.transportMode === 'global' && this.mqtt && this.selfId) {
+      if (this.party) {
+        this.callbacks.onNotice('Leave your current party before joining another.');
+        return;
+      }
+      const me = this.buildLocalMemberRecord(false);
+      this.mqtt.publish(
+        `${REALM_TOPIC_PREFIX}/party/join_req`,
+        JSON.stringify({
+          code: cleaned,
+          fromId: this.selfId,
+          member: me,
+        })
+      );
+      this.callbacks.onNotice(`Requesting to join party ${cleaned}...`);
+      return;
+    }
+    this.sendLocalServerJson({ type: 'party:join_code', code: cleaned });
   }
 
   public invitePlayer(targetId: string) {
-    this.sendJson({ type: 'party:invite', targetId });
+    if (!this.connected || !targetId || targetId === this.selfId) return;
+    if (this.transportMode === 'global' && this.mqtt && this.selfId) {
+      const target = this.remotePlayers.get(targetId);
+      if (!target) {
+        this.callbacks.onNotice('Player is no longer online.');
+        return;
+      }
+      if (target.partyId) {
+        this.callbacks.onNotice(`${target.name} is already in a party.`);
+        return;
+      }
+      if (!this.party) {
+        const me = this.buildLocalMemberRecord(true);
+        if (!me) return;
+        this.party = {
+          id: randomId('pty', 8),
+          code: generatePartyCode(),
+          leaderId: this.selfId,
+          members: [me],
+        };
+      }
+      if (this.party.members.length >= MAX_PARTY_PLAYERS) {
+        this.callbacks.onNotice(`Party is full (max ${MAX_PARTY_PLAYERS} players).`);
+        return;
+      }
+      this.mqtt.publish(
+        `${REALM_TOPIC_PREFIX}/party/invite`,
+        JSON.stringify({
+          partyId: this.party.id,
+          targetId,
+          fromId: this.selfId,
+          fromName: this.lastProfile?.name || 'Adventurer',
+          fromJobId: this.lastProfile?.jobId || 'knight',
+          fromLevel: this.lastProfile?.level || 1,
+          memberCount: this.party.members.length,
+          expiresAt: Date.now() + INVITE_TTL_MS,
+        })
+      );
+      this.callbacks.onNotice(`Party invite sent to ${target.name}.`);
+      this.callbacks.onStateChanged();
+      return;
+    }
+    this.sendLocalServerJson({ type: 'party:invite', targetId });
   }
 
   public respondInvite(partyId: string, accept: boolean) {
     this.incomingInvites = this.incomingInvites.filter((i) => i.partyId !== partyId);
-    this.sendJson({ type: 'party:respond', partyId, accept });
+    if (this.transportMode === 'global' && this.mqtt && this.selfId) {
+      const me = this.buildLocalMemberRecord(false);
+      this.mqtt.publish(
+        `${REALM_TOPIC_PREFIX}/party/respond`,
+        JSON.stringify({
+          partyId,
+          accept,
+          fromId: this.selfId,
+          fromName: this.lastProfile?.name || 'Adventurer',
+          member: me,
+        })
+      );
+      this.callbacks.onStateChanged();
+      return;
+    }
+    this.sendLocalServerJson({ type: 'party:respond', partyId, accept });
     this.callbacks.onStateChanged();
   }
 
   public leaveParty() {
-    this.sendJson({ type: 'party:leave' });
+    if (!this.party) return;
+    if (this.transportMode === 'global' && this.mqtt && this.selfId) {
+      const pid = this.party.id;
+      this.party = null;
+      this.mqtt.publish(
+        `${REALM_TOPIC_PREFIX}/party/leave`,
+        JSON.stringify({ partyId: pid, fromId: this.selfId })
+      );
+      if (this.lastProfile) this.publishGlobalPresence('state', this.lastProfile);
+      this.callbacks.onStateChanged();
+      return;
+    }
+    this.sendLocalServerJson({ type: 'party:leave' });
   }
 
   public kickMember(targetId: string) {
-    this.sendJson({ type: 'party:kick', targetId });
+    if (!this.party || !targetId || targetId === this.selfId) return;
+    if (this.transportMode === 'global' && this.party.leaderId === this.selfId) {
+      const remaining = this.party.members.filter((m) => m.id !== targetId);
+      const pid = this.party.id;
+      if (remaining.length <= 1) {
+        this.party = null;
+        this.broadcastGlobalPartySync(null, pid);
+      } else {
+        this.party = { ...this.party, members: remaining };
+        this.broadcastGlobalPartySync(this.party);
+      }
+      this.callbacks.onStateChanged();
+      return;
+    }
+    this.sendLocalServerJson({ type: 'party:kick', targetId });
   }
 
   public sendPartyAssist(payload: {
@@ -714,8 +1470,21 @@ export class MultiplayerClient {
     jobExp: number;
     gold: number;
   }) {
-    if (!this.party) return;
-    this.sendJson({ type: 'party:assist', ...payload });
+    if (!this.party || !this.connected) return;
+    if (this.transportMode === 'global' && this.mqtt && this.selfId) {
+      this.mqtt.publish(
+        `${REALM_TOPIC_PREFIX}/party/assist`,
+        JSON.stringify({
+          partyId: this.party.id,
+          fromId: this.selfId,
+          fromName: this.lastProfile?.name || 'Teammate',
+          regionId: this.lastProfile?.regionId || 'desa_awal',
+          ...payload,
+        })
+      );
+      return;
+    }
+    this.sendLocalServerJson({ type: 'party:assist', ...payload });
   }
 
   public sendPartySupport(payload: {
@@ -726,14 +1495,52 @@ export class MultiplayerClient {
     buffTurns?: number;
     skillName: string;
   }) {
-    if (!this.party) return;
-    this.sendJson({ type: 'party:support', ...payload });
+    if (!this.party || !this.connected) return;
+    if (this.transportMode === 'global' && this.mqtt && this.selfId) {
+      this.mqtt.publish(
+        `${REALM_TOPIC_PREFIX}/party/support`,
+        JSON.stringify({
+          partyId: this.party.id,
+          fromId: this.selfId,
+          fromName: this.lastProfile?.name || 'Teammate',
+          regionId: this.lastProfile?.regionId || 'desa_awal',
+          x: this.lastProfile?.x || 0,
+          y: this.lastProfile?.y || 0,
+          ...payload,
+        })
+      );
+      return;
+    }
+    this.sendLocalServerJson({ type: 'party:support', ...payload });
   }
 
   public sendChat(channel: 'region' | 'party', text: string) {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    this.sendJson({ type: 'chat:send', channel, text: trimmed });
+    const trimmed = text.trim().slice(0, 160);
+    if (!trimmed || !this.connected) return;
+    if (this.transportMode === 'global' && this.mqtt && this.selfId) {
+      if (channel === 'party' && !this.party) {
+        this.callbacks.onNotice('Join a party to use Party Chat.');
+        return;
+      }
+      const chatMsg: MultiplayerChatMessage & { partyId?: string } = {
+        id: randomId('chat', 8),
+        channel,
+        senderId: this.selfId,
+        senderName: this.lastProfile?.name || 'Adventurer',
+        senderJobId: this.lastProfile?.jobId || 'knight',
+        regionId: this.lastProfile?.regionId || 'desa_awal',
+        text: trimmed,
+        timestamp: Date.now(),
+        ...(channel === 'party' && this.party ? { partyId: this.party.id } : {}),
+      };
+      this.mqtt.publish(`${REALM_TOPIC_PREFIX}/chat`, JSON.stringify(chatMsg));
+      if (!this.chatMessages.some((m) => m.id === chatMsg.id)) {
+        this.chatMessages = [...this.chatMessages.slice(-59), chatMsg];
+        this.callbacks.onStateChanged();
+      }
+      return;
+    }
+    this.sendLocalServerJson({ type: 'chat:send', channel, text: trimmed });
   }
 
   public getOnlineCount(): number {
