@@ -85,14 +85,22 @@ export interface MultiplayerCallbacks {
 
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
+  private es: EventSource | null = null;
+  private wsOpenTimer: number | null = null;
+  private sseHeartbeatTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private reconnectDelayMs = 1200;
   private closedManually = false;
+  private preferSse = false;
+  private sessionToken: string | null = null;
   private callbacks: MultiplayerCallbacks;
   private lastProfile: LocalPlayerBroadcast | null = null;
   private lastSentAt = 0;
+  private pendingJoinCode: string | null = null;
+  private unloadHandlerBound: (() => void) | null = null;
 
   public connected = false;
+  public transportMode: 'ws' | 'sse' | 'none' = 'none';
   public selfId: string | null = null;
   public remotePlayers = new Map<string, RemotePlayerState>();
   public party: MultiplayerPartyState | null = null;
@@ -101,42 +109,127 @@ export class MultiplayerClient {
 
   constructor(callbacks: MultiplayerCallbacks) {
     this.callbacks = callbacks;
+    if (typeof window !== 'undefined') {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const code = (params.get('join') || params.get('party') || '')
+          .toUpperCase()
+          .replace(/[^A-Z0-9]/g, '')
+          .slice(0, 8);
+        if (code.length >= 4) {
+          this.pendingJoinCode = code;
+        }
+      } catch {
+        // ignore URL parse error
+      }
+      this.unloadHandlerBound = () => this.sendLeaveBeacon();
+      window.addEventListener('beforeunload', this.unloadHandlerBound);
+    }
   }
 
   public connect(initialProfile: LocalPlayerBroadcast) {
     this.lastProfile = initialProfile;
     this.closedManually = false;
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+    if (this.connected) {
       this.sendJson({ type: 'player:hello', ...initialProfile });
       return;
     }
-    this.openSocket();
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) return;
+    if (this.es && this.es.readyState !== EventSource.CLOSED) return;
+    if (this.preferSse) {
+      this.openSse();
+    } else {
+      this.openSocket();
+    }
   }
 
   public disconnect() {
     this.closedManually = true;
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
+    this.clearTimers();
+    this.sendLeaveBeacon();
+    this.closeTransports();
     this.connected = false;
+    this.transportMode = 'none';
     this.selfId = null;
+    this.sessionToken = null;
     this.remotePlayers.clear();
     this.party = null;
     this.incomingInvites = [];
     this.callbacks.onStateChanged();
   }
 
+  public destroy() {
+    this.disconnect();
+    if (typeof window !== 'undefined' && this.unloadHandlerBound) {
+      window.removeEventListener('beforeunload', this.unloadHandlerBound);
+      this.unloadHandlerBound = null;
+    }
+  }
+
+  private clearTimers() {
+    if (this.wsOpenTimer !== null) {
+      window.clearTimeout(this.wsOpenTimer);
+      this.wsOpenTimer = null;
+    }
+    if (this.sseHeartbeatTimer !== null) {
+      window.clearInterval(this.sseHeartbeatTimer);
+      this.sseHeartbeatTimer = null;
+    }
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private closeTransports() {
+    if (this.ws) {
+      const s = this.ws;
+      this.ws = null;
+      s.onopen = null;
+      s.onmessage = null;
+      s.onclose = null;
+      s.onerror = null;
+      try {
+        s.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (this.es) {
+      const es = this.es;
+      this.es = null;
+      es.onmessage = null;
+      es.onerror = null;
+      try {
+        es.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private sendLeaveBeacon() {
+    if (this.transportMode !== 'sse' || !this.selfId || !this.sessionToken) return;
+    if (typeof navigator === 'undefined') return;
+    try {
+      const payload = JSON.stringify({ selfId: this.selfId, sessionToken: this.sessionToken });
+      if (navigator.sendBeacon) {
+        const blob = new Blob([payload], { type: 'application/json' });
+        navigator.sendBeacon('/api/mp/leave', blob);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   private openSocket() {
     if (typeof window === 'undefined') return;
+    this.closeTransports();
+    if (this.wsOpenTimer !== null) {
+      window.clearTimeout(this.wsOpenTimer);
+      this.wsOpenTimer = null;
+    }
+
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${window.location.host}/ws`;
 
@@ -144,14 +237,32 @@ export class MultiplayerClient {
     try {
       ws = new WebSocket(url);
     } catch {
-      this.scheduleReconnect();
+      this.preferSse = true;
+      this.openSse();
       return;
     }
 
     this.ws = ws;
+    let opened = false;
+
+    // If WS cannot upgrade within 2.6s (e.g. proxy blocks WS), seamlessly switch to HTTP SSE
+    this.wsOpenTimer = window.setTimeout(() => {
+      this.wsOpenTimer = null;
+      if (!opened && this.ws === ws && !this.closedManually) {
+        this.preferSse = true;
+        this.closeTransports();
+        this.openSse();
+      }
+    }, 2600);
 
     ws.onopen = () => {
+      opened = true;
+      if (this.wsOpenTimer !== null) {
+        window.clearTimeout(this.wsOpenTimer);
+        this.wsOpenTimer = null;
+      }
       this.connected = true;
+      this.transportMode = 'ws';
       this.reconnectDelayMs = 1200;
       if (this.lastProfile) {
         this.sendJson({ type: 'player:hello', ...this.lastProfile });
@@ -170,8 +281,77 @@ export class MultiplayerClient {
     };
 
     ws.onclose = () => {
+      if (this.wsOpenTimer !== null) {
+        window.clearTimeout(this.wsOpenTimer);
+        this.wsOpenTimer = null;
+      }
       if (this.ws === ws) this.ws = null;
       this.connected = false;
+      this.transportMode = 'none';
+      this.remotePlayers.clear();
+      this.party = null;
+      this.incomingInvites = [];
+      this.callbacks.onStateChanged();
+      if (this.closedManually) return;
+      if (!opened) {
+        // WebSocket failed before opening -> immediately switch to real-time HTTP SSE transport
+        this.preferSse = true;
+        this.openSse();
+      } else {
+        this.scheduleReconnect();
+      }
+    };
+
+    ws.onerror = () => {
+      // onclose handles cleanup & automatic SSE fallback
+    };
+  }
+
+  private openSse() {
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+      this.scheduleReconnect();
+      return;
+    }
+    this.closeTransports();
+    if (this.sseHeartbeatTimer !== null) {
+      window.clearInterval(this.sseHeartbeatTimer);
+      this.sseHeartbeatTimer = null;
+    }
+
+    let es: EventSource;
+    try {
+      es = new EventSource('/api/mp/stream');
+    } catch {
+      this.scheduleReconnect();
+      return;
+    }
+    this.es = es;
+
+    es.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(String(evt.data));
+        if (!msg || typeof msg !== 'object') return;
+        if (!this.connected) {
+          this.connected = true;
+          this.transportMode = 'sse';
+          this.reconnectDelayMs = 1200;
+        }
+        this.handleMessage(msg);
+      } catch {
+        // ignore malformed SSE chunk
+      }
+    };
+
+    es.onerror = () => {
+      if (this.es !== es) return;
+      this.closeTransports();
+      if (this.sseHeartbeatTimer !== null) {
+        window.clearInterval(this.sseHeartbeatTimer);
+        this.sseHeartbeatTimer = null;
+      }
+      this.connected = false;
+      this.transportMode = 'none';
+      this.sessionToken = null;
       this.remotePlayers.clear();
       this.party = null;
       this.incomingInvites = [];
@@ -181,29 +361,66 @@ export class MultiplayerClient {
       }
     };
 
-    ws.onerror = () => {
-      // onclose handles cleanup & retry
-    };
+    // Keep SSE session active even while idle
+    this.sseHeartbeatTimer = window.setInterval(() => {
+      if (this.transportMode === 'sse' && this.connected && this.selfId && this.sessionToken) {
+        if (performance.now() - this.lastSentAt > 12_000) {
+          this.sendJson({ type: 'ping' });
+        }
+      }
+    }, 14_000);
   }
 
   private scheduleReconnect() {
     if (this.closedManually || this.reconnectTimer !== null) return;
     const delay = this.reconnectDelayMs;
-    this.reconnectDelayMs = Math.min(10_000, Math.round(this.reconnectDelayMs * 1.5));
+    this.reconnectDelayMs = Math.min(8_000, Math.round(this.reconnectDelayMs * 1.45));
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
-      if (!this.closedManually) {
+      if (this.closedManually) return;
+      if (this.preferSse) {
+        this.openSse();
+      } else {
         this.openSocket();
       }
     }, delay);
   }
 
   private sendJson(payload: Record<string, unknown>) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    try {
-      this.ws.send(JSON.stringify(payload));
-    } catch {
-      // ignore transient socket error
+    if (this.transportMode === 'ws' && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify(payload));
+      } catch {
+        // ignore transient socket error
+      }
+      return;
+    }
+
+    if (this.transportMode === 'sse' && this.selfId && this.sessionToken) {
+      const body = JSON.stringify({
+        selfId: this.selfId,
+        sessionToken: this.sessionToken,
+        payload,
+      });
+      fetch('/api/mp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: payload.type !== 'player:state',
+      })
+        .then((res) => {
+          if (res.status === 401 && !this.closedManually && this.transportMode === 'sse') {
+            // Session expired on server; reconnect cleanly
+            this.closeTransports();
+            this.connected = false;
+            this.transportMode = 'none';
+            this.sessionToken = null;
+            this.openSse();
+          }
+        })
+        .catch(() => {
+          // transient fetch failure
+        });
     }
   }
 
@@ -214,7 +431,8 @@ export class MultiplayerClient {
     const x = Number(raw.x) || 0;
     const y = Number(raw.y) || 0;
     const regionId = (raw.regionId as RegionId) || 'valdris_town';
-    const switchedRegion = !prev || prev.regionId !== regionId || Math.hypot(x - prev.renderX, y - prev.renderY) > 6;
+    const switchedRegion =
+      !prev || prev.regionId !== regionId || Math.hypot(x - prev.renderX, y - prev.renderY) > 6;
 
     this.remotePlayers.set(id, {
       id,
@@ -244,6 +462,14 @@ export class MultiplayerClient {
     switch (msg.type) {
       case 'welcome': {
         this.selfId = typeof msg.selfId === 'string' ? msg.selfId : null;
+        this.sessionToken = typeof msg.sessionToken === 'string' ? msg.sessionToken : null;
+        if (msg.transport === 'sse') {
+          this.transportMode = 'sse';
+          this.connected = true;
+        } else if (msg.transport === 'ws') {
+          this.transportMode = 'ws';
+          this.connected = true;
+        }
         this.remotePlayers.clear();
         if (Array.isArray(msg.players)) {
           for (const rawP of msg.players) {
@@ -258,7 +484,34 @@ export class MultiplayerClient {
         if (this.lastProfile) {
           this.sendJson({ type: 'player:hello', ...this.lastProfile });
         }
+        if (this.pendingJoinCode) {
+          const code = this.pendingJoinCode;
+          this.pendingJoinCode = null;
+          this.sendJson({ type: 'party:join_code', code });
+        }
         this.callbacks.onStateChanged();
+        break;
+      }
+
+      case 'roster:sync': {
+        if (Array.isArray(msg.players)) {
+          const activeIds = new Set<string>();
+          for (const rawP of msg.players) {
+            if (rawP && typeof rawP === 'object') {
+              const id = String((rawP as Record<string, unknown>).id || '');
+              if (id && id !== this.selfId) {
+                activeIds.add(id);
+                this.upsertRemotePlayer(rawP as Record<string, unknown>);
+              }
+            }
+          }
+          for (const existingId of Array.from(this.remotePlayers.keys())) {
+            if (!activeIds.has(existingId)) {
+              this.remotePlayers.delete(existingId);
+            }
+          }
+          this.callbacks.onStateChanged();
+        }
         break;
       }
 
@@ -400,14 +653,36 @@ export class MultiplayerClient {
 
   public sendLocalState(profile: LocalPlayerBroadcast, force = false) {
     this.lastProfile = profile;
+    if (!this.connected) return;
     const now = performance.now();
-    if (!force && now - this.lastSentAt < 80) return;
+    const throttleMs = this.transportMode === 'sse' ? 140 : 80;
+    if (!force && now - this.lastSentAt < throttleMs) return;
     this.lastSentAt = now;
     this.sendJson({ type: 'player:state', ...profile });
   }
 
-  public sendAction(kind: string, color: string, x: number, y: number, tx: number, ty: number, radius = 1.1, label = '') {
+  public sendAction(
+    kind: string,
+    color: string,
+    x: number,
+    y: number,
+    tx: number,
+    ty: number,
+    radius = 1.1,
+    label = ''
+  ) {
+    if (!this.connected) return;
     this.sendJson({ type: 'player:action', kind, color, x, y, tx, ty, radius, label });
+  }
+
+  public createParty() {
+    this.sendJson({ type: 'party:create' });
+  }
+
+  public joinPartyByCode(code: string) {
+    const cleaned = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!cleaned) return;
+    this.sendJson({ type: 'party:join_code', code: cleaned });
   }
 
   public invitePlayer(targetId: string) {

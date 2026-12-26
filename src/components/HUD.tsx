@@ -13,8 +13,10 @@ import { ITEM_TEMPLATES } from '../data/items';
 import {
   countItem,
   formatCountdownMmSs,
+  formatRealTimeDuration,
   formatStatusBadge,
   getBaseNextExp,
+  getChestRespawnRemainingLabel,
   getDerivedStats,
   getEffectiveSkill,
   getEquippedActionSlots,
@@ -22,6 +24,7 @@ import {
   getResourceChargeStatus,
   getResourceRegenRemainingSec,
   getSkillLevel,
+  getSkillRealTimeCooldownSec,
   isResourceReady,
   MAX_EQUIPPED_SKILLS,
   MAX_PLAYER_LEVEL,
@@ -51,6 +54,7 @@ import {
   Hammer,
   Hand,
   HeartPulse,
+  HelpCircle,
   Map as MapIcon,
   Menu,
   Moon,
@@ -149,6 +153,14 @@ export const HUD: React.FC<HUDProps> = ({
   const [pickerSlotIdx, setPickerSlotIdx] = useState<number | null>(null);
   const [dragSlotIdx, setDragSlotIdx] = useState<number | null>(null);
   const [worldEventOpen, setWorldEventOpen] = useState<boolean>(false);
+  const [controlsHelpOpen, setControlsHelpOpen] = useState<boolean>(false);
+  const [hoveredHotbar, setHoveredHotbar] = useState<
+    | { kind: 'basic' }
+    | { kind: 'sub' }
+    | { kind: 'skill'; skill: SkillDef; keyLbl: string }
+    | { kind: 'throwable'; templateId: string; keyLbl: string }
+    | null
+  >(null);
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
 
   const activeWorldEvent = getActiveWorldEventDef(world.worldEvent?.id);
@@ -212,6 +224,10 @@ export const HUD: React.FC<HUDProps> = ({
     Math.hypot(x - player.x, y - player.y) <= 1.75;
   const nearbyNpc = region.npcs.find((n) => isOneTileAway(n.x, n.y));
   const nearbyChest = !nearbyNpc ? region.chests.find((c) => !c.opened && isOneTileAway(c.x, c.y)) : undefined;
+  const nearbyOpenedChest =
+    !nearbyNpc && !nearbyChest
+      ? region.chests.find((c) => c.opened && isOneTileAway(c.x, c.y))
+      : undefined;
   const nearbyRes =
     !nearbyNpc && !nearbyChest
       ? region.resources.find((r) => isResourceReady(r) && isOneTileAway(r.x, r.y))
@@ -301,46 +317,46 @@ export const HUD: React.FC<HUDProps> = ({
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
-      {/* === LEFT RAIL: Compact Hero Vitals + Hide/Show Menu + Vertical Quick Items & Actions === */}
-      <div className="fixed top-2 left-2 flex flex-col items-start gap-1.5 max-w-[216px]">
-        {/* 1. Compact Hero Vitals Card */}
-        <div className="pointer-events-auto w-[204px] bg-[#120e0b]/88 backdrop-blur-[2px] border border-[#463625] rounded px-2 py-1.5 shadow-md space-y-1">
-          {/* Single-row compact identity */}
-          <div className="flex items-center gap-1.5">
+      {/* === LEFT RAIL: Clean Hero Vitals + Hide/Show Menu + Vertical Quick Items & Actions === */}
+      <div className="fixed top-2 left-2 flex flex-col items-start gap-1.5 max-w-[234px]">
+        {/* 1. Legible Hero Vitals Card */}
+        <div className="pointer-events-auto w-[222px] bg-[#120e0b]/92 backdrop-blur-[2px] border border-[#4a3927] rounded-md px-2.5 py-2 shadow-lg space-y-1.5">
+          {/* Single-row clean identity */}
+          <div className="flex items-center gap-2">
             <button
               onClick={() => onOpenModal('character')}
               title={`Character Stats (${formatKeyCode(ow.openCharacter)})`}
-              className="w-7 h-8 bg-[#1b1510] border border-[#4d3b27] hover:border-[#d4a24c] rounded flex items-center justify-center shrink-0 cursor-pointer"
+              className="w-8 h-9 bg-[#1b1510] border border-[#523f2a] hover:border-[#d4a24c] rounded flex items-center justify-center shrink-0 cursor-pointer transition-colors"
             >
               <img
                 src={getSpriteDataUrl(getPlayerHeroSpriteKey(player))}
                 alt={player.name}
-                className="w-5 h-6 pixelated"
+                className="w-6 h-7 pixelated"
               />
             </button>
             <div className="min-w-0 flex-1 leading-tight">
               <div className="flex items-center justify-between gap-1">
-                <span className="font-display font-bold text-[11px] text-[#f7ebd4] truncate">
+                <span className="font-display font-bold text-xs text-[#f7ebd4] truncate">
                   {player.name}
                 </span>
                 <span
                   title="Global Main Level (never resets when switching Jobs)"
-                  className="font-mono-num text-[9px] font-bold text-amber-300 shrink-0"
+                  className="font-mono-num text-[10px] font-bold text-amber-300 shrink-0"
                 >
                   MLv.{player.mainLevel || player.baseLevel}
                 </span>
               </div>
-              <div className="text-[10px] text-[#d4a24c] truncate">
+              <div className="text-[10.5px] text-[#d4a24c] truncate mt-0.5">
                 {job.name}{' '}
-                <span className="font-mono-num text-[#9e8c72]">
-                  Lv.{player.baseLevel}·J{jobProg.level}
+                <span className="font-mono-num text-[#a69378]">
+                  Lv.{player.baseLevel} · J{jobProg.level}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Slim HP / MP / STM bars */}
-          <div className="space-y-0.5 pt-0.5 border-t border-[#292017]">
+          {/* Crisp HP / MP / STM bars */}
+          <div className="space-y-1 pt-1 border-t border-[#2c2218]">
             <SlimVitalBar label="HP" value={player.hp} max={player.maxHp} color="bg-red-600" textColor="text-red-200" />
             {(() => {
               const activeDots = player.statuses.filter(
@@ -350,7 +366,7 @@ export const HUD: React.FC<HUDProps> = ({
               const totalDot = activeDots.reduce((sum, s) => sum + Math.max(2, s.power), 0);
               const label = activeDots.map((s) => s.type.toUpperCase()).join(' + ');
               return (
-                <div className="flex items-center justify-between px-1 py-px rounded bg-rose-950/80 border border-rose-500/70 text-[8.5px] font-mono-num text-rose-200 animate-pulse">
+                <div className="flex items-center justify-between px-1.5 py-0.5 rounded bg-rose-950/85 border border-rose-500/70 text-[9.5px] font-mono-num text-rose-200">
                   <span className="font-bold truncate">! {label}</span>
                   <span className="font-bold text-rose-300 shrink-0">-{totalDot}/1.5s</span>
                 </div>
@@ -361,7 +377,7 @@ export const HUD: React.FC<HUDProps> = ({
           </div>
 
           {/* Compact single-line Hunger & Thirst + Live Regen Status */}
-          <div className="grid grid-cols-2 gap-1.5 pt-0.5 border-t border-[#292017] text-[9px] font-mono-num">
+          <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#2c2218] text-[9.5px] font-mono-num">
             <div className="flex items-center gap-1" title={`Hunger: ${Math.round(player.hunger)} / ${maxH}`}>
               <Utensils className={`w-2.5 h-2.5 shrink-0 ${hPct < 25 ? 'text-orange-400' : 'text-amber-400'}`} />
               <div className="flex-1 h-1 bg-[#241c14] rounded-sm overflow-hidden">
@@ -1281,6 +1297,17 @@ export const HUD: React.FC<HUDProps> = ({
             <ScrollText className="w-3.5 h-3.5" />
           </button>
           <button
+            onClick={() => setControlsHelpOpen((v) => !v)}
+            title="Quick Controls & Tips"
+            className={`p-1 rounded transition-colors cursor-pointer ${
+              controlsHelpOpen
+                ? 'text-amber-300 bg-[#231b13] hover:bg-[#31251a]'
+                : 'text-[#cbbba0] hover:bg-[#261d15] hover:text-amber-300'
+            }`}
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
+          </button>
+          <button
             onClick={() => onOpenModal('settings')}
             title="Settings & Audio (Esc)"
             className="flex items-center gap-1 pl-1.5 pr-2 py-0.5 rounded bg-[#231b13] hover:bg-[#31251a] border border-[#4c3a27] text-[#e8d9be] hover:text-[#fbbf24] transition-colors cursor-pointer whitespace-nowrap"
@@ -1289,6 +1316,41 @@ export const HUD: React.FC<HUDProps> = ({
             <span className="hidden sm:inline font-medium text-[10px]">Settings</span>
           </button>
         </div>
+
+        {/* Instant Quick Controls & Tips Popover */}
+        {controlsHelpOpen && (
+          <div className="pointer-events-auto w-60 bg-[#130f0c]/96 backdrop-blur-sm border border-[#5a452d] rounded-md p-2.5 shadow-2xl text-[10.5px] text-[#e5d5b7] space-y-2">
+            <div className="flex items-center justify-between border-b border-[#2e2318] pb-1">
+              <span className="font-display font-bold text-xs text-amber-300">Quick Controls</span>
+              <button
+                onClick={() => setControlsHelpOpen(false)}
+                className="p-0.5 text-[#9e8c72] hover:text-white cursor-pointer"
+                aria-label="Close Controls Guide"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-x-2 gap-y-1 font-mono-num text-[10px]">
+              <span className="text-[#a89578]">Move</span>
+              <span className="text-right text-[#f7ebd4] font-semibold">WASD / Arrows</span>
+              <span className="text-[#a89578]">Attack / Sub</span>
+              <span className="text-right text-[#f7ebd4] font-semibold">LMB / RMB</span>
+              <span className="text-[#a89578]">Skills 1–6</span>
+              <span className="text-right text-[#f7ebd4] font-semibold">Keys 1–6</span>
+              <span className="text-[#a89578]">Dash</span>
+              <span className="text-right text-cyan-300 font-semibold">{formatKeyCode(ow.dash || 'ShiftLeft')}</span>
+              <span className="text-[#a89578]">Interact</span>
+              <span className="text-right text-amber-300 font-semibold">{formatKeyCode(ow.interact)}</span>
+              <span className="text-[#a89578]">Party & Chat</span>
+              <span className="text-right text-emerald-300 font-semibold">P (or Click Player)</span>
+              <span className="text-[#a89578]">Menus</span>
+              <span className="text-right text-[#f7ebd4] font-semibold">C · I · J · K · Q · M</span>
+            </div>
+            <div className="pt-1 border-t border-[#2e2318] text-[9.5px] text-[#b4a288] leading-snug">
+              Live World: menus do not pause time. Hover any hotbar skill to inspect damage, cooldown, and cast time.
+            </div>
+          </div>
+        )}
 
         {/* Compact Collapsible Minimap */}
         {minimapOpen && (
@@ -1425,62 +1487,199 @@ export const HUD: React.FC<HUDProps> = ({
         </div>
       </div>
 
-      {/* === COMPACT REAL-TIME SKILL BAR (Centered cleanly above Dual EXP Bar, never blocking portal plaques) === */}
-      <div className="fixed bottom-9 sm:bottom-8 left-1/2 -translate-x-1/2 pointer-events-auto z-10">
-        <div className="flex items-center gap-1 px-1.5 py-1 bg-[#120e0b]/90 backdrop-blur-[2px] border border-[#463625] rounded shadow-lg">
+      {/* === ERGONOMIC REAL-TIME SKILL BAR + CONTEXT INTERACT PROMPT + INSTANT HOVER CARD === */}
+      <div className="fixed bottom-9 sm:bottom-8 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-none z-10">
+        {/* Instant Rich Hover Card for Skills, Sub-Weapon & Throwables */}
+        {hoveredHotbar && (
+          <div className="pointer-events-none w-[290px] max-w-[92vw] bg-[#130f0c]/96 backdrop-blur-sm border border-[#614a30] rounded-md px-3 py-2 shadow-2xl text-left">
+            {hoveredHotbar.kind === 'basic' && (
+              <div className="space-y-0.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-display font-bold text-amber-200">Basic Attack</span>
+                  <span className="font-mono-num text-[10px] text-[#a89578]">LMB</span>
+                </div>
+                <p className="text-[11px] text-[#cbbba0] leading-snug">
+                  Strike or shoot toward your cursor using your equipped weapon. Can trigger offensive sub-weapon follow-ups.
+                </p>
+              </div>
+            )}
+            {hoveredHotbar.kind === 'sub' && (() => {
+              const subInfo = getSubWeaponActiveSkillInfo(player);
+              const blockPct = derived.subWeaponGuardRate || 0;
+              return (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="font-display font-bold text-sky-200 truncate">
+                      {subInfo.available ? subInfo.name : 'Sub-Weapon Skill'}
+                    </span>
+                    <span className="font-mono-num text-[10px] text-sky-300 shrink-0">
+                      RMB{subInfo.available ? ` · CD ${subInfo.cooldownSec.toFixed(1)}s` : ''}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#cbbba0] leading-snug">{subInfo.desc}</p>
+                  {blockPct > 0 && (
+                    <div className="text-[10px] font-mono-num text-emerald-300">
+                      Passive Guard: {blockPct}% block chance (-45% incoming DMG)
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+            {hoveredHotbar.kind === 'throwable' && (() => {
+              const tpl = ITEM_TEMPLATES[hoveredHotbar.templateId];
+              if (!tpl) return null;
+              const qty = countItem(player, hoveredHotbar.templateId);
+              return (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="font-display font-bold text-emerald-200 truncate">{tpl.name}</span>
+                    <span className="font-mono-num text-[10px] text-emerald-300 shrink-0">
+                      [{hoveredHotbar.keyLbl}] · x{qty}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#cbbba0] leading-snug">{tpl.description}</p>
+                  <div className="text-[10px] font-mono-num text-amber-300/90">
+                    Throwable Flask · 4–5s Cooldown
+                  </div>
+                </div>
+              );
+            })()}
+            {hoveredHotbar.kind === 'skill' && (() => {
+              const sk = hoveredHotbar.skill;
+              const skLv = Math.max(1, getSkillLevel(player, sk.id));
+              const eff = getEffectiveSkill(sk, skLv, player);
+              const cdSec = getSkillRealTimeCooldownSec(sk);
+              const animSpec = resolveSkillAnimationSpec(sk);
+              return (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-display font-bold text-xs text-[#f7ebd4] truncate">
+                      {sk.name} <span className="font-mono-num text-[10px] text-amber-300">Lv.{skLv}</span>
+                    </span>
+                    <span className="font-mono-num text-[10px] text-[#b4a288] shrink-0">
+                      [{hoveredHotbar.keyLbl}]
+                    </span>
+                  </div>
+                  <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10px] font-mono-num text-[#d8c8ae]">
+                    {eff.mpCost > 0 && <span className="text-sky-300">{eff.mpCost} MP</span>}
+                    {eff.staminaCost > 0 && <span className="text-emerald-300">{eff.staminaCost} STM</span>}
+                    <span className="text-amber-300">CD {formatRealTimeDuration(cdSec)}</span>
+                    <span className="text-cyan-300">Anim {animSpec.animLockSec.toFixed(2)}s</span>
+                    {eff.estimatedPower && eff.estimatedPower > 0 && (
+                      <span className="text-rose-300">~{eff.estimatedPower} DMG</span>
+                    )}
+                    {eff.healAmount && eff.healAmount > 0 && (
+                      <span className="text-emerald-300">+{eff.healAmount} HP</span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[#cbbba0] leading-snug">{sk.description}</p>
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* Context-Aware Floating Interact / Campfire Action Prompt (only when near an object & not hovering skill) */}
+        {!hoveredHotbar && (hasNearbyInteract || nearbyOpenedChest || nearbyDepletedRes || isNearCampfire) && (
+          <div className="pointer-events-auto flex items-center gap-1.5">
+            {hasNearbyInteract && (
+              <button
+                onClick={onWaitTurn}
+                className="flex items-center gap-1.5 px-3 py-1 rounded bg-[#1b140d]/94 hover:bg-[#2a1f14] border border-amber-400/80 text-xs text-[#fef3d6] shadow-lg cursor-pointer transition-colors"
+              >
+                <span className="px-1.5 py-0.5 rounded bg-amber-400/20 border border-amber-400/50 font-mono-num text-[10px] font-bold text-amber-200">
+                  {formatKeyCode(ow.interact)}
+                </span>
+                <span className="font-semibold">
+                  {nearbyNpc
+                    ? `Talk to ${nearbyNpc.name}`
+                    : nearbyChest
+                      ? `Open ${nearbyChest.tier.charAt(0).toUpperCase() + nearbyChest.tier.slice(1)} Chest`
+                      : nearbyRes
+                        ? `${nearbyResIsOre ? 'Mine' : 'Harvest'} ${nearbyRes.name}`
+                        : 'Interact'}
+                </span>
+                {nearbyRes && nearbyResCharges && (
+                  <span className="font-mono-num text-[10px] text-amber-300">
+                    ({nearbyResCharges.charges}/{nearbyResCharges.maxCharges})
+                  </span>
+                )}
+              </button>
+            )}
+            {!hasNearbyInteract && nearbyOpenedChest && (
+              <div className="px-2.5 py-1 rounded bg-[#14100c]/90 border border-[#4a3926] text-[10.5px] font-mono-num text-[#cbbba0] shadow">
+                Opened Chest · Respawns in {getChestRespawnRemainingLabel(nearbyOpenedChest, world) || '12h'}
+              </div>
+            )}
+            {!hasNearbyInteract && !nearbyOpenedChest && nearbyDepletedRes && nearbyDepletedCharges && (
+              <div className="px-2.5 py-1 rounded bg-[#14100c]/90 border border-[#4a3926] text-[10.5px] font-mono-num text-[#cbbba0] shadow">
+                {nearbyDepletedRes.name} regrowing · +1 in {formatCountdownMmSs(nearbyDepletedCharges.nextChargeSec)}
+              </div>
+            )}
+            {isNearCampfire && (
+              <button
+                onClick={onRestCampfire}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#23170d]/94 hover:bg-[#332112] border border-orange-500/70 text-xs text-orange-100 shadow-lg cursor-pointer transition-colors"
+              >
+                <Flame className="w-3.5 h-3.5 text-orange-400" />
+                <span className="font-semibold">Rest / Cook</span>
+                <span className="font-mono-num text-[10px] text-orange-300">({formatKeyCode(ow.rest)})</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="pointer-events-auto flex items-center gap-1.5 px-2 py-1.5 bg-[#120e0b]/92 backdrop-blur-[2px] border border-[#4f3d2a] rounded-md shadow-xl">
           {/* Basic Attack Button */}
           <button
             onClick={onBasicAttack}
-            title="Basic Attack (Left-Click on Map)"
-            className="relative w-10 h-9 rounded border border-amber-500/60 bg-[#241a10] hover:bg-[#322416] hover:border-amber-300 flex flex-col items-center justify-center cursor-pointer transition-colors shrink-0"
+            onMouseEnter={() => setHoveredHotbar({ kind: 'basic' })}
+            onMouseLeave={() => setHoveredHotbar(null)}
+            className="relative w-11 h-11 sm:w-12 rounded border border-amber-500/65 bg-[#241a10] hover:bg-[#332516] hover:border-amber-300 flex flex-col items-center justify-center cursor-pointer transition-colors shrink-0"
           >
-            <span className="absolute top-0 left-0.5 text-[7px] font-mono-num text-amber-300/90 leading-none pt-0.5">
+            <span className="absolute top-0.5 left-1 text-[8px] font-mono-num text-amber-300/90 leading-none">
               LMB
             </span>
-            <Swords className="w-3.5 h-3.5 text-amber-300 mt-1" />
-            <span className="text-[7px] font-bold text-[#f3e6cf] leading-none">ATK</span>
+            <Swords className="w-4 h-4 text-amber-300 mt-1.5" />
+            <span className="text-[8px] font-bold text-[#f3e6cf] leading-none mt-0.5">ATK</span>
           </button>
 
-          {/* Right-Click Sub-Weapon Active Skill (3.5-5.0s CD; Passive Block stays automatic) */}
+          {/* Right-Click Sub-Weapon Active Skill */}
           {(() => {
             const subInfo = getSubWeaponActiveSkillInfo(player);
             const offhandTpl = player.equipment.subWeapon ? ITEM_TEMPLATES[player.equipment.subWeapon.templateId] : null;
             const subCd = player.subWeaponCd || 0;
             const onSubCd = subCd > 0.05;
-            const blockPct = derived.subWeaponGuardRate || 0;
             return (
               <button
                 onClick={onSubWeaponSkill}
-                title={
-                  subInfo.available
-                    ? `[Right-Click] ${subInfo.name} (${subInfo.cooldownSec.toFixed(1)}s CD) — ${subInfo.desc}${blockPct > 0 ? ` · Passive Block: ${blockPct}% (-45% DMG)` : ''}`
-                    : subInfo.desc
-                }
-                className={`relative w-11 h-9 rounded border flex flex-col items-center justify-center px-0.5 cursor-pointer transition-colors overflow-hidden shrink-0 ${
+                onMouseEnter={() => setHoveredHotbar({ kind: 'sub' })}
+                onMouseLeave={() => setHoveredHotbar(null)}
+                className={`relative w-12 h-11 sm:w-[54px] rounded border flex flex-col items-center justify-center px-0.5 cursor-pointer transition-colors overflow-hidden shrink-0 ${
                   !subInfo.available
-                    ? 'bg-[#100c09] border-[#2d2319] opacity-50'
+                    ? 'bg-[#100c09] border-[#2d2319] opacity-55'
                     : onSubCd
-                    ? 'bg-[#120e0b] border-[#33271b] opacity-75'
-                    : 'bg-[#181f28] border-sky-500/60 hover:border-sky-300 hover:bg-[#202a36]'
+                    ? 'bg-[#120e0b] border-[#33271b] opacity-80'
+                    : 'bg-[#181f28] border-sky-500/65 hover:border-sky-300 hover:bg-[#222d3a]'
                 }`}
               >
-                <span className="absolute top-0 left-0.5 text-[7px] font-mono-num text-sky-300/90 leading-none pt-0.5">
+                <span className="absolute top-0.5 left-1 text-[8px] font-mono-num text-sky-300/90 leading-none">
                   RMB
                 </span>
                 {offhandTpl ? (
                   <img
                     src={getSpriteDataUrl(offhandTpl.spriteKey)}
                     alt={offhandTpl.name}
-                    className="w-4 h-4 pixelated mt-1"
+                    className="w-4 h-4 pixelated mt-1.5"
                   />
                 ) : (
-                  <Shield className="w-3.5 h-3.5 text-slate-500 mt-1" />
+                  <Shield className="w-4 h-4 text-slate-500 mt-1.5" />
                 )}
-                <span className="text-[7px] font-bold text-[#dbeafe] leading-none truncate max-w-[38px]">
+                <span className="text-[8px] font-bold text-[#dbeafe] leading-none truncate max-w-[46px] mt-0.5">
                   {subInfo.available ? subInfo.name.split(' ')[0] : 'SUB'}
                 </span>
                 {onSubCd && (
-                  <div className="absolute inset-0 bg-black/72 flex items-center justify-center font-mono-num text-[10px] font-bold text-sky-300">
+                  <div className="absolute inset-0 bg-black/75 flex items-center justify-center font-mono-num text-[10.5px] font-bold text-sky-300">
                     {subCd.toFixed(1)}s
                   </div>
                 )}
@@ -1488,7 +1687,7 @@ export const HUD: React.FC<HUDProps> = ({
             );
           })()}
 
-          <div className="w-px h-6 bg-[#3a2d1f] mx-0.5" />
+          <div className="w-px h-7 bg-[#3a2d1f] mx-0.5" />
 
           {/* 1-6 Equipped Real-Time Skills & Throwable Potions */}
           {Array.from({ length: MAX_EQUIPPED_SKILLS }).map((_, idx) => {
@@ -1499,13 +1698,13 @@ export const HUD: React.FC<HUDProps> = ({
                 <button
                   key={idx}
                   onClick={() => onOpenModal('jobs')}
-                  title={`Slot ${keyLbl}: Empty — Equip a Skill or Throwable Flask`}
-                  className="relative w-10 h-9 rounded border border-[#2a2118] bg-[#0f0c0a]/80 hover:border-[#4b3b29] flex items-center justify-center cursor-pointer opacity-55"
+                  title={`Slot ${keyLbl}: Empty — Click to equip a Skill or Throwable`}
+                  className="relative w-12 h-11 sm:w-[54px] rounded border border-dashed border-[#34281d] bg-[#0f0c0a]/85 hover:border-[#785c3d] flex flex-col items-center justify-center cursor-pointer opacity-60 hover:opacity-95 transition-opacity"
                 >
-                  <span className="absolute top-0 left-0.5 text-[7px] font-mono-num text-[#7c6b54] leading-none pt-0.5">
+                  <span className="absolute top-0.5 left-1 text-[8px] font-mono-num text-[#8d7b63] leading-none">
                     {keyLbl}
                   </span>
-                  <span className="text-[9px] text-[#5e503f]">—</span>
+                  <span className="text-[10px] text-[#6d5c48] mt-1">+</span>
                 </button>
               );
             }
@@ -1518,26 +1717,28 @@ export const HUD: React.FC<HUDProps> = ({
                 <button
                   key={`item:${slot.templateId}`}
                   onClick={() => onUseQuickSlot(slot.templateId)}
-                  title={`[${keyLbl}] ${slot.template.name} (x${qty}) — Throw toward cursor (4–5s CD) · ${slot.template.description}`}
-                  className={`relative w-11 h-9 rounded border flex flex-col items-center justify-center px-0.5 transition-colors cursor-pointer overflow-hidden ${
+                  onMouseEnter={() => setHoveredHotbar({ kind: 'throwable', templateId: slot.templateId, keyLbl })}
+                  onMouseLeave={() => setHoveredHotbar(null)}
+                  className={`relative w-12 h-11 sm:w-[54px] rounded border flex flex-col items-center justify-center px-0.5 transition-colors cursor-pointer overflow-hidden ${
                     disabled
-                      ? 'bg-[#120e0b] border-[#2e241b] opacity-60'
-                      : 'bg-[#1f1712] border-emerald-600/60 hover:border-emerald-300 hover:bg-[#2a2016]'
+                      ? 'bg-[#120e0b] border-[#2e241b] opacity-65'
+                      : 'bg-[#1b1712] border-emerald-600/65 hover:border-emerald-300 hover:bg-[#262016]'
                   }`}
                 >
-                  <span className="absolute top-0 left-0.5 text-[7px] font-mono-num text-emerald-300/90 leading-none pt-0.5">
+                  <span className="absolute top-0 left-0 right-0 h-0.5 bg-emerald-400/80" />
+                  <span className="absolute top-1 left-1 text-[8px] font-mono-num text-emerald-300/90 leading-none">
                     {keyLbl}
                   </span>
                   <img
                     src={getSpriteDataUrl(slot.template.spriteKey)}
                     alt={slot.template.name}
-                    className={`w-4 h-4 pixelated mt-0.5 ${qty <= 0 ? 'opacity-40 grayscale' : ''}`}
+                    className={`w-4 h-4 pixelated mt-1.5 ${qty <= 0 ? 'opacity-40 grayscale' : ''}`}
                   />
-                  <span className={`text-[7px] font-mono-num font-bold leading-none ${qty <= 0 ? 'text-rose-400' : 'text-emerald-200'}`}>
+                  <span className={`text-[8px] font-mono-num font-bold leading-none mt-0.5 ${qty <= 0 ? 'text-rose-400' : 'text-emerald-200'}`}>
                     x{qty}
                   </span>
                   {onCd && (
-                    <div className="absolute inset-0 bg-black/72 flex items-center justify-center font-mono-num text-[10px] font-bold text-orange-300">
+                    <div className="absolute inset-0 bg-black/75 flex items-center justify-center font-mono-num text-[10.5px] font-bold text-orange-300">
                       {tCd.toFixed(1)}s
                     </div>
                   )}
@@ -1553,35 +1754,35 @@ export const HUD: React.FC<HUDProps> = ({
             const animLockMax = Math.max(0.5, player.skillAnimLockMax || 0.7);
             const onAnimLock = !onCd && animLock > 0.03;
             const animLockPct = Math.max(0, Math.min(100, (animLock / animLockMax) * 100));
-            const animSpec = resolveSkillAnimationSpec(sk);
             const lowRes = player.mp < eff.mpCost || player.stamina < eff.staminaCost;
             const disabled = onCd || onAnimLock || lowRes;
             return (
               <button
                 key={sk.id}
                 onClick={() => onSelectSkill(sk)}
-                title={`[${keyLbl}] ${sk.name} (Lv.${skLv}) — ${eff.mpCost > 0 ? `${eff.mpCost} MP ` : ''}${eff.staminaCost > 0 ? `${eff.staminaCost} STM ` : ''}· Anim ${animSpec.animLockSec.toFixed(2)}s · ${sk.description}`}
-                className={`relative w-11 h-9 rounded border flex flex-col items-center justify-center px-0.5 transition-colors cursor-pointer overflow-hidden ${
+                onMouseEnter={() => setHoveredHotbar({ kind: 'skill', skill: sk, keyLbl })}
+                onMouseLeave={() => setHoveredHotbar(null)}
+                className={`relative w-12 h-11 sm:w-[54px] rounded border flex flex-col items-center justify-center px-1 transition-colors cursor-pointer overflow-hidden ${
                   disabled
-                    ? 'bg-[#120e0b] border-[#2e241b] opacity-70'
-                    : 'bg-[#1c1611] border-[#4d3b27] hover:border-[#d4a24c] hover:bg-[#2a2016]'
+                    ? 'bg-[#120e0b] border-[#2e241b] opacity-75'
+                    : 'bg-[#1d1712] border-[#523f2a] hover:border-[#d4a24c] hover:bg-[#2a2016]'
                 }`}
               >
-                <span className="absolute top-0 left-0.5 text-[7px] font-mono-num text-[#a89578] leading-none pt-0.5">
-                  {keyLbl}
-                </span>
                 <span
-                  className="w-2 h-2 rounded-full mt-1 shrink-0"
+                  className="absolute top-0 left-0 right-0 h-[3px]"
                   style={{ backgroundColor: sk.color || '#38bdf8' }}
                 />
-                <span className="text-[7.5px] font-semibold text-[#f3e6cf] leading-tight truncate max-w-[38px] mt-0.5">
+                <span className="absolute top-1 left-1 text-[8px] font-mono-num text-[#b5a284] leading-none">
+                  {keyLbl}
+                </span>
+                <span className="text-[8.5px] font-bold text-[#f7ebd4] leading-tight truncate max-w-[46px] mt-2">
                   {sk.name.split(' ')[0]}
                 </span>
-                <span className="text-[6.5px] font-mono-num leading-none text-[#94a3b8]">
+                <span className={`text-[7.5px] font-mono-num leading-none mt-0.5 ${lowRes ? 'text-rose-400 font-bold' : 'text-[#9eb0c4]'}`}>
                   {eff.mpCost > 0 ? `${eff.mpCost}M` : `${eff.staminaCost}S`}
                 </span>
                 {onCd && (
-                  <div className="absolute inset-0 bg-black/72 flex items-center justify-center font-mono-num text-[10px] font-bold text-amber-300">
+                  <div className="absolute inset-0 bg-black/75 flex items-center justify-center font-mono-num text-[10.5px] font-bold text-amber-300">
                     {cd.toFixed(1)}s
                   </div>
                 )}
@@ -1591,7 +1792,7 @@ export const HUD: React.FC<HUDProps> = ({
                       className="absolute bottom-0 left-0 right-0 bg-sky-950/75 border-t border-sky-300/75 transition-[height] duration-75"
                       style={{ height: `${animLockPct}%` }}
                     />
-                    <span className="relative z-10 font-mono-num text-[9px] font-bold text-sky-200 drop-shadow">
+                    <span className="relative z-10 font-mono-num text-[9.5px] font-bold text-sky-200 drop-shadow">
                       {animLock.toFixed(1)}s
                     </span>
                   </div>
@@ -1660,15 +1861,15 @@ const SlimVitalBar: React.FC<{
 }> = ({ label, value, max, color, textColor }) => {
   const pct = Math.max(0, Math.min(100, (value / Math.max(1, max)) * 100));
   return (
-    <div className="flex items-center gap-1.5 text-[9px] leading-tight">
-      <span className="w-4 text-[#bfb097] font-semibold shrink-0">{label}</span>
-      <div className="flex-1 h-1.5 bg-[#251d15] rounded-sm overflow-hidden">
+    <div className="flex items-center gap-1.5 text-[9.5px] leading-tight">
+      <span className="w-5 text-[#c7b69b] font-semibold shrink-0">{label}</span>
+      <div className="flex-1 h-2 bg-[#251d15] rounded-sm overflow-hidden">
         <div
           className={`h-full ${color} transition-all duration-150`}
           style={{ width: `${pct}%` }}
         />
       </div>
-      <span className={`w-11 text-right font-mono-num font-semibold shrink-0 ${textColor}`}>
+      <span className={`w-12 text-right font-mono-num font-semibold shrink-0 ${textColor}`}>
         {value}/{max}
       </span>
     </div>

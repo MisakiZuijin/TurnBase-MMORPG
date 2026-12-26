@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import express from 'express';
+import type { Response } from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -15,6 +16,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const WORLD_TIME_SCALE = 12;
 const MAX_PARTY_PLAYERS = 3;
 const INVITE_TTL_MS = 60_000;
+const SSE_STALE_TIMEOUT_MS = 45_000;
 
 const VALID_JOBS = new Set([
   'knight',
@@ -47,8 +49,12 @@ type WorldEventId = (typeof VALID_WORLD_EVENTS)[number];
 
 interface ServerPlayer {
   id: string;
-  ws: WebSocket;
+  token: string;
+  transport: 'ws' | 'sse';
+  ws?: WebSocket;
+  sseRes?: Response;
   isAlive: boolean;
+  lastSeenAt: number;
   name: string;
   jobId: string;
   jobTier: 1 | 2 | 3;
@@ -73,6 +79,7 @@ interface ServerPlayer {
 
 interface ServerParty {
   id: string;
+  code: string;
   leaderId: string;
   memberIds: string[];
 }
@@ -127,6 +134,20 @@ function sanitizeJobId(raw: unknown): string {
     return raw;
   }
   return 'knight';
+}
+
+function generatePartyCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 24; attempt++) {
+    let code = '';
+    const bytes = crypto.randomBytes(6);
+    for (let i = 0; i < 6; i++) {
+      code += alphabet[bytes[i] % alphabet.length];
+    }
+    const exists = Array.from(parties.values()).some((p) => p.code === code);
+    if (!exists) return code;
+  }
+  return crypto.randomBytes(3).toString('hex').toUpperCase();
 }
 
 function pickNextWorldEvent(prev: WorldEventId): WorldEventId {
@@ -190,33 +211,71 @@ function serializeParty(party: ServerParty) {
     }));
   return {
     id: party.id,
+    code: party.code,
     leaderId: party.leaderId,
     members,
   };
 }
 
-function sendJson(ws: WebSocket, payload: Record<string, unknown>) {
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(payload));
+function sendToPlayer(player: ServerPlayer, payload: Record<string, unknown>) {
+  const serialized = JSON.stringify(payload);
+  if (player.transport === 'ws' && player.ws) {
+    if (player.ws.readyState === WebSocket.OPEN) {
+      try {
+        player.ws.send(serialized);
+      } catch {
+        // handled by close/heartbeat
+      }
+    }
+    return;
+  }
+  if (player.transport === 'sse' && player.sseRes) {
+    if (!player.sseRes.writableEnded) {
+      try {
+        player.sseRes.write(`data: ${serialized}\n\n`);
+      } catch {
+        // handled by close/heartbeat
+      }
+    }
   }
 }
 
 function broadcastAll(payload: Record<string, unknown>, excludeId?: string) {
-  const msg = JSON.stringify(payload);
+  const serialized = JSON.stringify(payload);
   for (const p of players.values()) {
     if (p.id === excludeId) continue;
-    if (p.ws.readyState === WebSocket.OPEN) {
-      p.ws.send(msg);
+    if (p.transport === 'ws' && p.ws && p.ws.readyState === WebSocket.OPEN) {
+      try {
+        p.ws.send(serialized);
+      } catch {
+        // ignore transient write error
+      }
+    } else if (p.transport === 'sse' && p.sseRes && !p.sseRes.writableEnded) {
+      try {
+        p.sseRes.write(`data: ${serialized}\n\n`);
+      } catch {
+        // ignore transient write error
+      }
     }
   }
 }
 
 function broadcastRegion(regionId: string, payload: Record<string, unknown>, excludeId?: string) {
-  const msg = JSON.stringify(payload);
+  const serialized = JSON.stringify(payload);
   for (const p of players.values()) {
     if (p.id === excludeId || p.regionId !== regionId) continue;
-    if (p.ws.readyState === WebSocket.OPEN) {
-      p.ws.send(msg);
+    if (p.transport === 'ws' && p.ws && p.ws.readyState === WebSocket.OPEN) {
+      try {
+        p.ws.send(serialized);
+      } catch {
+        // ignore
+      }
+    } else if (p.transport === 'sse' && p.sseRes && !p.sseRes.writableEnded) {
+      try {
+        p.sseRes.write(`data: ${serialized}\n\n`);
+      } catch {
+        // ignore
+      }
     }
   }
 }
@@ -226,7 +285,7 @@ function broadcastPartyUpdate(party: ServerParty) {
   for (const mid of party.memberIds) {
     const member = players.get(mid);
     if (member) {
-      sendJson(member.ws, { type: 'party:update', party: serialized });
+      sendToPlayer(member, { type: 'party:update', party: serialized });
     }
   }
 }
@@ -244,43 +303,67 @@ function pruneExpiredInvites(targetId: string) {
   else pendingInvites.set(targetId, kept);
 }
 
+function ensurePartyForClient(client: ServerPlayer): ServerParty | null {
+  if (client.partyId) {
+    const existing = parties.get(client.partyId);
+    if (existing) return existing;
+    client.partyId = null;
+  }
+  const newPartyId = `pty_${crypto.randomUUID().slice(0, 10)}`;
+  const party: ServerParty = {
+    id: newPartyId,
+    code: generatePartyCode(),
+    leaderId: client.id,
+    memberIds: [client.id],
+  };
+  parties.set(newPartyId, party);
+  client.partyId = newPartyId;
+  broadcastPartyUpdate(party);
+  broadcastRosterUpdate(client);
+  return party;
+}
+
 function removePlayerFromParty(player: ServerPlayer, reason: 'leave' | 'kick' | 'disconnect') {
   if (!player.partyId) return;
   const party = parties.get(player.partyId);
   player.partyId = null;
 
   if (!party) {
-    sendJson(player.ws, { type: 'party:update', party: null });
+    sendToPlayer(player, { type: 'party:update', party: null });
     return;
   }
 
   party.memberIds = party.memberIds.filter((id) => id !== player.id);
 
   if (reason !== 'disconnect') {
-    sendJson(player.ws, { type: 'party:update', party: null });
+    sendToPlayer(player, { type: 'party:update', party: null });
   }
   broadcastRosterUpdate(player);
 
-  // Dissolve party if fewer than 2 players remain
-  if (party.memberIds.length <= 1) {
-    for (const remainingId of party.memberIds) {
-      const rem = players.get(remainingId);
-      if (rem) {
-        rem.partyId = null;
-        sendJson(rem.ws, { type: 'party:update', party: null });
-        sendJson(rem.ws, {
-          type: 'chat:message',
-          message: {
-            id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            channel: 'system',
-            senderId: 'system',
-            senderName: 'Party',
-            text: `${player.name} left the party. Party disbanded.`,
-            timestamp: Date.now(),
-          },
-        });
-        broadcastRosterUpdate(rem);
-      }
+  // Dissolve party if empty
+  if (party.memberIds.length === 0) {
+    parties.delete(party.id);
+    return;
+  }
+
+  // Dissolve party if only 1 player remains after someone leaves/disconnects
+  if (party.memberIds.length === 1) {
+    const rem = players.get(party.memberIds[0]);
+    if (rem) {
+      rem.partyId = null;
+      sendToPlayer(rem, { type: 'party:update', party: null });
+      sendToPlayer(rem, {
+        type: 'chat:message',
+        message: {
+          id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          channel: 'system',
+          senderId: 'system',
+          senderName: 'Party',
+          text: `${player.name} left the party. Party disbanded.`,
+          timestamp: Date.now(),
+        },
+      });
+      broadcastRosterUpdate(rem);
     }
     parties.delete(party.id);
     return;
@@ -294,7 +377,7 @@ function removePlayerFromParty(player: ServerPlayer, reason: 'leave' | 'kick' | 
   for (const mid of party.memberIds) {
     const rem = players.get(mid);
     if (rem) {
-      sendJson(rem.ws, {
+      sendToPlayer(rem, {
         type: 'chat:message',
         message: {
           id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -312,20 +395,79 @@ function removePlayerFromParty(player: ServerPlayer, reason: 'leave' | 'kick' | 
   }
 }
 
-function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
-  let msg: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(rawStr);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-    msg = parsed as Record<string, unknown>;
-  } catch {
-    return;
-  }
+function disconnectPlayer(client: ServerPlayer) {
+  if (!players.has(client.id)) return;
+  removePlayerFromParty(client, 'disconnect');
+  pendingInvites.delete(client.id);
+  players.delete(client.id);
+  broadcastAll({ type: 'player:left', playerId: client.id });
+}
 
+function registerClient(
+  transport: 'ws' | 'sse',
+  conn: { ws?: WebSocket; sseRes?: Response }
+): ServerPlayer {
+  const id = `p_${crypto.randomUUID().slice(0, 12)}`;
+  const token = crypto.randomBytes(16).toString('hex');
   const now = Date.now();
+  const client: ServerPlayer = {
+    id,
+    token,
+    transport,
+    ws: conn.ws,
+    sseRes: conn.sseRes,
+    isAlive: true,
+    lastSeenAt: now,
+    name: 'Adventurer',
+    jobId: 'knight',
+    jobTier: 1,
+    level: 1,
+    regionId: 'valdris_town',
+    x: 19,
+    y: 15,
+    facing: 'right',
+    hp: 100,
+    maxHp: 100,
+    mp: 50,
+    maxMp: 50,
+    shield: 0,
+    isMoving: false,
+    partyId: null,
+    npcCount: 0,
+    lastStateAt: 0,
+    lastActionAt: 0,
+    lastChatAt: 0,
+    lastInviteAt: 0,
+  };
+
+  players.set(id, client);
+
+  sendToPlayer(client, {
+    type: 'welcome',
+    selfId: id,
+    sessionToken: token,
+    transport,
+    clock: getClockPayload(),
+    players: Array.from(players.values())
+      .filter((p) => p.id !== id)
+      .map(serializePlayer),
+  });
+
+  return client;
+}
+
+function handleIncomingPayload(client: ServerPlayer, msg: Record<string, unknown>) {
+  const now = Date.now();
+  client.isAlive = true;
+  client.lastSeenAt = now;
   const type = typeof msg.type === 'string' ? msg.type : '';
 
   switch (type) {
+    case 'ping': {
+      sendToPlayer(client, { type: 'pong', ts: now });
+      break;
+    }
+
     case 'player:hello':
     case 'player:state': {
       if (type === 'player:state' && now - client.lastStateAt < 45) return;
@@ -355,6 +497,16 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
       client.npcCount = Math.round(clampNum(msg.npcCount, 0, 4, client.npcCount));
 
       broadcastRosterUpdate(client);
+
+      if (type === 'player:hello') {
+        // Push full roster snapshot back so joining clients never miss existing players
+        sendToPlayer(client, {
+          type: 'roster:sync',
+          players: Array.from(players.values())
+            .filter((p) => p.id !== client.id)
+            .map(serializePlayer),
+        });
+      }
 
       if (
         client.partyId &&
@@ -403,6 +555,70 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
       break;
     }
 
+    case 'party:create': {
+      const party = ensurePartyForClient(client);
+      if (party) {
+        sendToPlayer(client, {
+          type: 'party:notice',
+          text: `Party ready! Share code ${party.code} so friends can join immediately.`,
+        });
+      }
+      break;
+    }
+
+    case 'party:join_code': {
+      const rawCode = sanitizeText(msg.code, 16, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!rawCode) {
+        sendToPlayer(client, { type: 'party:notice', text: 'Enter a valid 6-character party code.' });
+        return;
+      }
+      const party = Array.from(parties.values()).find((p) => p.code === rawCode);
+      if (!party) {
+        sendToPlayer(client, { type: 'party:notice', text: `No active party found with code ${rawCode}.` });
+        return;
+      }
+      if (client.partyId === party.id) {
+        broadcastPartyUpdate(party);
+        return;
+      }
+      if (client.partyId) {
+        sendToPlayer(client, { type: 'party:notice', text: 'Leave your current party before joining another.' });
+        return;
+      }
+      if (party.memberIds.length >= MAX_PARTY_PLAYERS) {
+        sendToPlayer(client, {
+          type: 'party:notice',
+          text: `Party ${rawCode} is already full (max ${MAX_PARTY_PLAYERS} players).`,
+        });
+        return;
+      }
+
+      if (!party.memberIds.includes(client.id)) {
+        party.memberIds.push(client.id);
+      }
+      client.partyId = party.id;
+      broadcastPartyUpdate(party);
+      broadcastRosterUpdate(client);
+
+      for (const mid of party.memberIds) {
+        const m = players.get(mid);
+        if (m) {
+          sendToPlayer(m, {
+            type: 'chat:message',
+            message: {
+              id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              channel: 'party',
+              senderId: 'system',
+              senderName: 'Party',
+              text: `${client.name} (Lv.${client.level}) joined the party via code ${party.code}!`,
+              timestamp: now,
+            },
+          });
+        }
+      }
+      break;
+    }
+
     case 'party:invite': {
       if (now - client.lastInviteAt < 900) return;
       client.lastInviteAt = now;
@@ -411,11 +627,11 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
       if (!targetId || targetId === client.id) return;
       const target = players.get(targetId);
       if (!target) {
-        sendJson(client.ws, { type: 'party:notice', text: 'Player is no longer online.' });
+        sendToPlayer(client, { type: 'party:notice', text: 'Player is no longer online.' });
         return;
       }
       if (target.partyId) {
-        sendJson(client.ws, { type: 'party:notice', text: `${target.name} is already in a party.` });
+        sendToPlayer(client, { type: 'party:notice', text: `${target.name} is already in a party.` });
         return;
       }
 
@@ -425,7 +641,7 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
         if (!party) {
           client.partyId = null;
         } else if (party.memberIds.length >= MAX_PARTY_PLAYERS) {
-          sendJson(client.ws, {
+          sendToPlayer(client, {
             type: 'party:notice',
             text: `Party is full (max ${MAX_PARTY_PLAYERS} players).`,
           });
@@ -434,22 +650,14 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
       }
 
       if (!party) {
-        const newPartyId = `pty_${crypto.randomUUID().slice(0, 10)}`;
-        party = {
-          id: newPartyId,
-          leaderId: client.id,
-          memberIds: [client.id],
-        };
-        parties.set(newPartyId, party);
-        client.partyId = newPartyId;
-        broadcastPartyUpdate(party);
-        broadcastRosterUpdate(client);
+        party = ensurePartyForClient(client) || undefined;
       }
+      if (!party) return;
 
       pruneExpiredInvites(target.id);
       const targetInvites = pendingInvites.get(target.id) || [];
       if (targetInvites.some((inv) => inv.partyId === party!.id)) {
-        sendJson(client.ws, { type: 'party:notice', text: `Invite already sent to ${target.name}.` });
+        sendToPlayer(client, { type: 'party:notice', text: `Invite already sent to ${target.name}.` });
         return;
       }
 
@@ -462,7 +670,7 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
       targetInvites.push(invite);
       pendingInvites.set(target.id, targetInvites);
 
-      sendJson(target.ws, {
+      sendToPlayer(target, {
         type: 'party:invite_received',
         invite: {
           partyId: party.id,
@@ -474,7 +682,7 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
           expiresAt: invite.expiresAt,
         },
       });
-      sendJson(client.ws, { type: 'party:notice', text: `Party invite sent to ${target.name}.` });
+      sendToPlayer(client, { type: 'party:notice', text: `Party invite sent to ${target.name}.` });
       break;
     }
 
@@ -489,7 +697,7 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
         list.filter((i) => i.partyId !== partyId)
       );
       if (!inv) {
-        sendJson(client.ws, { type: 'party:notice', text: 'Party invite has expired.' });
+        sendToPlayer(client, { type: 'party:notice', text: 'Party invite has expired.' });
         return;
       }
 
@@ -497,31 +705,24 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
       const party = parties.get(partyId);
       if (!accept) {
         if (inviter) {
-          sendJson(inviter.ws, { type: 'party:notice', text: `${client.name} declined your party invite.` });
-        }
-        // Clean up solo staging party if inviter has no other members
-        if (party && party.memberIds.length <= 1) {
-          const solo = players.get(party.memberIds[0]);
-          if (solo) {
-            solo.partyId = null;
-            sendJson(solo.ws, { type: 'party:update', party: null });
-            broadcastRosterUpdate(solo);
-          }
-          parties.delete(party.id);
+          sendToPlayer(inviter, { type: 'party:notice', text: `${client.name} declined your party invite.` });
         }
         return;
       }
 
       if (!party) {
-        sendJson(client.ws, { type: 'party:notice', text: 'That party no longer exists.' });
+        sendToPlayer(client, { type: 'party:notice', text: 'That party no longer exists.' });
         return;
       }
       if (client.partyId) {
-        sendJson(client.ws, { type: 'party:notice', text: 'Leave your current party first.' });
+        sendToPlayer(client, { type: 'party:notice', text: 'Leave your current party first.' });
         return;
       }
       if (party.memberIds.length >= MAX_PARTY_PLAYERS) {
-        sendJson(client.ws, { type: 'party:notice', text: `Party is already full (max ${MAX_PARTY_PLAYERS} players).` });
+        sendToPlayer(client, {
+          type: 'party:notice',
+          text: `Party is already full (max ${MAX_PARTY_PLAYERS} players).`,
+        });
         return;
       }
 
@@ -535,7 +736,7 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
       for (const mid of party.memberIds) {
         const m = players.get(mid);
         if (m) {
-          sendJson(m.ws, {
+          sendToPlayer(m, {
             type: 'chat:message',
             message: {
               id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -565,7 +766,7 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
       const target = players.get(targetId);
       if (target) {
         removePlayerFromParty(target, 'kick');
-        sendJson(target.ws, { type: 'party:notice', text: 'You were removed from the party.' });
+        sendToPlayer(target, { type: 'party:notice', text: 'You were removed from the party.' });
       }
       break;
     }
@@ -589,7 +790,7 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
         if (mid === client.id) continue;
         const mate = players.get(mid);
         if (!mate || mate.regionId !== client.regionId) continue;
-        sendJson(mate.ws, {
+        sendToPlayer(mate, {
           type: 'party:assist',
           fromId: client.id,
           fromName: client.name,
@@ -626,7 +827,7 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
         if (!mate || mate.regionId !== client.regionId) continue;
         const dist = Math.hypot(mate.x - client.x, mate.y - client.y);
         if (dist > 14) continue;
-        sendJson(mate.ws, {
+        sendToPlayer(mate, {
           type: 'party:support',
           fromId: client.id,
           fromName: client.name,
@@ -662,14 +863,14 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
 
       if (channel === 'party') {
         if (!client.partyId) {
-          sendJson(client.ws, { type: 'party:notice', text: 'Join a party to use Party Chat.' });
+          sendToPlayer(client, { type: 'party:notice', text: 'Join a party to use Party Chat.' });
           return;
         }
         const party = parties.get(client.partyId);
         if (!party) return;
         for (const mid of party.memberIds) {
           const m = players.get(mid);
-          if (m) sendJson(m.ws, { type: 'chat:message', message: chatMsg });
+          if (m) sendToPlayer(m, { type: 'chat:message', message: chatMsg });
         }
       } else {
         broadcastRegion(client.regionId, { type: 'chat:message', message: chatMsg });
@@ -679,6 +880,16 @@ function handleIncomingMessage(client: ServerPlayer, rawStr: string) {
 
     default:
       break;
+  }
+}
+
+function handleIncomingRawString(client: ServerPlayer, rawStr: string) {
+  try {
+    const parsed = JSON.parse(rawStr);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    handleIncomingPayload(client, parsed as Record<string, unknown>);
+  } catch {
+    // ignore malformed packet
   }
 }
 
@@ -694,6 +905,59 @@ async function startServer() {
     });
   });
 
+  // Real-time HTTP SSE Stream fallback (ensures multiplayer works even behind WS-blocking proxies)
+  app.get('/api/mp/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+
+    const client = registerClient('sse', { sseRes: res });
+
+    req.on('close', () => {
+      disconnectPlayer(client);
+    });
+  });
+
+  // Real-time HTTP POST message endpoint for SSE sessions
+  app.post('/api/mp/send', (req, res) => {
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    const selfId = typeof body.selfId === 'string' ? body.selfId : '';
+    const token = typeof body.sessionToken === 'string' ? body.sessionToken : '';
+    const payload = body.payload;
+    const client = players.get(selfId);
+    if (!client || client.token !== token || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      res.status(401).json({ ok: false, error: 'session_expired' });
+      return;
+    }
+    handleIncomingPayload(client, payload as Record<string, unknown>);
+    res.json({ ok: true });
+  });
+
+  // Explicit SSE disconnect beacon (clean immediate leave when closing tab)
+  app.post('/api/mp/leave', (req, res) => {
+    const body = req.body;
+    if (body && typeof body === 'object') {
+      const selfId = typeof body.selfId === 'string' ? body.selfId : '';
+      const token = typeof body.sessionToken === 'string' ? body.sessionToken : '';
+      const client = players.get(selfId);
+      if (client && client.token === token) {
+        disconnectPlayer(client);
+        try {
+          client.sseRes?.end();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    res.json({ ok: true });
+  });
+
   if (IS_PROD) {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
@@ -702,8 +966,13 @@ async function startServer() {
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
+    // Explicitly disable Vite HMR WebSocket & file watcher so @vite/client never opens a failing WS
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        watch: null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -711,64 +980,40 @@ async function startServer() {
 
   const httpServer = http.createServer(app);
   const wss = new WebSocketServer({
-    server: httpServer,
-    path: '/ws',
+    noServer: true,
     maxPayload: 16 * 1024,
   });
 
+  httpServer.on('upgrade', (req, socket, head) => {
+    try {
+      const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+      if (pathname === '/ws') {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit('connection', ws, req);
+        });
+        return;
+      }
+    } catch {
+      // fall through
+    }
+    socket.destroy();
+  });
+
   wss.on('connection', (ws) => {
-    const id = `p_${crypto.randomUUID().slice(0, 12)}`;
-    const client: ServerPlayer = {
-      id,
-      ws,
-      isAlive: true,
-      name: 'Adventurer',
-      jobId: 'knight',
-      jobTier: 1,
-      level: 1,
-      regionId: 'valdris_town',
-      x: 19,
-      y: 15,
-      facing: 'right',
-      hp: 100,
-      maxHp: 100,
-      mp: 50,
-      maxMp: 50,
-      shield: 0,
-      isMoving: false,
-      partyId: null,
-      npcCount: 0,
-      lastStateAt: 0,
-      lastActionAt: 0,
-      lastChatAt: 0,
-      lastInviteAt: 0,
-    };
-
-    players.set(id, client);
-
-    sendJson(ws, {
-      type: 'welcome',
-      selfId: id,
-      clock: getClockPayload(),
-      players: Array.from(players.values())
-        .filter((p) => p.id !== id)
-        .map(serializePlayer),
-    });
+    const client = registerClient('ws', { ws });
 
     ws.on('pong', () => {
       client.isAlive = true;
+      client.lastSeenAt = Date.now();
     });
 
     ws.on('message', (data) => {
       const raw = typeof data === 'string' ? data : data.toString('utf8');
-      handleIncomingMessage(client, raw);
+      handleIncomingRawString(client, raw);
     });
 
     ws.on('close', () => {
-      removePlayerFromParty(client, 'disconnect');
-      pendingInvites.delete(client.id);
-      players.delete(client.id);
-      broadcastAll({ type: 'player:left', playerId: client.id });
+      disconnectPlayer(client);
     });
 
     ws.on('error', () => {
@@ -798,21 +1043,39 @@ async function startServer() {
     }
   }, 1000);
 
-  // Heartbeat prune for dead connections
+  // Heartbeat keep-alive & dead-connection pruner for both WS and SSE clients
   setInterval(() => {
-    for (const p of players.values()) {
-      if (!p.isAlive) {
-        p.ws.terminate();
-        continue;
-      }
-      p.isAlive = false;
-      try {
-        p.ws.ping();
-      } catch {
-        p.ws.terminate();
+    const now = Date.now();
+    for (const p of Array.from(players.values())) {
+      if (p.transport === 'ws' && p.ws) {
+        if (!p.isAlive) {
+          p.ws.terminate();
+          continue;
+        }
+        p.isAlive = false;
+        try {
+          p.ws.ping();
+        } catch {
+          p.ws.terminate();
+        }
+      } else if (p.transport === 'sse' && p.sseRes) {
+        if (p.sseRes.writableEnded || now - p.lastSeenAt > SSE_STALE_TIMEOUT_MS) {
+          try {
+            p.sseRes.end();
+          } catch {
+            // ignore
+          }
+          disconnectPlayer(p);
+          continue;
+        }
+        try {
+          p.sseRes.write(': ping\n\n');
+        } catch {
+          disconnectPlayer(p);
+        }
       }
     }
-  }, 25_000);
+  }, 15_000);
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Arthelgard of Valdris live multiplayer server running on http://0.0.0.0:${PORT}`);

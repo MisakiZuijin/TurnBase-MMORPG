@@ -333,12 +333,18 @@ export default function App() {
           .filter((m) => !m.isTrainingDummy && m.hp > 0 && (!assist.templateId || m.templateId === assist.templateId))
           .sort((a, b) => Math.hypot(a.x - assist.x, a.y - assist.y) - Math.hypot(b.x - assist.x, b.y - assist.y))[0];
 
-        if (matchMob && Math.hypot(matchMob.x - assist.x, matchMob.y - assist.y) <= 7.5 && assist.damage > 0) {
-          const assistDmg = Math.max(1, Math.round(assist.damage * 0.55));
-          matchMob.hp = Math.max(1, matchMob.hp - assistDmg);
-          matchMob.hitFlash = 0.85;
-          matchMob.alerted = true;
-          fx.floatText(matchMob.x, matchMob.y - 0.45, `-${assistDmg} (${assist.fromName.split(' ')[0]})`, '#34d399');
+        if (matchMob && Math.hypot(matchMob.x - assist.x, matchMob.y - assist.y) <= 8.5) {
+          if (assist.killed && !matchMob.guildTrial) {
+            region.monsters = region.monsters.filter((m) => m.id !== matchMob.id);
+            fx.vfx(matchMob.x, matchMob.y, 'smoke', '#34d399', 1.15);
+            fx.floatText(matchMob.x, matchMob.y - 0.5, `KO (${assist.fromName.split(' ')[0]})`, '#34d399');
+          } else if (assist.damage > 0) {
+            const assistDmg = Math.max(1, Math.round(assist.damage * 0.55));
+            matchMob.hp = Math.max(1, matchMob.hp - assistDmg);
+            matchMob.hitFlash = 0.85;
+            matchMob.alerted = true;
+            fx.floatText(matchMob.x, matchMob.y - 0.45, `-${assistDmg} (${assist.fromName.split(' ')[0]})`, '#34d399');
+          }
         }
 
         // Shared Party EXP & Gold when teammate defeats a foe in the same region!
@@ -393,8 +399,29 @@ export default function App() {
       },
     });
     mpRef.current = mp;
+    if (screenRef.current === 'PLAYING') {
+      const p = gameRef.current.player;
+      const sh = p.statuses.find((s) => s.type === 'shield')?.power || 0;
+      mp.connect({
+        name: p.name,
+        jobId: p.activeJob,
+        jobTier: JOBS[p.activeJob]?.tier || 1,
+        level: p.baseLevel,
+        regionId: p.regionId,
+        x: p.x,
+        y: p.y,
+        facing: p.facing,
+        hp: Math.round(p.hp),
+        maxHp: Math.round(p.maxHp),
+        mp: Math.round(p.mp),
+        maxMp: Math.round(p.maxMp),
+        shield: Math.round(sh),
+        isMoving: false,
+        npcCount: p.allies.filter((a) => a.kind === 'party_npc').length,
+      });
+    }
     return () => {
-      mp.disconnect();
+      mp.destroy();
       mpRef.current = null;
     };
   }, [fxSink, syncHud]);
@@ -1452,12 +1479,69 @@ export default function App() {
             muted={muted}
             keybinds={keybinds}
             mpConnected={!!mpRef.current?.connected}
+            mpTransportMode={mpRef.current?.transportMode || 'none'}
             mpSelfId={mpRef.current?.selfId || null}
             mpRemotePlayers={mpRef.current?.getAllRemotePlayers() || []}
             mpParty={mpRef.current?.party || null}
             mpIncomingInvites={mpRef.current?.incomingInvites || []}
             mpChatMessages={mpRef.current?.chatMessages || []}
             focusedRemotePlayerId={focusedRemotePlayerId}
+            onCreateParty={() => {
+              audio.uiClick();
+              mpRef.current?.createParty();
+            }}
+            onJoinPartyCode={(code) => {
+              audio.uiClick();
+              mpRef.current?.joinPartyByCode(code);
+            }}
+            onWarpToPartyMember={(memberId) => {
+              const mp = mpRef.current;
+              const target = mp?.party?.members.find((m) => m.id === memberId);
+              if (!target) return;
+              const { player: p, world: w } = gameRef.current;
+              if (Date.now() - (p.lastCombatAt || 0) < 5000) {
+                audio.error();
+                pushLog(w, '[Party] Cannot warp while in active combat! Wait 5s out of combat.', 'system');
+                syncHud();
+                return;
+              }
+              const destRegion = w.regions[target.regionId];
+              if (!destRegion) {
+                audio.error();
+                pushLog(w, '[Party] Teammate region is not accessible.', 'system');
+                syncHud();
+                return;
+              }
+              p.regionId = target.regionId;
+              p.x = Math.max(1.5, Math.min(destRegion.width - 2.5, target.x + 0.8));
+              p.y = Math.max(1.5, Math.min(destRegion.height - 2.5, target.y + 0.5));
+              const sh = p.statuses.find((s) => s.type === 'shield')?.power || 0;
+              mp?.sendLocalState(
+                {
+                  name: p.name,
+                  jobId: p.activeJob,
+                  jobTier: JOBS[p.activeJob]?.tier || 1,
+                  level: p.baseLevel,
+                  regionId: p.regionId,
+                  x: p.x,
+                  y: p.y,
+                  facing: p.facing,
+                  hp: Math.round(p.hp),
+                  maxHp: Math.round(p.maxHp),
+                  mp: Math.round(p.mp),
+                  maxMp: Math.round(p.maxMp),
+                  shield: Math.round(sh),
+                  isMoving: false,
+                  npcCount: p.allies.filter((a) => a.kind === 'party_npc').length,
+                },
+                true
+              );
+              audio.heal();
+              fxSink().vfx(p.x, p.y, 'heal', '#34d399', 1.35);
+              pushLog(w, `[Party] Warped to ${target.name} in ${destRegion.name}!`, 'system');
+              setActiveModal(null);
+              syncHud();
+            }}
             onInvitePlayer={(targetId) => {
               audio.uiClick();
               mpRef.current?.invitePlayer(targetId);

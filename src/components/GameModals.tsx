@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActiveModal,
   ChestEntity,
@@ -128,6 +128,7 @@ import {
   withdrawItemFromStorage,
 } from '../engine/gameLogic';
 import { getPlayerHeroSpriteKey, getSpriteDataUrl } from '../engine/sprites';
+import { resolveSkillAnimationSpec } from '../engine/skillAnimations';
 import { audio } from '../engine/audio';
 import {
   BATTLE_ACTION_META,
@@ -147,9 +148,11 @@ import {
   ArrowUpCircle,
   BookOpen,
   Check,
+  Copy,
   Keyboard,
   Lock,
   LogOut,
+  Navigation,
   RotateCcw,
   Save,
   Search,
@@ -178,12 +181,16 @@ interface GameModalsProps {
   muted: boolean;
   keybinds: KeybindConfig;
   mpConnected?: boolean;
+  mpTransportMode?: 'ws' | 'sse' | 'none';
   mpSelfId?: string | null;
   mpRemotePlayers?: RemotePlayerState[];
   mpParty?: MultiplayerPartyState | null;
   mpIncomingInvites?: MultiplayerInvite[];
   mpChatMessages?: MultiplayerChatMessage[];
   focusedRemotePlayerId?: string | null;
+  onCreateParty?: () => void;
+  onJoinPartyCode?: (code: string) => void;
+  onWarpToPartyMember?: (memberId: string) => void;
   onInvitePlayer?: (targetId: string) => void;
   onRespondPartyInvite?: (partyId: string, accept: boolean) => void;
   onLeaveParty?: () => void;
@@ -376,12 +383,16 @@ export const GameModals: React.FC<GameModalsProps> = ({
   muted,
   keybinds,
   mpConnected = false,
+  mpTransportMode = 'none',
   mpSelfId = null,
   mpRemotePlayers = [],
   mpParty = null,
   mpIncomingInvites = [],
   mpChatMessages = [],
   focusedRemotePlayerId = null,
+  onCreateParty,
+  onJoinPartyCode,
+  onWarpToPartyMember,
   onInvitePlayer,
   onRespondPartyInvite,
   onLeaveParty,
@@ -408,6 +419,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const [settingsTab, setSettingsTab] = useState<'general' | 'controls' | 'guide'>('general');
   const [chatChannel, setChatChannel] = useState<'region' | 'party'>('region');
   const [chatDraft, setChatDraft] = useState('');
+  const [partyCodeDraft, setPartyCodeDraft] = useState('');
+  const [copiedInvite, setCopiedInvite] = useState<'code' | 'link' | null>(null);
   const [rebinding, setRebinding] = useState<
     { context: 'overworld'; action: OverworldAction } | { context: 'battle'; action: BattleActionKey } | null
   >(null);
@@ -538,6 +551,14 @@ export const GameModals: React.FC<GameModalsProps> = ({
     window.addEventListener('keydown', handleCapture, true);
     return () => window.removeEventListener('keydown', handleCapture, true);
   }, [rebinding, keybinds, onChangeKeybinds]);
+
+  const chatListRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (activeModal === 'party' && chatListRef.current) {
+      chatListRef.current.scrollTop = chatListRef.current.scrollHeight;
+    }
+  }, [activeModal, chatChannel, mpChatMessages.length]);
 
   if (!activeModal) return null;
 
@@ -783,7 +804,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
           <div className="mt-1.5 pt-1 border-t border-[#2b2117] space-y-0.5 text-[10px] font-mono-num">
             <div className="text-[#e7d8be] leading-snug">
               <span className="text-[#8e7c64]">{isLearned ? 'Now: ' : 'Lv.1: '}</span>
-              {currentSummary} · CD {formatRealTimeDuration(getSkillRealTimeCooldownSec(sk))}
+              {currentSummary} · CD {formatRealTimeDuration(getSkillRealTimeCooldownSec(sk))} · Anim{' '}
+              {resolveSkillAnimationSpec(sk).animLockSec.toFixed(2)}s
             </div>
             {nextSummary && (
               <div className="text-sky-300 leading-snug">
@@ -830,45 +852,183 @@ export const GameModals: React.FC<GameModalsProps> = ({
     );
   };
 
+  const hubModalIds: Exclude<ActiveModal, null>[] = [
+    'character',
+    'inventory',
+    'jobs',
+    'crafting',
+    'quests',
+    'party',
+    'worldmap',
+  ];
+  const isHubModal = hubModalIds.includes(activeModal);
+  const maxBagSlots = getInventoryMaxSlots(player);
+  const claimableQuestsCount = player.quests.filter((q) => q.completed && !q.claimed).length;
+  const headerHpPct = Math.max(0, Math.min(100, (player.hp / Math.max(1, derived.maxHp)) * 100));
+  const hubNavItems: {
+    id: Exclude<ActiveModal, null>;
+    label: string;
+    hotkey: string;
+    badge?: string;
+    badgeTone?: string;
+  }[] = [
+    {
+      id: 'character',
+      label: 'Hero',
+      hotkey: formatKeyCode(keybinds.overworld.openCharacter),
+      badge: player.statPoints > 0 ? `+${player.statPoints}` : undefined,
+      badgeTone: 'text-amber-300',
+    },
+    {
+      id: 'inventory',
+      label: 'Bag',
+      hotkey: formatKeyCode(keybinds.overworld.openInventory),
+      badge: `${player.inventory.length}/${maxBagSlots}`,
+      badgeTone: player.inventory.length >= maxBagSlots ? 'text-rose-300' : 'text-[#a9987e]',
+    },
+    {
+      id: 'jobs',
+      label: 'Skills',
+      hotkey: formatKeyCode(keybinds.overworld.openSkills),
+      badge: player.skillPoints > 0 ? `+${player.skillPoints} SP` : undefined,
+      badgeTone: 'text-sky-300',
+    },
+    {
+      id: 'crafting',
+      label: 'Craft',
+      hotkey: formatKeyCode(keybinds.overworld.openCrafting),
+    },
+    {
+      id: 'quests',
+      label: 'Quests',
+      hotkey: formatKeyCode(keybinds.overworld.openQuests),
+      badge: claimableQuestsCount > 0 ? `${claimableQuestsCount} ready` : undefined,
+      badgeTone: 'text-emerald-300',
+    },
+    {
+      id: 'party',
+      label: 'Party',
+      hotkey: 'P',
+      badge:
+        mpIncomingInvites.length > 0
+          ? `${mpIncomingInvites.length} inv`
+          : mpRemotePlayers.length > 0
+            ? `${mpRemotePlayers.length} on`
+            : undefined,
+      badgeTone: mpIncomingInvites.length > 0 ? 'text-amber-300' : 'text-emerald-300',
+    },
+    {
+      id: 'worldmap',
+      label: 'Map',
+      hotkey: formatKeyCode(keybinds.overworld.openWorldMap),
+    },
+  ];
+
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center p-3 md:p-6 bg-black/72"
+      className="fixed inset-0 z-30 flex items-center justify-center p-2.5 md:p-5 bg-black/55 backdrop-blur-[1px]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-5xl max-h-[90vh] bg-[#16120e] border border-[#56422c] rounded-md shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-5xl max-h-[90vh] bg-[#16120e] border border-[#5a452e] rounded-md shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
+        {/* Header with Live Mini Vitals & Gold */}
         <div
-          className={`flex items-center justify-between px-5 py-3.5 border-b transition-colors ${
+          className={`flex items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b transition-colors ${
             isInLiveCombat
               ? 'bg-[#2a1212] border-rose-700/80'
               : 'bg-[#1e1812] border-[#3a2d1f]'
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <h2 className="font-display text-lg font-bold text-[#f6e8ce] truncate">{titles[activeModal]}</h2>
+            <h2 className="font-display text-base sm:text-lg font-bold text-[#f6e8ce] truncate">
+              {titles[activeModal]}
+            </h2>
             {isInLiveCombat ? (
-              <span className="px-2 py-0.5 rounded bg-rose-600/30 border border-rose-500/70 text-[10px] font-mono-num font-bold text-rose-200 animate-pulse whitespace-nowrap">
+              <span className="px-2 py-0.5 rounded bg-rose-600/30 border border-rose-500/70 text-[10px] font-mono-num font-bold text-rose-200 whitespace-nowrap shrink-0">
                 IN COMBAT · ESC
               </span>
             ) : (
-              <span className="hidden sm:inline-block px-2 py-0.5 rounded bg-[#14100c] border border-[#3a2d1f] text-[9.5px] font-mono-num text-emerald-300/85 whitespace-nowrap">
+              <span className="hidden md:inline-block px-2 py-0.5 rounded bg-[#14100c] border border-[#3a2d1f] text-[9.5px] font-mono-num text-emerald-300/85 whitespace-nowrap shrink-0">
                 LIVE WORLD
               </span>
             )}
           </div>
-          <button
-            onClick={onClose}
-            className="p-1 text-[#b8a58a] hover:text-white rounded hover:bg-[#2f251b] cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {/* Compact Live Vitals & Gold so player tracks health/mana/gold while world runs live */}
+            <div className="hidden sm:flex items-center gap-2.5 px-2.5 py-1 rounded bg-[#130f0b] border border-[#34281b] text-[10.5px] font-mono-num">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[#9e8c72] font-bold">HP</span>
+                <div className="w-16 h-1.5 bg-[#291b18] rounded-sm overflow-hidden">
+                  <div
+                    className={`h-full transition-all ${
+                      headerHpPct <= 30 ? 'bg-rose-500' : 'bg-[#c9423a]'
+                    }`}
+                    style={{ width: `${headerHpPct}%` }}
+                  />
+                </div>
+                <span className={headerHpPct <= 30 ? 'text-rose-300 font-bold' : 'text-[#f3e6cf]'}>
+                  {player.hp}/{derived.maxHp}
+                </span>
+              </div>
+              <span className="text-[#4a3a27]">|</span>
+              <span className="text-sky-300">
+                MP {player.mp}/{derived.maxMp}
+              </span>
+              <span className="text-[#4a3a27]">|</span>
+              <span className="text-amber-300 font-bold">{player.gold.toLocaleString()}G</span>
+            </div>
+
+            <button
+              onClick={onClose}
+              aria-label="Close panel"
+              title="Close (Esc)"
+              className="flex items-center gap-1 px-2 py-1 text-xs text-[#cbb89d] hover:text-white rounded bg-[#261e16] hover:bg-[#34291e] border border-[#463625] cursor-pointer whitespace-nowrap"
+            >
+              <span className="hidden sm:inline text-[10px] font-mono-num text-[#9e8c72]">ESC</span>
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
+        {/* One-Click Hub Cross-Navigation Bar */}
+        {isHubModal && (
+          <div className="flex items-center gap-1 px-3 sm:px-5 bg-[#15110d] border-b border-[#32261a] overflow-x-auto no-scrollbar">
+            {hubNavItems.map((tab) => {
+              const active = activeModal === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => {
+                    if (active) return;
+                    audio.uiClick();
+                    onSwitchModal(tab.id);
+                  }}
+                  className={`relative flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                    active
+                      ? 'text-[#f7ebd4] border-amber-400 bg-[#201912]'
+                      : 'text-[#a6957c] hover:text-[#efe2ca] border-transparent hover:bg-[#1c1610]'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span className="text-[9.5px] font-mono-num text-[#7e6d57]">
+                    {tab.hotkey}
+                  </span>
+                  {tab.badge && (
+                    <span className={`text-[9.5px] font-mono-num font-bold ${tab.badgeTone || 'text-amber-300'}`}>
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Body */}
-        <div className="p-5 overflow-y-auto flex-1 text-sm">
+        <div className="p-4 sm:p-5 overflow-y-auto flex-1 text-sm">
           {/* === CHARACTER & PROGRESSION (Priority Order: Overview & Combat -> Base Stats w/ ! Popups -> Weapon Mastery -> Life Skills) === */}
           {activeModal === 'character' && (
             <div className="space-y-5" onClick={() => setOpenStatInfo(null)}>
@@ -5759,23 +5919,109 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   </div>
                   <div className="flex items-center gap-2">
                     <span
-                      className={`px-2 py-1 rounded text-[10px] font-mono-num font-bold border ${
+                      className={`px-2 py-1 rounded text-[10px] font-mono-num font-bold border whitespace-nowrap ${
                         mpConnected
                           ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700/60'
                           : 'bg-amber-950/70 text-amber-300 border-amber-700/60'
                       }`}
                     >
-                      {mpConnected ? `${mpRemotePlayers.length + 1} Online` : 'Reconnecting...'}
+                      {mpConnected
+                        ? `${mpRemotePlayers.length + 1} Online · ${mpTransportMode === 'sse' ? 'HTTP' : 'WS'}`
+                        : 'Reconnecting...'}
                     </span>
-                    {mpParty && partyMembers.length > 1 && (
+                    {mpParty && (
                       <button
                         onClick={() => onLeaveParty?.()}
-                        className="px-2.5 py-1 rounded bg-rose-950/80 hover:bg-rose-900/80 border border-rose-700/60 text-rose-200 text-[11px] font-bold cursor-pointer"
+                        className="px-2.5 py-1 rounded bg-rose-950/80 hover:bg-rose-900/80 border border-rose-700/60 text-rose-200 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                       >
                         Leave Party
                       </button>
                     )}
                   </div>
+                </div>
+
+                {/* Quick Party Code & Direct Join Bar */}
+                <div className="p-3 rounded bg-[#18130e] border border-[#3a2d1f] flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                  {mpParty?.code ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] text-[#b8a58a]">Party Code:</span>
+                      <span className="px-2.5 py-1 rounded bg-[#120e0b] border border-amber-500/60 font-mono-num font-bold tracking-widest text-amber-300 text-xs select-all">
+                        {mpParty.code}
+                      </span>
+                      <button
+                        onClick={() => {
+                          try {
+                            navigator.clipboard?.writeText(mpParty.code || '');
+                            setCopiedInvite('code');
+                            window.setTimeout(() => setCopiedInvite(null), 1800);
+                          } catch {
+                            // ignore clipboard error
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded bg-[#271e15] hover:bg-[#36291c] border border-[#56412a] text-[#f3e6cf] text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        {copiedInvite === 'code' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        {copiedInvite === 'code' ? 'Copied' : 'Copy Code'}
+                      </button>
+                      <button
+                        onClick={() => {
+                          try {
+                            const url = new URL(window.location.href);
+                            url.searchParams.set('join', mpParty.code || '');
+                            navigator.clipboard?.writeText(url.toString());
+                            setCopiedInvite('link');
+                            window.setTimeout(() => setCopiedInvite(null), 1800);
+                          } catch {
+                            // ignore clipboard error
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded bg-emerald-950/70 hover:bg-emerald-900/70 border border-emerald-700/60 text-emerald-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        {copiedInvite === 'link' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        {copiedInvite === 'link' ? 'Link Copied' : 'Copy Invite Link'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        disabled={!mpConnected}
+                        onClick={() => onCreateParty?.()}
+                        className="px-3 py-1.5 rounded bg-[#c88d32] hover:bg-[#dba142] disabled:opacity-45 text-[#140f0a] font-bold text-[11px] cursor-pointer whitespace-nowrap"
+                      >
+                        Create Party &amp; Code
+                      </button>
+                      <span className="text-[11px] text-[#9e8c72]">
+                        Share your code or link so friends can join instantly.
+                      </span>
+                    </div>
+                  )}
+
+                  {!mpParty && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!partyCodeDraft.trim()) return;
+                        onJoinPartyCode?.(partyCodeDraft.trim());
+                        setPartyCodeDraft('');
+                      }}
+                      className="flex items-center gap-1.5"
+                    >
+                      <input
+                        type="text"
+                        value={partyCodeDraft}
+                        onChange={(e) => setPartyCodeDraft(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))}
+                        placeholder="Enter Party Code"
+                        className="w-32 px-2.5 py-1 rounded bg-[#110d0a] border border-[#463625] focus:border-amber-500 focus:outline-none text-xs font-mono-num tracking-wider text-[#f7ebd4] placeholder-[#7d6c56]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!mpConnected || partyCodeDraft.trim().length < 4}
+                        className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-bold text-[11px] cursor-pointer whitespace-nowrap"
+                      >
+                        Join Code
+                      </button>
+                    </form>
+                  )}
                 </div>
 
                 {/* Pending Invites */}
@@ -5828,10 +6074,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       {partyMembers.length <= 1 ? (
                         <div className="p-2.5 rounded bg-[#130f0b] border border-[#2a2017] text-xs text-[#b8a58a]">
                           <div className="font-semibold text-[#f3e6cf]">
-                            {player.name} (Lv.{player.baseLevel} {JOBS[player.activeJob].name}) — Solo
+                            {player.name} (Lv.{player.baseLevel} {JOBS[player.activeJob].name}) — {mpParty ? 'Waiting for teammates...' : 'Solo'}
                           </div>
                           <div className="text-[11px] mt-0.5">
-                            Invite up to 2 other online players on the right, or mix with hired NPCs below.
+                            Share your Party Code above, invite online players on the right, or mix with hired NPCs below.
                           </div>
                         </div>
                       ) : (
@@ -5865,6 +6111,16 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                     >
                                       {regName}
                                     </span>
+                                    {!isMe && (
+                                      <button
+                                        onClick={() => onWarpToPartyMember?.(m.id)}
+                                        title={`Teleport directly to ${m.name} in ${regName}`}
+                                        className="px-1.5 py-0.5 rounded bg-sky-900/75 hover:bg-sky-800 text-sky-200 border border-sky-700/60 text-[10px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                      >
+                                        <Navigation className="w-2.5 h-2.5" />
+                                        Warp
+                                      </button>
+                                    )}
                                     {isLeader && !isMe && (
                                       <button
                                         onClick={() => onKickPartyMember?.(m.id)}
@@ -6071,7 +6327,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
                           </button>
                         </div>
                       </div>
-                      <div className="h-32 overflow-y-auto rounded bg-[#110d0a] border border-[#2a2017] p-2 space-y-1 text-[11px]">
+                      <div
+                        ref={chatListRef}
+                        className="h-36 overflow-y-auto rounded bg-[#110d0a] border border-[#2a2017] p-2 space-y-1 text-[11px]"
+                      >
                         {filteredChat.length === 0 ? (
                           <div className="text-[#8e7c64] italic text-[10.5px]">
                             No messages yet in {chatChannel} chat. Say hello!

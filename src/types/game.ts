@@ -1028,6 +1028,7 @@ export interface MultiplayerPartyMember {
 
 export interface MultiplayerPartyState {
   id: string;
+  code?: string;
   leaderId: string;
   members: MultiplayerPartyMember[];
 }
