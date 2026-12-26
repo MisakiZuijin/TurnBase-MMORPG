@@ -119,9 +119,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     setRevolverPage((prev) => (prev + direction + REVOLVER_TOTAL_PAGES) % REVOLVER_TOTAL_PAGES);
     setRevolverFlash(true);
 
-    // Directional entrance glide: swiping UP brings new 4 skills gliding upward from below;
-    // swiping DOWN brings previous 4 skills gliding downward from above.
-    setSnapOffsetDeg(direction === 1 ? -18 : 18);
+    // Directional entrance glide: swiping TOP -> BOTTOM (direction 1) brings new 4 skills gliding downward from the top;
+    // swiping BOTTOM -> TOP (direction -1) brings previous 4 skills gliding upward from the bottom.
+    setSnapOffsetDeg(direction === 1 ? 18 : -18);
     if (revolverSnapRafRef.current !== null) {
       window.cancelAnimationFrame(revolverSnapRafRef.current);
     }
@@ -197,24 +197,26 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 
     if (!g.didDrag) return;
 
-    // Swiping UP (dy < 0) or diagonally up-right along the arc gives positive scrollMetric;
-    // Swiping DOWN (dy > 0) or diagonally down-left gives negative scrollMetric.
+    // Strictly ONE page switch per swipe gesture so a normal 70-100px swipe never double-triggers past 2/3 to 3/3!
+    if (g.hasSwitched) return;
+
+    // Swiping TOP -> BOTTOM (dy > 0) advances 1/3 -> 2/3 -> 3/3;
+    // Swiping BOTTOM -> TOP (dy < 0) reverses 3/3 -> 2/3 -> 1/3.
     const dx = e.clientX - g.anchorX;
     const dy = e.clientY - g.anchorY;
-    const scrollMetric = -dy + dx * 0.35;
+    const scrollMetric = Math.abs(dy) >= Math.abs(dx) * 0.6 ? dy : dy - dx * 0.4;
 
-    // Smooth visual arc rotation while dragging
-    const clampedPreview = Math.max(-20, Math.min(20, scrollMetric * 0.55));
+    // Smooth visual arc rotation while dragging (downward swipe decreases polar angle -> rolls top-to-bottom)
+    const clampedPreview = Math.max(-20, Math.min(20, -scrollMetric * 0.55));
     setDragAngleDeg(clampedPreview);
 
-    // Continuous scroll threshold: every 36px of swipe clicks cleanly to the next 4-skill set
-    if (Math.abs(scrollMetric) >= 36) {
+    // Single-step click threshold: triggers exactly once per swipe gesture
+    if (Math.abs(scrollMetric) >= 28) {
       const dir: 1 | -1 = scrollMetric > 0 ? 1 : -1;
-      triggerRevolverScroll(dir);
       g.hasSwitched = true;
-      g.anchorX = e.clientX;
-      g.anchorY = e.clientY;
       setDragAngleDeg(0);
+      setIsSwipingRevolver(false);
+      triggerRevolverScroll(dir);
     }
   };
 
@@ -228,12 +230,12 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     if (cancelled) return;
 
     if (g.didDrag) {
-      // Allow quick shorter flicks (>= 18px) on release to still snap cleanly
+      // Allow quick shorter flicks (>= 16px) on release if threshold wasn't crossed yet
       if (!g.hasSwitched) {
         const dx = e.clientX - g.anchorX;
         const dy = e.clientY - g.anchorY;
-        const scrollMetric = -dy + dx * 0.35;
-        if (Math.abs(scrollMetric) >= 18) {
+        const scrollMetric = Math.abs(dy) >= Math.abs(dx) * 0.6 ? dy : dy - dx * 0.4;
+        if (Math.abs(scrollMetric) >= 16) {
           triggerRevolverScroll(scrollMetric > 0 ? 1 : -1);
         }
       }
@@ -248,10 +250,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 
   const handleRevolverWheel = (e: React.WheelEvent<Element>) => {
     const now = Date.now();
-    if (now - lastWheelTsRef.current < 160) return;
+    if (now - lastWheelTsRef.current < 260) return;
     if (Math.abs(e.deltaY) < 4) return;
     lastWheelTsRef.current = now;
-    triggerRevolverScroll(e.deltaY < 0 ? 1 : -1);
+    // Scroll DOWN (deltaY > 0) advances 1/3 -> 2/3 -> 3/3; Scroll UP (deltaY < 0) reverses
+    triggerRevolverScroll(e.deltaY > 0 ? 1 : -1);
   };
 
   const subInfo = getSubWeaponActiveSkillInfo(player);
@@ -401,12 +404,12 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   const trackStart = polarToSvg(REVOLVER_RADIUS, REVOLVER_ANGLES_DEG[0] - 4);
   const trackEnd = polarToSvg(REVOLVER_RADIUS, REVOLVER_ANGLES_DEG[3] + 4);
 
-  // Outer-edge 3-scroll visual indicator (non-button; shows active page 1 / 2 / 3 along the arc)
+  // Outer-edge 3-scroll visual indicator (top -> bottom = Scroll 1 -> 2 -> 3)
   const indicatorRadius = REVOLVER_RADIUS + 31;
   const indicatorSegments: [number, number][] = [
-    [22, 37], // Scroll 1 (bottom-most arc segment)
+    [60, 75], // Scroll 1 (top arc segment)
     [41, 56], // Scroll 2 (middle arc segment)
-    [60, 75], // Scroll 3 (top-most arc segment)
+    [22, 37], // Scroll 3 (bottom arc segment)
   ];
 
   // Visual swipe badge right outside the 3 segments (pure visual/drag hint, NOT a click button)
@@ -789,8 +792,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 
           if (!slot) {
             return (
-              <div
-                key={`empty_chamber_${chamberIdx}_${revolverPage}`}
+              <button
+                key={`revolver_chamber_${chamberIdx}`}
+                type="button"
                 onPointerDown={(e) => handleRevolverPointerDown(e, null)}
                 onPointerMove={handleRevolverPointerMove}
                 onPointerUp={(e) => finishRevolverGesture(e, false)}
@@ -807,7 +811,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                 <span className="font-mono-num text-[9px] font-bold text-[#7c6952] leading-none">
                   {slotNumber}
                 </span>
-              </div>
+              </button>
             );
           }
 
@@ -818,7 +822,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             const disabled = qty <= 0 || cd > 0.05;
             return (
               <button
-                key={`throw_${slot.templateId}_${slotNumber}`}
+                key={`revolver_chamber_${chamberIdx}`}
                 type="button"
                 onPointerDown={(e) => handleRevolverPointerDown(e, slot)}
                 onPointerMove={handleRevolverPointerMove}
@@ -867,7 +871,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 
           return (
             <button
-              key={`${sk.id}_${slotNumber}`}
+              key={`revolver_chamber_${chamberIdx}`}
               type="button"
               onPointerDown={(e) => handleRevolverPointerDown(e, slot)}
               onPointerMove={handleRevolverPointerMove}
