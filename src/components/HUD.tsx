@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ActiveModal,
   LevelUpBannerEvent,
+  MultiplayerInvite,
+  MultiplayerPartyState,
   PlayerState,
   SkillDef,
   WorldState,
@@ -26,16 +28,21 @@ import {
   STATUS_LABELS,
 } from '../engine/gameLogic';
 import { getPlayerRegenState, getSubWeaponActiveSkillInfo } from '../engine/realtimeEngine';
-import { calcDashRegenSec, isOreNodeKind, JOB_MAX_DASH_CHARGES } from '../data/balanceConfig';
+import { resolveSkillAnimationSpec } from '../engine/skillAnimations';
+import { calcDashRegenSec, isOreNodeKind, JOB_MAX_DASH_CHARGES, MAX_PARTY_TOTAL_MEMBERS } from '../data/balanceConfig';
 import { renderMinimap } from '../engine/renderer';
 import { getPlayerHeroSpriteKey, getSpriteDataUrl } from '../engine/sprites';
 import { KeybindConfig, formatKeyCode } from '../engine/keybinds';
+import { getActiveWorldEventDef } from '../data/worldEvents';
 import {
   Backpack,
   BookOpen,
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  CloudFog,
+  CloudRain,
   Coins,
   Compass,
   Droplets,
@@ -46,16 +53,21 @@ import {
   HeartPulse,
   Map as MapIcon,
   Menu,
+  Moon,
   Pickaxe,
   Save,
   ScrollText,
   Settings,
   Shield,
+  Skull,
   SlidersHorizontal,
+  Sparkles,
   Sprout,
+  Sun,
   Swords,
   Trash2,
   User,
+  Users,
   Utensils,
   Volume2,
   VolumeX,
@@ -71,6 +83,12 @@ interface HUDProps {
   levelUpBanner?: LevelUpBannerEvent | null;
   targetingSkill: SkillDef | null;
   targetingThrowableId: string | null;
+  mpConnected?: boolean;
+  mpSelfId?: string | null;
+  mpOnlineCount?: number;
+  mpParty?: MultiplayerPartyState | null;
+  mpIncomingInvites?: MultiplayerInvite[];
+  onRespondPartyInvite?: (partyId: string, accept: boolean) => void;
   onToggleMute: () => void;
   onSave: () => void;
   onOpenModal: (m: ActiveModal) => void;
@@ -103,6 +121,12 @@ export const HUD: React.FC<HUDProps> = ({
   levelUpBanner,
   targetingSkill,
   targetingThrowableId,
+  mpConnected = false,
+  mpSelfId = null,
+  mpOnlineCount = 1,
+  mpParty = null,
+  mpIncomingInvites = [],
+  onRespondPartyInvite,
   onToggleMute,
   onSave,
   onOpenModal,
@@ -124,7 +148,46 @@ export const HUD: React.FC<HUDProps> = ({
   const [quickEditMode, setQuickEditMode] = useState<boolean>(false);
   const [pickerSlotIdx, setPickerSlotIdx] = useState<number | null>(null);
   const [dragSlotIdx, setDragSlotIdx] = useState<number | null>(null);
+  const [worldEventOpen, setWorldEventOpen] = useState<boolean>(false);
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
+
+  const activeWorldEvent = getActiveWorldEventDef(world.worldEvent?.id);
+  const secLeftToday = Math.max(
+    0,
+    86400 - (world.hour * 3600 + world.minute * 60 + (world.second || 0))
+  );
+  const eventResetH = Math.floor(secLeftToday / 3600);
+  const eventResetM = Math.floor((secLeftToday % 3600) / 60);
+  const eventResetLabel =
+    eventResetH > 0
+      ? `${eventResetH}h ${String(eventResetM).padStart(2, '0')}m`
+      : `${Math.max(1, eventResetM)}m`;
+
+  const renderWorldEventIcon = (className = 'w-3 h-3 shrink-0') => {
+    switch (activeWorldEvent.id) {
+      case 'dense_fog':
+        return <CloudFog className={className} style={{ color: activeWorldEvent.accentColor }} />;
+      case 'monster_frenzy':
+        return <Flame className={className} style={{ color: activeWorldEvent.accentColor }} />;
+      case 'blood_eclipse':
+        return <Moon className={className} style={{ color: activeWorldEvent.accentColor }} />;
+      case 'fortunes_bounty':
+        return <Coins className={className} style={{ color: activeWorldEvent.accentColor }} />;
+      case 'astral_surge':
+        return <Sparkles className={className} style={{ color: activeWorldEvent.accentColor }} />;
+      case 'gale_winds':
+        return <Wind className={className} style={{ color: activeWorldEvent.accentColor }} />;
+      case 'iron_tempest':
+        return <CloudRain className={className} style={{ color: activeWorldEvent.accentColor }} />;
+      case 'harvest_blessing':
+        return <Sprout className={className} style={{ color: activeWorldEvent.accentColor }} />;
+      case 'cursed_miasma':
+        return <Skull className={className} style={{ color: activeWorldEvent.accentColor }} />;
+      case 'solar_radiance':
+      default:
+        return <Sun className={className} style={{ color: activeWorldEvent.accentColor }} />;
+    }
+  };
 
   const region = world.regions[player.regionId];
   const job = JOBS[player.activeJob];
@@ -279,6 +342,20 @@ export const HUD: React.FC<HUDProps> = ({
           {/* Slim HP / MP / STM bars */}
           <div className="space-y-0.5 pt-0.5 border-t border-[#292017]">
             <SlimVitalBar label="HP" value={player.hp} max={player.maxHp} color="bg-red-600" textColor="text-red-200" />
+            {(() => {
+              const activeDots = player.statuses.filter(
+                (s) => s.type === 'poison' || s.type === 'burn' || s.type === 'bleed'
+              );
+              if (activeDots.length === 0) return null;
+              const totalDot = activeDots.reduce((sum, s) => sum + Math.max(2, s.power), 0);
+              const label = activeDots.map((s) => s.type.toUpperCase()).join(' + ');
+              return (
+                <div className="flex items-center justify-between px-1 py-px rounded bg-rose-950/80 border border-rose-500/70 text-[8.5px] font-mono-num text-rose-200 animate-pulse">
+                  <span className="font-bold truncate">! {label}</span>
+                  <span className="font-bold text-rose-300 shrink-0">-{totalDot}/1.5s</span>
+                </div>
+              );
+            })()}
             <SlimVitalBar label="MP" value={player.mp} max={player.maxMp} color="bg-blue-600" textColor="text-blue-200" />
             <SlimVitalBar label="ST" value={player.stamina} max={player.maxStamina} color="bg-emerald-600" textColor="text-emerald-200" />
           </div>
@@ -336,14 +413,14 @@ export const HUD: React.FC<HUDProps> = ({
             </span>
             <button
               onClick={() => onOpenModal('settings')}
-              title={`Auto-Potion Settings (HP: ${player.autoPotion?.hpEnabled ? `${player.autoPotion.hpThresholdPct}%` : 'OFF'} · MP: ${player.autoPotion?.mpEnabled ? `${player.autoPotion.mpThresholdPct}%` : 'OFF'})`}
+              title={`Auto-Potion Settings (HP: ${player.autoPotion?.hpEnabled ? `${player.autoPotion.hpThresholdPct}%` : 'OFF'} · MP: ${player.autoPotion?.mpEnabled ? `${player.autoPotion.mpThresholdPct}%` : 'OFF'} · Cure: ${player.autoPotion?.cureEnabled !== false ? 'ON' : 'OFF'})`}
               className={`px-1 py-px rounded border text-[8px] font-bold shrink-0 cursor-pointer transition-colors ${
-                player.autoPotion?.hpEnabled || player.autoPotion?.mpEnabled
+                player.autoPotion?.hpEnabled || player.autoPotion?.mpEnabled || player.autoPotion?.cureEnabled !== false
                   ? 'border-emerald-600/60 bg-emerald-950/50 text-emerald-300 hover:border-emerald-400'
                   : 'border-[#33271b] bg-[#16110c] text-[#7c6b54] hover:text-[#cbbba0]'
               }`}
             >
-              {player.autoPotion?.hpEnabled || player.autoPotion?.mpEnabled ? 'AUTO POT' : 'POT OFF'}
+              {player.autoPotion?.hpEnabled || player.autoPotion?.mpEnabled || player.autoPotion?.cureEnabled !== false ? 'AUTO POT' : 'POT OFF'}
             </button>
           </div>
 
@@ -424,24 +501,66 @@ export const HUD: React.FC<HUDProps> = ({
             </div>
           )}
 
-          {/* Compact Party Strip (only if allies exist) */}
-          {player.allies.length > 0 && (
-            <button
-              onClick={() => onOpenModal('quests')}
-              title="Manage party tactics or dismiss members"
-              className="w-full text-left pt-0.5 border-t border-[#292017] space-y-0.5 hover:bg-[#1d1711] rounded-sm transition-colors cursor-pointer"
-            >
-              {player.allies.map((al) => (
-                <div key={al.id} className="flex items-center justify-between text-[9px] text-[#d5c6ad]">
-                  <span className="truncate">{al.name}</span>
-                  <span className="font-mono-num text-sky-300 shrink-0">
-                    {al.hp}/{al.maxHp}
-                    {al.turnsRemaining !== undefined ? `·${Math.ceil(al.turnsRemaining)}s` : ''}
-                  </span>
-                </div>
-              ))}
-            </button>
-          )}
+          {/* Unified Mixed Party Strip (Online Human Players + Hired NPCs up to 3 total) */}
+          {(() => {
+            const humanMates = (mpParty?.members || []).filter((m) => m.id !== mpSelfId);
+            const onlinePlayerCount = Math.max(1, mpParty?.members.length || 1);
+            const maxActiveNpcSlots = Math.max(0, MAX_PARTY_TOTAL_MEMBERS - onlinePlayerCount);
+            let npcSlotIdx = 0;
+            if (humanMates.length === 0 && player.allies.length === 0) return null;
+            return (
+              <button
+                onClick={() => onOpenModal('party')}
+                title="Open Party & Online Players (P) — Mix up to 3 Players & NPCs"
+                className="w-full text-left pt-0.5 border-t border-[#292017] space-y-0.5 hover:bg-[#1d1711] rounded-sm transition-colors cursor-pointer"
+              >
+                {humanMates.map((m) => (
+                  <div key={m.id} className="flex items-center justify-between text-[9px] text-emerald-200 gap-1">
+                    <span className="truncate font-semibold">
+                      ★ {m.name}
+                      {m.regionId !== player.regionId && (
+                        <span className="text-[#8e7c64] font-normal"> · Away</span>
+                      )}
+                    </span>
+                    <span className={`font-mono-num shrink-0 ${m.hp <= 0 ? 'text-rose-400 font-bold' : 'text-emerald-300'}`}>
+                      {m.hp <= 0 ? 'KO' : `${m.hp}/${m.maxHp}`}
+                    </span>
+                  </div>
+                ))}
+                {player.allies.map((al) => {
+                  const isStandby =
+                    al.kind === 'party_npc' && npcSlotIdx++ >= maxActiveNpcSlots;
+                  return (
+                    <div
+                      key={al.id}
+                      className={`flex items-center justify-between text-[9px] ${
+                        isStandby ? 'text-[#7c6c56] opacity-70' : 'text-[#d5c6ad]'
+                      }`}
+                    >
+                      <span className={`truncate ${al.hp <= 0 ? 'text-rose-300/75 line-through' : ''}`}>
+                        {al.name}
+                      </span>
+                      <span
+                        className={`font-mono-num shrink-0 ${
+                          isStandby
+                            ? 'text-[#8e7c64]'
+                            : al.hp <= 0
+                              ? 'text-rose-400 font-bold'
+                              : 'text-sky-300'
+                        }`}
+                      >
+                        {isStandby
+                          ? 'Standby'
+                          : al.hp <= 0
+                            ? `KO ${Math.ceil(al.reviveTimer || 0)}s`
+                            : `${al.hp}/${al.maxHp}${al.turnsRemaining !== undefined ? `·${Math.ceil(al.turnsRemaining)}s` : ''}`}
+                      </span>
+                    </div>
+                  );
+                })}
+              </button>
+            );
+          })()}
         </div>
 
         {/* 2. Collapsible Left-Corner Hero Menu (Hide / Show) */}
@@ -519,6 +638,20 @@ export const HUD: React.FC<HUDProps> = ({
                 }
                 badgeColor={claimableQuests.length > 0 ? 'text-emerald-300' : 'text-amber-300'}
                 onClick={() => handleMenuNav('quests')}
+              />
+              <MenuDrawerBtn
+                icon={<Users className="w-3.5 h-3.5" />}
+                label="Party & Players"
+                hotkey="P"
+                badge={
+                  mpIncomingInvites.length > 0
+                    ? `${mpIncomingInvites.length}!`
+                    : mpOnlineCount > 1
+                      ? `${mpOnlineCount} on`
+                      : undefined
+                }
+                badgeColor={mpIncomingInvites.length > 0 ? 'text-amber-300' : 'text-emerald-300'}
+                onClick={() => handleMenuNav('party')}
               />
               <MenuDrawerBtn
                 icon={<Compass className="w-3.5 h-3.5" />}
@@ -875,6 +1008,32 @@ export const HUD: React.FC<HUDProps> = ({
               )}
             </div>
 
+            {/* Daily World Event Strip (clickable for full breakdown) */}
+            <button
+              onClick={() => setWorldEventOpen((v) => !v)}
+              title="View Daily World Event Effects (resets at Midnight)"
+              className="mt-1 pt-0.5 border-t border-[#2c2117] w-full flex items-center justify-center gap-1.5 text-[10px] hover:brightness-125 transition-all cursor-pointer"
+            >
+              {renderWorldEventIcon('w-3 h-3 shrink-0')}
+              <span
+                className="font-bold tracking-tight truncate"
+                style={{ color: activeWorldEvent.accentColor }}
+              >
+                {activeWorldEvent.name}
+              </span>
+              <span className="text-[#c8b99e] font-mono-num hidden sm:inline truncate">
+                · {activeWorldEvent.shortTag}
+              </span>
+              <span className="text-[#8e7c64] font-mono-num shrink-0">
+                ({eventResetLabel})
+              </span>
+              {worldEventOpen ? (
+                <ChevronUp className="w-3 h-3 text-[#9f8d74] shrink-0" />
+              ) : (
+                <ChevronDown className="w-3 h-3 text-[#9f8d74] shrink-0" />
+              )}
+            </button>
+
             {trackedQuest && (
               <button
                 onClick={() => onOpenModal('quests')}
@@ -906,6 +1065,155 @@ export const HUD: React.FC<HUDProps> = ({
             )}
           </div>
         )}
+
+        {/* World Event Detail Popover */}
+        {!targetingSkill && !targetingThrowableId && worldEventOpen && (
+          <div
+            className="pointer-events-auto mt-1.5 w-[316px] max-w-[92vw] bg-[#120e0b]/96 backdrop-blur-sm rounded-lg p-2.5 shadow-2xl text-left border"
+            style={{ borderColor: activeWorldEvent.badgeBorder }}
+          >
+            <div className="flex items-start justify-between gap-2 pb-1.5 border-b border-[#2e2318]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                {renderWorldEventIcon('w-4 h-4 shrink-0')}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span
+                      className="font-display font-bold text-xs"
+                      style={{ color: activeWorldEvent.accentColor }}
+                    >
+                      {activeWorldEvent.name}
+                    </span>
+                    <span
+                      className={`text-[8.5px] font-mono-num uppercase font-bold px-1.5 py-0.5 rounded ${
+                        activeWorldEvent.category === 'blessing'
+                          ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-700/60'
+                          : activeWorldEvent.category === 'omen'
+                            ? 'bg-rose-950/90 text-rose-300 border border-rose-700/70'
+                            : activeWorldEvent.category === 'hazard'
+                              ? 'bg-amber-950/90 text-amber-300 border border-amber-700/60'
+                              : 'bg-sky-950/90 text-sky-300 border border-sky-700/60'
+                      }`}
+                    >
+                      {activeWorldEvent.category}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={() => setWorldEventOpen(false)}
+                className="p-0.5 rounded text-[#9f8d74] hover:text-[#f7ebd4] hover:bg-[#261d15] cursor-pointer"
+                title="Close"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <p className="mt-1.5 text-[10.5px] leading-snug text-[#cbbba0]">
+              {activeWorldEvent.description}
+            </p>
+
+            <div className="mt-2 grid grid-cols-1 gap-1.5 text-[10px]">
+              <div className="bg-[#1b1510]/90 border border-[#32261a] rounded p-1.5">
+                <div className="text-[9px] uppercase tracking-wider font-bold text-[#9f8d74] mb-0.5">
+                  Player Effects
+                </div>
+                <div className="space-y-0.5">
+                  {activeWorldEvent.playerEffects.map((eff, idx) => (
+                    <div
+                      key={idx}
+                      className={`flex items-center gap-1.5 font-medium ${
+                        eff.tone === 'buff' ? 'text-emerald-300' : 'text-rose-300'
+                      }`}
+                    >
+                      <span className="font-mono-num font-bold">
+                        {eff.tone === 'buff' ? '▲' : '▼'}
+                      </span>
+                      <span>{eff.text}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-[#1b1510]/90 border border-[#32261a] rounded p-1.5">
+                <div className="text-[9px] uppercase tracking-wider font-bold text-[#9f8d74] mb-0.5">
+                  Monster & World Shifts
+                </div>
+                <div className="space-y-0.5">
+                  {activeWorldEvent.monsterEffects.map((eff, idx) => (
+                    <div
+                      key={idx}
+                      className={`flex items-center gap-1.5 font-medium ${
+                        eff.tone === 'danger' ? 'text-amber-300' : 'text-slate-300'
+                      }`}
+                    >
+                      <span className="font-mono-num font-bold">•</span>
+                      <span>{eff.text}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-[#1e170e]/95 border border-amber-700/40 rounded p-1.5">
+                <div className="text-[9px] uppercase tracking-wider font-bold text-amber-300/90 mb-1">
+                  World Rewards
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {activeWorldEvent.rewardEffects.map((rw, idx) => (
+                    <span
+                      key={idx}
+                      className="px-1.5 py-0.5 rounded bg-amber-950/75 border border-amber-600/45 text-amber-200 font-mono-num font-semibold text-[9.5px]"
+                    >
+                      {rw}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-2 pt-1.5 border-t border-[#2c2117] flex items-center justify-between text-[9.5px] font-mono-num text-[#9f8d74]">
+              <span>Day {world.day} Active Event</span>
+              <span className="text-amber-300/90">
+                Resets Day {world.day + 1} · {eventResetLabel}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Incoming Multiplayer Party Invite Banner */}
+        {mpIncomingInvites.length > 0 && (
+          <div className="pointer-events-auto mt-1.5 w-[300px] max-w-[92vw] bg-[#0e1b16]/95 border border-emerald-500/70 rounded-lg px-2.5 py-2 shadow-xl text-left">
+            {mpIncomingInvites.slice(0, 1).map((inv) => (
+              <div key={inv.partyId} className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <span className="font-bold text-emerald-300 flex items-center gap-1">
+                    <Users className="w-3.5 h-3.5" />
+                    Party Invite
+                  </span>
+                  <span className="font-mono-num text-[9.5px] text-emerald-200/80">
+                    {inv.memberCount}/{MAX_PARTY_TOTAL_MEMBERS} Players
+                  </span>
+                </div>
+                <div className="text-[10.5px] text-[#f3e6cf]">
+                  <strong>{inv.fromName}</strong> (Lv.{inv.fromLevel} {JOBS[inv.fromJobId]?.name || inv.fromJobId}) invited you to join their party!
+                </div>
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <button
+                    onClick={() => onRespondPartyInvite?.(inv.partyId, true)}
+                    className="flex-1 py-1 px-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Check className="w-3 h-3" /> Accept
+                  </button>
+                  <button
+                    onClick={() => onRespondPartyInvite?.(inv.partyId, false)}
+                    className="px-2.5 py-1 rounded bg-[#2a1f16] hover:bg-[#3a2a1e] border border-[#54402b] text-[#d6c5ab] font-semibold text-[10px] cursor-pointer"
+                  >
+                    Decline
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* === RIGHT RAIL: Consolidated Gold + Tools + Minimap + Minimizable Action Log === */}
@@ -916,6 +1224,25 @@ export const HUD: React.FC<HUDProps> = ({
             <Coins className="w-3.5 h-3.5 text-amber-400" />
             <span>{player.gold}G</span>
           </div>
+          <span className="w-px h-3.5 bg-[#3a2d1f]" />
+          <button
+            onClick={() => onOpenModal('party')}
+            title={`Party & Online Players (P) — ${mpConnected ? `${mpOnlineCount} online` : 'Connecting...'}`}
+            className={`flex items-center gap-1 px-1.5 py-0.5 rounded font-mono-num text-[10px] font-bold transition-colors cursor-pointer ${
+              mpIncomingInvites.length > 0
+                ? 'bg-amber-500/25 text-amber-300 border border-amber-500/60 animate-pulse'
+                : mpParty && mpParty.members.length > 1
+                  ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-600/50 hover:bg-emerald-900/70'
+                  : 'text-[#cbbba0] hover:bg-[#261d15] hover:text-sky-300'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>
+              {mpParty && mpParty.members.length > 1
+                ? `${mpParty.members.length}/${MAX_PARTY_TOTAL_MEMBERS}`
+                : mpOnlineCount}
+            </span>
+          </button>
           <span className="w-px h-3.5 bg-[#3a2d1f]" />
           <button
             onClick={onSave}
@@ -1222,16 +1549,21 @@ export const HUD: React.FC<HUDProps> = ({
             const eff = getEffectiveSkill(sk, Math.max(1, skLv), player);
             const cd = player.cooldowns[sk.id] || 0;
             const onCd = cd > 0.05;
+            const animLock = player.skillAnimLock || 0;
+            const animLockMax = Math.max(0.5, player.skillAnimLockMax || 0.7);
+            const onAnimLock = !onCd && animLock > 0.03;
+            const animLockPct = Math.max(0, Math.min(100, (animLock / animLockMax) * 100));
+            const animSpec = resolveSkillAnimationSpec(sk);
             const lowRes = player.mp < eff.mpCost || player.stamina < eff.staminaCost;
-            const disabled = onCd || lowRes;
+            const disabled = onCd || onAnimLock || lowRes;
             return (
               <button
                 key={sk.id}
                 onClick={() => onSelectSkill(sk)}
-                title={`[${keyLbl}] ${sk.name} (Lv.${skLv}) — ${eff.mpCost > 0 ? `${eff.mpCost} MP ` : ''}${eff.staminaCost > 0 ? `${eff.staminaCost} STM ` : ''}· ${sk.description}`}
+                title={`[${keyLbl}] ${sk.name} (Lv.${skLv}) — ${eff.mpCost > 0 ? `${eff.mpCost} MP ` : ''}${eff.staminaCost > 0 ? `${eff.staminaCost} STM ` : ''}· Anim ${animSpec.animLockSec.toFixed(2)}s · ${sk.description}`}
                 className={`relative w-11 h-9 rounded border flex flex-col items-center justify-center px-0.5 transition-colors cursor-pointer overflow-hidden ${
                   disabled
-                    ? 'bg-[#120e0b] border-[#2e241b] opacity-60'
+                    ? 'bg-[#120e0b] border-[#2e241b] opacity-70'
                     : 'bg-[#1c1611] border-[#4d3b27] hover:border-[#d4a24c] hover:bg-[#2a2016]'
                 }`}
               >
@@ -1251,6 +1583,17 @@ export const HUD: React.FC<HUDProps> = ({
                 {onCd && (
                   <div className="absolute inset-0 bg-black/72 flex items-center justify-center font-mono-num text-[10px] font-bold text-amber-300">
                     {cd.toFixed(1)}s
+                  </div>
+                )}
+                {onAnimLock && (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div
+                      className="absolute bottom-0 left-0 right-0 bg-sky-950/75 border-t border-sky-300/75 transition-[height] duration-75"
+                      style={{ height: `${animLockPct}%` }}
+                    />
+                    <span className="relative z-10 font-mono-num text-[9px] font-bold text-sky-200 drop-shadow">
+                      {animLock.toFixed(1)}s
+                    </span>
                   </div>
                 )}
               </button>

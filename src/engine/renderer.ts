@@ -1,23 +1,27 @@
 import {
   FloatingText,
+  NpcEntity,
   PlayerState,
   RegionState,
+  RemotePlayerState,
   SkillDef,
   TileType,
   VisualEffect,
   WorldState,
 } from '../types/game';
-import { getPlayerHeroSpriteKey, getSpriteCanvas } from './sprites';
+import { getAnimatedSpriteCanvas, getPlayerHeroSpriteKey, getSpriteCanvas } from './sprites';
 import {
   canFitItemInInventory,
   formatCountdownMmSs,
+  getChestRespawnRemainingLabel,
   getResourceChargeStatus,
   hasPassive,
   hasStatus,
 } from './gameLogic';
 import { ITEM_TEMPLATES, RARITY_CONFIG } from '../data/items';
 import { GROUND_LOOT_DESPAWN_MS, isOreNodeKind } from '../data/balanceConfig';
-import { computeIdleTransform, drawIdleQuirkVfx } from './idleAnim';
+import { getActiveWorldEventDef } from '../data/worldEvents';
+import { computeIdleTransform, drawIdleQuirkVfx, selectSpriteAnimPose } from './idleAnim';
 import type {
   HazardElement,
   RealtimeDashAfterimage,
@@ -25,6 +29,12 @@ import type {
   RealtimeProjectile,
   RealtimeSlashArc,
 } from './realtimeEngine';
+import {
+  ActiveHeroSkillAnim,
+  RealtimeSkillEffect,
+  computeHeroSkillMotionTransform,
+  renderRealtimeSkillEffects,
+} from './skillAnimations';
 
 export const TILE_W = 54;
 export const TILE_H = 38;
@@ -62,6 +72,24 @@ export interface GatheringAnimState {
   durationMs: number;
 }
 
+export interface EntityWalkAnimState {
+  lastX: number;
+  lastY: number;
+  regionId: string;
+  walkCycle: number;
+  moveHold: number;
+  facing: 'left' | 'right';
+  lastStepIndex: number;
+}
+
+export interface NpcProximityBubbleState {
+  npcId: string;
+  regionId: string;
+  text: string;
+  openedAt: number;
+  closingAt: number | null;
+}
+
 export interface RenderContextState {
   cameraX: number;
   cameraY: number;
@@ -82,8 +110,13 @@ export interface RenderContextState {
   targetingThrowable: { templateId: string; range: number; aoeRadius: number; color: string } | null;
   rtProjectiles: RealtimeProjectile[];
   rtSlashArcs: RealtimeSlashArc[];
+  rtSkillEffects: RealtimeSkillEffect[];
+  activeSkillAnim: ActiveHeroSkillAnim | null;
   rtHazardZones: RealtimeHazardZone[];
   rtDashAfterimages: RealtimeDashAfterimage[];
+  entityAnimStates: Record<string, EntityWalkAnimState>;
+  npcBubbleState: NpcProximityBubbleState | null;
+  npcGreetCounters: Record<string, number>;
 }
 
 export function createRenderState(): RenderContextState {
@@ -107,9 +140,237 @@ export function createRenderState(): RenderContextState {
     targetingThrowable: null,
     rtProjectiles: [],
     rtSlashArcs: [],
+    rtSkillEffects: [],
+    activeSkillAnim: null,
     rtHazardZones: [],
     rtDashAfterimages: [],
+    entityAnimStates: {},
+    npcBubbleState: null,
+    npcGreetCounters: {},
   };
+}
+
+function updateEntityWalkAnim(
+  rc: RenderContextState,
+  entityKey: string,
+  x: number,
+  y: number,
+  dt: number,
+  region: RegionState,
+  defaultFacing: 'left' | 'right' = 'right',
+  spawnFootDust = true
+): { isMoving: boolean; walkCycle: number; facing: 'left' | 'right' } {
+  let rec = rc.entityAnimStates[entityKey];
+  if (!rec || rec.regionId !== region.id) {
+    rec = {
+      lastX: x,
+      lastY: y,
+      regionId: region.id,
+      walkCycle: 0,
+      moveHold: 0,
+      facing: defaultFacing,
+      lastStepIndex: 0,
+    };
+    rc.entityAnimStates[entityKey] = rec;
+    return { isMoving: false, walkCycle: 0, facing: rec.facing };
+  }
+
+  const dx = x - rec.lastX;
+  const dy = y - rec.lastY;
+  const dist = Math.hypot(dx, dy);
+  rec.lastX = x;
+  rec.lastY = y;
+
+  if (dist > 0.0025 && dist < 1.8) {
+    rec.walkCycle += dist * 0.46;
+    rec.moveHold = 0.095;
+    if (Math.abs(dx) > 0.002) {
+      rec.facing = dx < 0 ? 'left' : 'right';
+    }
+    const stepIdx = Math.floor(rec.walkCycle * 2);
+    if (spawnFootDust && stepIdx !== rec.lastStepIndex && rc.particles.length < 180) {
+      rec.lastStepIndex = stepIdx;
+      const tile = region.tiles[Math.floor(y + 0.5)]?.[Math.floor(x + 0.5)];
+      const inWater = tile === 'water' || tile === 'swamp_water';
+      const footX = x * TILE_W + TILE_W / 2 + (stepIdx % 2 === 0 ? -5 : 5);
+      const footY = y * TILE_H + TILE_H - 6;
+      for (let i = 0; i < 2; i++) {
+        rc.particles.push({
+          x: footX + (Math.random() - 0.5) * 6,
+          y: footY + (Math.random() - 0.5) * 3,
+          vx: -Math.sign(dx || 0) * (10 + Math.random() * 12) + (Math.random() - 0.5) * 14,
+          vy: -(12 + Math.random() * 14),
+          size: inWater ? 2.6 : 2.3,
+          life: 0,
+          maxLife: inWater ? 0.34 : 0.28,
+          color: inWater
+            ? tile === 'swamp_water'
+              ? 'rgba(134, 239, 172, 0.72)'
+              : 'rgba(186, 230, 253, 0.8)'
+            : 'rgba(214, 198, 172, 0.55)',
+        });
+      }
+    }
+  } else if (rec.moveHold > 0) {
+    rec.moveHold = Math.max(0, rec.moveHold - dt);
+    if (rec.moveHold <= 0) {
+      rec.walkCycle = 0;
+      rec.lastStepIndex = 0;
+    }
+  }
+
+  return {
+    isMoving: rec.moveHold > 0,
+    walkCycle: rec.walkCycle,
+    facing: rec.facing,
+  };
+}
+
+function getNpcProximityGreeting(npc: NpcEntity, player: PlayerState, counter: number): string {
+  const hpLow = player.hp < player.maxHp * 0.7;
+  const partyFull = player.allies.filter((a) => a.kind === 'party_npc').length >= 3;
+
+  if (npc.id === 'adv_alden') {
+    const lines = partyFull
+      ? [
+          'Your squad looks ready for anything! Stay sharp out there.',
+          'Back from the meadows? Keeping that shield arm strong?',
+        ]
+      : [
+          'Heading into battle? Need a shield on your frontline?',
+          'Got room in your party for a paladin?',
+          'Slimes and raiders ahead — want me watching your flank?',
+        ];
+    return lines[counter % lines.length];
+  }
+  if (npc.id === 'adv_sera') {
+    const lines = partyFull
+      ? [
+          'Good hunting out there, traveler! Watch the treeline.',
+          'Fine bow weather today. Need any scouting tips?',
+        ]
+      : [
+          'Hunting monsters ahead? Want an archer covering your back?',
+          'Need keen eyes and sharp arrows on your next run?',
+          'Venturing into Shadowed Woods? Shall I tag along?',
+        ];
+    return lines[counter % lines.length];
+  }
+  if (npc.id === 'adv_mira') {
+    const lines = partyFull
+      ? [
+          'May dawnlight watch over your party, adventurer!',
+          'Feeling weary? Be sure to keep cure potions handy.',
+        ]
+      : [
+          'Wounded in the wilds? Shall I travel with you and heal?',
+          'Need dawnlight’s blessing on your next expedition?',
+          'Heading into cursed ruins? Want a cleric at your side?',
+        ];
+    return lines[counter % lines.length];
+  }
+  if (npc.id === 'adv_corin') {
+    const lines = [
+      'Braving the coast? Need a quick blade at your side?',
+      'Got room in your crew for a sharp-eyed swashbuckler?',
+    ];
+    return lines[counter % lines.length];
+  }
+
+  switch (npc.role) {
+    case 'innkeeper': {
+      const lines = hpLow
+        ? [
+            'You look battered! Care to rest and recover your strength?',
+            'Rough fight out there? Shall I prepare a warm bed?',
+          ]
+        : [
+            'Weary from the road? Care to rest for the night?',
+            'Need a warm bed and hot soup before heading out?',
+            'Welcome back! Want to restore your HP and stamina?',
+          ];
+      return lines[counter % lines.length];
+    }
+    case 'guild_master': {
+      const lines = [
+        'Ready to switch jobs or test your mettle in a Trial?',
+        'Seeking a new combat discipline today, adventurer?',
+        'Have you trained enough for the next Guild rank?',
+      ];
+      return lines[counter % lines.length];
+    }
+    case 'blacksmith': {
+      const lines = [
+        'Blade feeling dull? Want me to forge or enchant it?',
+        'Got spare ore or runestones to temper your gear?',
+        'Need stronger steel before diving into a dungeon?',
+      ];
+      return lines[counter % lines.length];
+    }
+    case 'merchant': {
+      const lines = [
+        'Low on potions or antidotes? What can I pack for you?',
+        'Stocking up on bread, water, and elixirs for the road?',
+        'Need remedies before venturing into poisoned swamps?',
+      ];
+      return lines[counter % lines.length];
+    }
+    case 'equip_merchant': {
+      const lines = [
+        'Need a sharper weapon or a new sub-weapon, friend?',
+        'Looking to upgrade your armor set today?',
+        'Care to browse fresh blades from my armory stall?',
+      ];
+      return lines[counter % lines.length];
+    }
+    case 'mercenary_guild': {
+      const lines = [
+        'Looking for loyal steel to watch your back out there?',
+        'Want to hire or upgrade a mercenary for your party?',
+        'Facing a boss solo? Need seasoned backup?',
+      ];
+      return lines[counter % lines.length];
+    }
+    case 'tavern_keeper': {
+      const lines = [
+        'Hungry or parched, friend? Care for a warm roast?',
+        'Pull up a stool! Want spiced ale or traveler’s stew?',
+        'Heard any wild rumors from the dungeons lately?',
+      ];
+      return lines[counter % lines.length];
+    }
+    case 'adventurer': {
+      const lines = [
+        'Heading out on a hunt? Need another blade in your party?',
+        'Good day, traveler! Where are you venturing next?',
+      ];
+      return lines[counter % lines.length];
+    }
+    default: {
+      const lines = [
+        'Well met, traveler! Is there something I can help with?',
+        'Good day, adventurer! Care to chat for a moment?',
+      ];
+      return lines[counter % lines.length];
+    }
+  }
+}
+
+function wrapBubbleText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  const words = text.split(' ');
+  const lines: string[] = [];
+  let cur = '';
+  for (const w of words) {
+    const test = cur ? `${cur} ${w}` : w;
+    if (ctx.measureText(test).width <= maxWidth) {
+      cur = test;
+    } else {
+      if (cur) lines.push(cur);
+      cur = w;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines.slice(0, 2);
 }
 
 export function screenToWorldPos(
@@ -357,6 +618,12 @@ function getLightingParams(hour: number, biome: RegionState['biome'], hasNightVi
   return { overlay: `rgba(11, 15, 36, ${darkness})`, lightStrength: 0.95, shadowSkew: 0.1 };
 }
 
+export interface MultiplayerRenderView {
+  remotePlayers: RemotePlayerState[];
+  partyMemberIds: Set<string>;
+  maxActivePartyNpcs: number;
+}
+
 export function renderHD2DWorld(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -366,7 +633,8 @@ export function renderHD2DWorld(
   rc: RenderContextState,
   time: number,
   dt: number,
-  isTitleBackdrop = false
+  isTitleBackdrop = false,
+  multiplayerView?: MultiplayerRenderView
 ) {
   const region = world.regions[player.regionId];
   ctx.imageSmoothingEnabled = false;
@@ -905,15 +1173,93 @@ export function renderHD2DWorld(
           ctx.font = 'bold 10px "JetBrains Mono", monospace';
           ctx.textAlign = 'center';
           ctx.fillText(c.tier === 'ancient' ? 'ANCIENT' : 'LOCKED', px + TILE_W / 2, py - 4);
+        } else if (c.opened && !isTitleBackdrop && Math.hypot(c.x - pVisX, c.y - pVisY) <= 3.8) {
+          const remLabel = getChestRespawnRemainingLabel(c, world);
+          if (remLabel) {
+            const tag = c.isBossReward ? `BOSS ${remLabel}` : `⏳ ${remLabel}`;
+            ctx.font = '700 8.5px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            const tw = ctx.measureText(tag).width + 8;
+            ctx.fillStyle = 'rgba(12, 10, 8, 0.84)';
+            ctx.fillRect(px + TILE_W / 2 - tw / 2, py - 15, tw, 13);
+            ctx.fillStyle = c.isBossReward ? '#fde047' : '#cbd5e1';
+            ctx.fillText(tag, px + TILE_W / 2, py - 5.5);
+          }
         }
       },
     });
   });
 
-  // NPCs
+  // Update Town NPC Proximity Speech Bubble State (auto-triggers when approaching, no Space needed!)
+  const bubbleNow = performance.now();
+  let activeProximityNpcId: string | null = null;
+  if (!isTitleBackdrop && !focus) {
+    const livingNpcs = region.npcs.filter(
+      (n) =>
+        n.role !== 'quest_board' &&
+        n.role !== 'storage' &&
+        n.role !== 'training_dummy'
+    );
+    let bestNpc: NpcEntity | null = null;
+    let bestDist = Infinity;
+    for (const n of livingNpcs) {
+      const d = Math.hypot(n.x - pVisX, n.y - pVisY);
+      if (d < bestDist) {
+        bestDist = d;
+        bestNpc = n;
+      }
+    }
+
+    const curBubble = rc.npcBubbleState;
+    if (bestNpc && bestDist <= 2.75) {
+      const shouldSwitch =
+        !curBubble ||
+        curBubble.regionId !== region.id ||
+        curBubble.closingAt !== null ||
+        (curBubble.npcId !== bestNpc.id && bestDist < 2.2);
+      if (shouldSwitch) {
+        const prevCount = rc.npcGreetCounters[bestNpc.id] || 0;
+        rc.npcGreetCounters[bestNpc.id] = prevCount + 1;
+        rc.npcBubbleState = {
+          npcId: bestNpc.id,
+          regionId: region.id,
+          text: getNpcProximityGreeting(bestNpc, player, prevCount),
+          openedAt: bubbleNow,
+          closingAt: null,
+        };
+      }
+      activeProximityNpcId = rc.npcBubbleState?.npcId || null;
+    } else if (curBubble) {
+      const curTarget = livingNpcs.find((n) => n.id === curBubble.npcId);
+      const curDist = curTarget ? Math.hypot(curTarget.x - pVisX, curTarget.y - pVisY) : 99;
+      if (curBubble.regionId !== region.id || !curTarget || curDist > 3.35) {
+        if (curBubble.closingAt === null) {
+          curBubble.closingAt = bubbleNow;
+        } else if (bubbleNow - curBubble.closingAt > 240) {
+          rc.npcBubbleState = null;
+        }
+      } else if (curBubble.closingAt === null) {
+        activeProximityNpcId = curBubble.npcId;
+      }
+    }
+  } else {
+    rc.npcBubbleState = null;
+  }
+
+  // NPCs (Grounded multi-frame idle breathing, blinking, friendly wave & real walking animation!)
   region.npcs.forEach((npc, npcIdx) => {
     const isHighlighted = !isTitleBackdrop && rc.cameraFocus?.highlightNpcId === npc.id;
-    if (!isTitleBackdrop && !isHighlighted && !region.explored[npc.y]?.[npc.x]) return;
+    const ntx = Math.max(0, Math.min(region.width - 1, Math.floor(npc.x + 0.5)));
+    const nty = Math.max(0, Math.min(region.height - 1, Math.floor(npc.y + 0.5)));
+    if (!isTitleBackdrop && !isHighlighted && !region.explored[nty]?.[ntx]) return;
+    const isProp =
+      npc.role === 'quest_board' ||
+      npc.role === 'storage' ||
+      npc.role === 'training_dummy';
+    const npcAnim = isProp
+      ? { isMoving: false, walkCycle: 0, facing: 'right' as const }
+      : updateEntityWalkAnim(rc, `npc_${npc.id}`, npc.x, npc.y, dt, region, npcIdx % 2 === 0 ? 'right' : 'left', true);
+
     queue.push({
       sortY: npc.y + 0.65,
       draw: () => {
@@ -921,13 +1267,23 @@ export function renderHD2DWorld(
         const py = npc.y * TILE_H;
         const cx = px + TILE_W / 2;
         const footY = py + TILE_H - 5;
-        const isProp =
-          npc.role === 'quest_board' ||
-          npc.role === 'storage' ||
-          npc.role === 'training_dummy';
+        const distToPlayer = Math.hypot(npc.x - pVisX, npc.y - pVisY);
+        const isGreetingPlayer =
+          !isProp &&
+          !isTitleBackdrop &&
+          rc.npcBubbleState?.npcId === npc.id &&
+          rc.npcBubbleState.closingAt === null;
+        const waveActive = isGreetingPlayer && bubbleNow - (rc.npcBubbleState?.openedAt || 0) < 1100;
+
+        // Turn politely toward the player when they approach!
+        let facingSign: 1 | -1 = npcAnim.facing === 'left' ? -1 : 1;
+        if (!isProp && !isTitleBackdrop && !npcAnim.isMoving && distToPlayer <= 3.1) {
+          facingSign = pVisX < npc.x ? -1 : 1;
+        }
+
         const idle = isProp
           ? { offsetX: 0, offsetY: 0, tiltRad: 0, scaleX: 1, scaleY: 1, shadowScaleX: 1 }
-          : computeIdleTransform('npc', npc.spriteKey, time, npcIdx * 7 + npc.x * 3 + npc.y);
+          : computeIdleTransform('npc', npc.spriteKey, time, npcIdx * 7 + 13);
 
         // Golden spotlight beam & pulsing ring during Town NPC Showcase cutscene
         if (isHighlighted) {
@@ -954,12 +1310,20 @@ export function renderHD2DWorld(
           ctx.restore();
         }
 
+        const npcPose = isProp
+          ? 'idle0'
+          : selectSpriteAnimPose(npcAnim.isMoving, npcAnim.walkCycle, time, npcIdx * 7 + 13, {
+              greetingWave: waveActive,
+            });
+        const stepShadowMult =
+          npcPose === 'walk2' || npcPose === 'walk4' ? 0.92 : npcPose === 'walk1' || npcPose === 'walk3' ? 1.05 : 1;
+
         ctx.fillStyle = 'rgba(0,0,0,0.36)';
         ctx.beginPath();
-        ctx.ellipse(cx, footY, (isProp ? 18 : 14) * idle.shadowScaleX, 6, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, footY, (isProp ? 18 : 14) * idle.shadowScaleX * stepShadowMult, 6, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        const sp = getSpriteCanvas(npc.spriteKey);
+        const sp = isProp ? getSpriteCanvas(npc.spriteKey) : getAnimatedSpriteCanvas(npc.spriteKey, npcPose);
         const w = isProp ? 44 : 40;
         const h = 44;
         ctx.save();
@@ -967,10 +1331,13 @@ export function renderHD2DWorld(
           ctx.filter = 'brightness(1.22)';
         }
         ctx.translate(cx + idle.offsetX * w, footY + idle.offsetY * h);
-        ctx.rotate(idle.tiltRad);
-        ctx.scale(idle.scaleX, idle.scaleY);
+        ctx.rotate(npcAnim.isMoving ? 0 : idle.tiltRad);
+        ctx.scale((isProp ? 1 : facingSign) * idle.scaleX, idle.scaleY);
         ctx.drawImage(sp, -w / 2, -h, w, h);
         ctx.restore();
+
+        // Hide the small static name pill while the full interactive speech bubble is displayed for this NPC
+        if (activeProximityNpcId === npc.id) return;
 
         // Clean label above NPC / Facility
         ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
@@ -1013,9 +1380,22 @@ export function renderHD2DWorld(
     });
   });
 
-  // Party Allies & Summoned Skeletons
+  // Party Allies & Summoned Skeletons (True multi-frame walk cycle, facing & grounded idle!)
   if (!isTitleBackdrop) {
-    player.allies.forEach((al, alIdx) => {
+    const maxNpcSlots = multiplayerView?.maxActivePartyNpcs ?? 2;
+    let drawnNpcSlots = 0;
+    const visibleAllies = player.allies.filter((a) => {
+      if (a.kind !== 'party_npc') return true;
+      if (drawnNpcSlots < maxNpcSlots) {
+        drawnNpcSlots += 1;
+        return true;
+      }
+      return false;
+    });
+    visibleAllies.forEach((al, alIdx) => {
+      if (al.hitFlash > 0) al.hitFlash = Math.max(0, al.hitFlash - dt * 5);
+      const isDowned = al.hp <= 0;
+      const alAnim = updateEntityWalkAnim(rc, `ally_${al.id}`, al.x, al.y, dt, region, player.facing, !isDowned);
       queue.push({
         sortY: al.y + 0.68,
         draw: () => {
@@ -1023,32 +1403,150 @@ export function renderHD2DWorld(
           const py = al.y * TILE_H;
           const cx = px + TILE_W / 2;
           const footY = py + TILE_H - 5;
-          const idle = computeIdleTransform('ally', al.spriteKey, time, alIdx * 13 + 19);
+          const idle = computeIdleTransform('ally', al.spriteKey, time, alIdx * 13 + 19, { dead: isDowned });
+          const alPose = selectSpriteAnimPose(alAnim.isMoving && !isDowned, alAnim.walkCycle, time, alIdx * 13 + 19, {
+            dead: isDowned,
+          });
+          const alFacingSign: 1 | -1 = alAnim.facing === 'left' ? -1 : 1;
+          const stepShadowMult =
+            alPose === 'walk2' || alPose === 'walk4' ? 0.92 : alPose === 'walk1' || alPose === 'walk3' ? 1.05 : 1;
 
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+          ctx.fillStyle = isDowned ? 'rgba(244, 63, 94, 0.25)' : 'rgba(56, 189, 248, 0.25)';
           ctx.beginPath();
-          ctx.ellipse(cx, footY, 16 * idle.shadowScaleX, 7, 0, 0, Math.PI * 2);
+          ctx.ellipse(cx, footY, 15 * idle.shadowScaleX * stepShadowMult, 6.5, 0, 0, Math.PI * 2);
           ctx.fill();
 
-          const sp = getSpriteCanvas(al.spriteKey);
+          const sp = getAnimatedSpriteCanvas(al.spriteKey, alPose);
           const w = 40;
           const h = 44;
-          const drawCx = cx + idle.offsetX * w;
-          const drawFootY = footY + idle.offsetY * h;
+          const drawCx = cx + (isDowned || alAnim.isMoving ? 0 : idle.offsetX * w);
+          const drawFootY = footY + (isDowned ? 4 : idle.offsetY * h);
           ctx.save();
+          if (isDowned) ctx.globalAlpha = 0.45;
+          if (al.hitFlash > 0.1) ctx.filter = 'brightness(2.2)';
           ctx.translate(drawCx, drawFootY);
-          ctx.rotate(idle.tiltRad);
-          ctx.scale(idle.scaleX, idle.scaleY);
+          ctx.rotate(isDowned ? -0.45 : alAnim.isMoving ? 0 : idle.tiltRad * alFacingSign);
+          ctx.scale(alFacingSign * idle.scaleX, idle.scaleY);
           ctx.drawImage(sp, -w / 2, -h, w, h);
           ctx.restore();
-          drawIdleQuirkVfx(ctx, idle, drawCx, drawFootY, w, h, 1);
+          if (!isDowned && !alAnim.isMoving) {
+            drawIdleQuirkVfx(ctx, idle, drawCx, drawFootY, w, h, alFacingSign);
+          }
 
-          // Mini HP bar
-          const pct = Math.max(0, al.hp / al.maxHp);
+          // Mini HP bar or KO recovery badge (+ subtle town name badge when strolling in safe zone)
+          if (isDowned) {
+            ctx.font = '800 9px "Plus Jakarta Sans", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = '#fda4af';
+            ctx.fillText(`KO ${Math.ceil(al.reviveTimer || 0)}s`, cx, py - 8);
+          } else {
+            if (region.isSafeZone && al.kind === 'party_npc') {
+              ctx.font = '600 9.5px "Plus Jakarta Sans", sans-serif';
+              ctx.textAlign = 'center';
+              const shortName = al.name.split(' ')[0];
+              const nw = ctx.measureText(shortName).width + 8;
+              ctx.fillStyle = 'rgba(12, 24, 38, 0.78)';
+              ctx.fillRect(cx - nw / 2, py - 28, nw, 13);
+              ctx.fillStyle = '#7dd3fc';
+              ctx.fillText(shortName, cx, py - 18.5);
+            }
+            const pct = Math.max(0, al.hp / al.maxHp);
+            ctx.fillStyle = '#09090b';
+            ctx.fillRect(px + 9, py - 14, 36, 4);
+            ctx.fillStyle = pct < 0.35 ? '#fb7185' : '#38bdf8';
+            ctx.fillRect(px + 9, py - 14, 36 * pct, 4);
+          }
+        },
+      });
+    });
+
+    // Live Multiplayer Remote Players in the same region!
+    const remoteList = multiplayerView?.remotePlayers || [];
+    const partySet = multiplayerView?.partyMemberIds;
+    remoteList.forEach((rp, rpIdx) => {
+      if (rp.regionId !== region.id) return;
+      const isMate = !!partySet?.has(rp.id);
+      const isDowned = rp.hp <= 0;
+      const rpAnim = updateEntityWalkAnim(
+        rc,
+        `remote_${rp.id}`,
+        rp.renderX,
+        rp.renderY,
+        dt,
+        region,
+        rp.facing,
+        !isDowned
+      );
+      const rpSpriteKey =
+        rp.jobTier >= 3
+          ? `job_${rp.jobId}__t3_fbbf24`
+          : rp.jobTier === 2
+          ? `job_${rp.jobId}__t2_f59e0b`
+          : `job_${rp.jobId}`;
+      queue.push({
+        sortY: rp.renderY + 0.72,
+        draw: () => {
+          const px = rp.renderX * TILE_W;
+          const py = rp.renderY * TILE_H;
+          const cx = px + TILE_W / 2;
+          const footY = py + TILE_H - 5;
+          const moving = (rpAnim.isMoving || rp.isMoving) && !isDowned;
+          const idle = computeIdleTransform('job', rpSpriteKey, time, rpIdx * 23 + 41, { dead: isDowned });
+          const pose = selectSpriteAnimPose(moving, rpAnim.walkCycle, time, rpIdx * 23 + 41, { dead: isDowned });
+          const faceSign: 1 | -1 = (rpAnim.isMoving ? rpAnim.facing : rp.facing) === 'left' ? -1 : 1;
+          const stepShadowMult =
+            pose === 'walk2' || pose === 'walk4' ? 0.92 : pose === 'walk1' || pose === 'walk3' ? 1.06 : 1;
+
+          // Distinct ground aura ring (emerald for human party teammate, sky-blue for nearby adventurer)
+          ctx.fillStyle = isMate ? 'rgba(16, 185, 129, 0.28)' : 'rgba(56, 189, 248, 0.22)';
+          ctx.beginPath();
+          ctx.ellipse(cx, footY, 17 * stepShadowMult, 7, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = isMate ? 'rgba(52, 211, 153, 0.85)' : 'rgba(125, 211, 252, 0.65)';
+          ctx.lineWidth = isMate ? 1.6 : 1.1;
+          ctx.stroke();
+
+          const sp = getAnimatedSpriteCanvas(rpSpriteKey, pose);
+          const w = 44;
+          const h = 48;
+          ctx.save();
+          if (isDowned) ctx.globalAlpha = 0.45;
+          ctx.translate(cx, footY + (isDowned ? 4 : 0));
+          ctx.rotate(isDowned ? -0.45 : moving ? 0 : idle.tiltRad * faceSign);
+          ctx.scale(faceSign * idle.scaleX, idle.scaleY);
+          ctx.drawImage(sp, -w / 2, -h, w, h);
+          ctx.restore();
+          if (!isDowned && !moving) {
+            drawIdleQuirkVfx(ctx, idle, cx, footY, w, h, faceSign);
+          }
+
+          // Overhead Nameplate + HP/Shield Bar
+          const label = isMate ? `★ ${rp.name} · Lv.${rp.level}` : `${rp.name} · Lv.${rp.level}`;
+          ctx.font = '700 9.5px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'center';
+          const tw = ctx.measureText(label).width + 10;
+          ctx.fillStyle = isMate ? 'rgba(6, 42, 32, 0.88)' : 'rgba(12, 24, 38, 0.84)';
+          ctx.fillRect(cx - tw / 2, py - 31, tw, 14);
+          ctx.strokeStyle = isMate ? 'rgba(52, 211, 153, 0.75)' : 'rgba(56, 189, 248, 0.5)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(cx - tw / 2, py - 31, tw, 14);
+          ctx.fillStyle = isMate ? '#6ee7b7' : '#bae6fd';
+          ctx.fillText(label, cx, py - 21);
+
+          // HP bar + Shield overlay
+          const barW = 40;
+          const bx = cx - barW / 2;
+          const by = py - 14;
+          const hpPct = Math.max(0, Math.min(1, rp.hp / Math.max(1, rp.maxHp)));
           ctx.fillStyle = '#09090b';
-          ctx.fillRect(px + 9, py - 14, 36, 4);
-          ctx.fillStyle = '#38bdf8';
-          ctx.fillRect(px + 9, py - 14, 36 * pct, 4);
+          ctx.fillRect(bx, by, barW, 4.5);
+          ctx.fillStyle = isMate ? (hpPct < 0.35 ? '#fb7185' : '#34d399') : '#38bdf8';
+          ctx.fillRect(bx, by, barW * hpPct, 4.5);
+          if (rp.shield > 0) {
+            const shPct = Math.min(1, rp.shield / Math.max(1, rp.maxHp));
+            ctx.fillStyle = '#7dd3fc';
+            ctx.fillRect(bx, by - 2, barW * shPct, 2);
+          }
         },
       });
     });
@@ -1106,7 +1604,19 @@ export function renderHD2DWorld(
         ctx.ellipse(cx, footY, 15 * scale * idle.shadowScaleX, 6 * scale, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        const sp = getSpriteCanvas(mob.spriteKey);
+        const mobAnim = mob.isTrainingDummy
+          ? { isMoving: false, walkCycle: 0, facing: 'left' as const }
+          : updateEntityWalkAnim(rc, `mob_${mob.id}`, mob.x, mob.y, dt, region, 'left', false);
+        const mobPose = mob.isTrainingDummy
+          ? 'idle0'
+          : selectSpriteAnimPose(mobAnim.isMoving && !isFrozen, mobAnim.walkCycle, time, mobIdx * 11 + mob.level * 5 + 3, {
+              frozen: isFrozen,
+            });
+        const mobFacingSign: 1 | -1 = mobAnim.facing === 'left' ? -1 : 1;
+
+        const sp = mob.isTrainingDummy
+          ? getSpriteCanvas(mob.spriteKey)
+          : getAnimatedSpriteCanvas(mob.spriteKey, mobPose);
         const w = 42 * scale;
         const h = 44 * scale;
 
@@ -1149,7 +1659,7 @@ export function renderHD2DWorld(
           return;
         }
 
-        const drawCx = cx + idle.offsetX * w;
+        const drawCx = cx + (mobAnim.isMoving ? 0 : idle.offsetX * w);
         const drawFootY = footY + idle.offsetY * h;
 
         ctx.save();
@@ -1159,12 +1669,14 @@ export function renderHD2DWorld(
           ctx.filter = 'brightness(1.35) saturate(1.4)';
         }
         ctx.translate(drawCx, drawFootY);
-        ctx.rotate(idle.tiltRad);
-        ctx.scale(idle.scaleX, idle.scaleY);
+        ctx.rotate(mobAnim.isMoving ? 0 : idle.tiltRad);
+        ctx.scale(mobFacingSign * idle.scaleX, idle.scaleY);
         ctx.drawImage(sp, -w / 2, -h, w, h);
         ctx.restore();
 
-        drawIdleQuirkVfx(ctx, idle, drawCx, drawFootY, w, h, 1);
+        if (!mobAnim.isMoving) {
+          drawIdleQuirkVfx(ctx, idle, drawCx, drawFootY, w, h, mobFacingSign);
+        }
 
         // Active Shield Aura ring around mob when shielded
         const baseSh = mob.shield || 0;
@@ -1244,9 +1756,9 @@ export function renderHD2DWorld(
     });
   });
 
-  // Dash Afterimages (crisp fading speed silhouettes behind player during Dash!)
+  // Dash Afterimages (crisp fading stride silhouettes behind player during Dash!)
   if (!isTitleBackdrop && rc.rtDashAfterimages && rc.rtDashAfterimages.length > 0) {
-    const heroSp = getSpriteCanvas(getPlayerHeroSpriteKey(player));
+    const heroSp = getAnimatedSpriteCanvas(getPlayerHeroSpriteKey(player), 'walk1');
     const nowMs = performance.now();
     for (const img of rc.rtDashAfterimages) {
       const rem = 1 - Math.max(0, nowMs - img.createdAt) / Math.max(1, img.durationMs);
@@ -1270,12 +1782,16 @@ export function renderHD2DWorld(
     }
   }
 
-  // Player Billboard (Grounded Breathing + Smooth Step Glide + Unique Per-Job Idle + Tier 2/3 Visual Evolution!)
+  // Player Billboard (True 4-Frame Pixel Walk Cycle + Grounded Breathing/Blink Idle + Tier 2/3 Evolution!)
   if (!isTitleBackdrop) {
     if (player.hitFlash > 0) player.hitFlash = Math.max(0, player.hitFlash - dt * 5);
     const heroSpriteKey = getPlayerHeroSpriteKey(player);
     const curJd = player.jobData?.[player.activeJob];
     const activeTier = curJd?.tier3BranchId ? 3 : curJd?.tier2BranchId ? 2 : 1;
+    const isDashingNow = (player.dashTimer || 0) > 0.01;
+    const playerAnim = updateEntityWalkAnim(rc, 'player', pVisX, pVisY, dt, region, player.facing, !isDashingNow);
+    const isPlayerWalking = (playerAnim.isMoving || stepDistRemaining > 0.03) && !rc.gatheringAnim && !isDashingNow;
+
     queue.push({
       sortY: pVisY + 0.72,
       draw: () => {
@@ -1289,7 +1805,11 @@ export function renderHD2DWorld(
         const isDashing = (player.dashTimer || 0) > 0.01;
         const facingSign: 1 | -1 = player.facing === 'left' ? -1 : 1;
         const idle = computeIdleTransform('job', heroSpriteKey, time, 7, { frozen: isFrozen });
-        const walkHop = stepDistRemaining > 0.02 ? Math.sin(Math.min(1, stepDistRemaining) * Math.PI) * -4.5 : 0;
+        const playerPose = isDashing
+          ? 'walk1'
+          : selectSpriteAnimPose(isPlayerWalking && !isFrozen, playerAnim.walkCycle, time, 7, { frozen: isFrozen });
+        const stepShadowMult =
+          playerPose === 'walk2' || playerPose === 'walk4' ? 0.92 : playerPose === 'walk1' || playerPose === 'walk3' ? 1.06 : 1;
 
         // Player tactical ring (enhanced prestige aura for Tier 2 & Tier 3 jobs!)
         ctx.strokeStyle = isDashing
@@ -1320,10 +1840,10 @@ export function renderHD2DWorld(
 
         ctx.fillStyle = 'rgba(0,0,0,0.4)';
         ctx.beginPath();
-        ctx.ellipse(cx + lightInfo.shadowSkew * 6, footY, 14 * idle.shadowScaleX, 6, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx + lightInfo.shadowSkew * 6, footY, 14 * idle.shadowScaleX * stepShadowMult, 6, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        const sp = getSpriteCanvas(heroSpriteKey);
+        const sp = getAnimatedSpriteCanvas(heroSpriteKey, playerPose);
         const w = 42;
         const h = 46;
 
@@ -1363,15 +1883,41 @@ export function renderHD2DWorld(
           }
         }
 
-        const drawCx = cx + idle.offsetX * w * facingSign + gatherOffsetX;
-        const drawFootY = footY + idle.offsetY * h + walkHop + gatherOffsetY;
+        // Hero Active Skill Cast Motion (0.5s – 1.0s tailored lunge / slam / spin / channel / recoil)
+        const skillMotion = !rc.gatheringAnim
+          ? computeHeroSkillMotionTransform(rc.activeSkillAnim, performance.now(), facingSign)
+          : null;
+
+        // Strictly grounded feet (no floating walkHop!), plus gathering & active skill motion
+        const drawCx =
+          cx +
+          (isPlayerWalking ? 0 : idle.offsetX * w * facingSign) +
+          gatherOffsetX +
+          (skillMotion?.offsetX || 0);
+        const drawFootY =
+          footY +
+          (isPlayerWalking ? 0 : idle.offsetY * h) +
+          gatherOffsetY +
+          (skillMotion?.offsetY || 0);
+
+        if (skillMotion?.glowColor) {
+          ctx.save();
+          ctx.globalAlpha = 0.55 * (1 - skillMotion.progress * 0.5);
+          ctx.strokeStyle = skillMotion.glowColor;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.ellipse(cx, footY, 20 + skillMotion.progress * 6, 8.5 + skillMotion.progress * 2.5, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
 
         ctx.save();
         if (isStealth) ctx.globalAlpha = 0.45;
+        else if (skillMotion && skillMotion.alphaMult < 0.99) ctx.globalAlpha = skillMotion.alphaMult;
         if (player.hitFlash > 0.1) ctx.filter = 'brightness(2.2)';
 
-        // Rogue shadow-flicker afterimage during unique dagger-spin quirk
-        if (idle.quirkActive && player.activeJob === 'rogue' && !rc.gatheringAnim) {
+        // Rogue shadow-flicker afterimage during unique dagger-spin quirk (idle only)
+        if (!isPlayerWalking && idle.quirkActive && player.activeJob === 'rogue' && !rc.gatheringAnim) {
           ctx.save();
           ctx.globalAlpha = 0.25 * Math.sin(idle.quirkProgress * Math.PI);
           ctx.translate(drawCx - facingSign * 7, drawFootY);
@@ -1381,12 +1927,31 @@ export function renderHD2DWorld(
         }
 
         ctx.translate(drawCx, drawFootY);
-        ctx.rotate(idle.tiltRad * facingSign + gatherTilt);
-        ctx.scale(facingSign * idle.scaleX * gatherScaleX, idle.scaleY * gatherScaleY);
+        ctx.rotate((isPlayerWalking ? 0 : idle.tiltRad * facingSign) + gatherTilt + (skillMotion?.tiltRad || 0));
+        ctx.scale(
+          facingSign * idle.scaleX * gatherScaleX * (skillMotion?.scaleX ?? 1),
+          idle.scaleY * gatherScaleY * (skillMotion?.scaleY ?? 1)
+        );
         ctx.drawImage(sp, -w / 2, -h, w, h);
         ctx.restore();
 
-        if (!rc.gatheringAnim) {
+        // Slim skill animation completion bar right beneath feet while finishing 0.5-1.0s skill animation
+        if (skillMotion && rc.activeSkillAnim) {
+          const barW = 34;
+          const barX = cx - barW / 2;
+          const barY = footY + 8;
+          ctx.save();
+          ctx.fillStyle = 'rgba(10, 8, 6, 0.85)';
+          ctx.fillRect(barX, barY, barW, 3.5);
+          ctx.fillStyle = rc.activeSkillAnim.color;
+          ctx.fillRect(barX, barY, barW * (1 - skillMotion.progress), 3.5);
+          ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+          ctx.lineWidth = 0.75;
+          ctx.strokeRect(barX - 0.5, barY - 0.5, barW + 1, 4.5);
+          ctx.restore();
+        }
+
+        if (!rc.gatheringAnim && !isPlayerWalking && !isDashing && !skillMotion) {
           drawIdleQuirkVfx(ctx, idle, drawCx, drawFootY, w, h, facingSign);
         }
 
@@ -1459,6 +2024,28 @@ export function renderHD2DWorld(
             ctx.globalAlpha = Math.sin(prog * Math.PI) * 0.9;
             ctx.fillRect(bx - 1.5, by - 1.5, 3, 3);
           }
+          ctx.restore();
+        }
+
+        // Active DoT Danger Ring (Poison / Burn / Bleed) so player stays alert to use Cure potions!
+        const hasPoison = hasStatus(player.statuses, 'poison');
+        const hasBurn = hasStatus(player.statuses, 'burn');
+        const hasBleed = hasStatus(player.statuses, 'bleed');
+        if (hasPoison || hasBurn || hasBleed) {
+          const dotPulse = 0.55 + 0.45 * Math.sin(time * 8.5);
+          const dotCol = hasPoison
+            ? `rgba(74, 222, 128, ${dotPulse})`
+            : hasBleed
+            ? `rgba(244, 63, 94, ${dotPulse})`
+            : `rgba(251, 146, 60, ${dotPulse})`;
+          ctx.save();
+          ctx.strokeStyle = dotCol;
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.ellipse(cx, footY, 21, 9.5, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
           ctx.restore();
         }
       },
@@ -2118,6 +2705,11 @@ export function renderHD2DWorld(
     });
   }
 
+  // 3c. Bespoke Description-Matched Skill Animations (Meteors, Sword Descents, Cyclones, Lightning, Notes, Seals)
+  if (!isTitleBackdrop && rc.rtSkillEffects && rc.rtSkillEffects.length > 0) {
+    renderRealtimeSkillEffects(ctx, rc.rtSkillEffects, now, TILE_W, TILE_H);
+  }
+
   // 4. Fog of War Unexplored Mask
   if (!isTitleBackdrop) {
     ctx.fillStyle = '#0d0b09';
@@ -2564,6 +3156,108 @@ export function renderHD2DWorld(
   }
   ctx.restore();
 
+  // 7b. Interactive Town NPC Proximity Speech Bubble (Animated Typewriter Greeting!)
+  if (!isTitleBackdrop && !focus && rc.npcBubbleState && rc.npcBubbleState.regionId === region.id) {
+    const bState = rc.npcBubbleState;
+    const targetNpc = region.npcs.find((n) => n.id === bState.npcId);
+    if (targetNpc) {
+      const openElapsed = Math.max(0, bubbleNow - bState.openedAt);
+      const openT = Math.min(1, openElapsed / 180);
+      // Crisp spring pop-in (overshoots slightly to 1.04 then settles to 1.0)
+      const popScale =
+        openT < 0.7
+          ? (openT / 0.7) * 1.04
+          : 1.04 - ((openT - 0.7) / 0.3) * 0.04;
+      const closeAlpha =
+        bState.closingAt !== null
+          ? Math.max(0, 1 - (bubbleNow - bState.closingAt) / 220)
+          : Math.min(1, openT * 1.25);
+
+      if (closeAlpha > 0.02) {
+        const charsVisible = Math.min(bState.text.length, Math.floor((openElapsed / 1000) * 38) + 1);
+        const typedText = bState.text.slice(0, charsVisible);
+        const isTyping = charsVisible < bState.text.length;
+        const cursorBlink = isTyping && Math.floor(bubbleNow / 240) % 2 === 0 ? '▌' : '';
+
+        ctx.save();
+        ctx.font = '600 10.5px "Plus Jakarta Sans", sans-serif';
+        const fullLines = wrapBubbleText(ctx, bState.text, 194);
+        const visibleLines = wrapBubbleText(ctx, typedText + cursorBlink, 194);
+        const maxLineW = Math.max(
+          ctx.measureText(targetNpc.name).width + 18,
+          ...fullLines.map((l) => ctx.measureText(l).width),
+          126
+        );
+        const boxW = Math.min(218, Math.max(146, maxLineW + 22));
+        const lineH = 14;
+        const boxH = 22 + fullLines.length * lineH + (isTyping ? 6 : 14);
+
+        const anchorX = targetNpc.x * TILE_W + TILE_W / 2;
+        const floatBob = Math.sin(time * 3.1) * 1.5;
+        const tailTipY = targetNpc.y * TILE_H - 18 + floatBob;
+        const boxLeft = -boxW / 2;
+        const boxTop = -boxH - 8;
+
+        ctx.globalAlpha = closeAlpha;
+        ctx.translate(anchorX, tailTipY);
+        ctx.scale(popScale, popScale);
+
+        // Soft drop shadow
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+        ctx.beginPath();
+        ctx.roundRect(boxLeft + 2, boxTop + 3, boxW, boxH, 7);
+        ctx.fill();
+
+        // Dark warm RPG speech parchment box + golden trim
+        ctx.fillStyle = 'rgba(17, 14, 11, 0.94)';
+        ctx.strokeStyle = targetNpc.role === 'adventurer' ? 'rgba(56, 189, 248, 0.92)' : 'rgba(251, 191, 36, 0.92)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(boxLeft, boxTop, boxW, boxH, 7);
+        ctx.fill();
+        ctx.stroke();
+
+        // Downward speech pointer triangle
+        ctx.fillStyle = 'rgba(17, 14, 11, 0.94)';
+        ctx.beginPath();
+        ctx.moveTo(-6, boxTop + boxH - 1);
+        ctx.lineTo(6, boxTop + boxH - 1);
+        ctx.lineTo(0, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = targetNpc.role === 'adventurer' ? 'rgba(56, 189, 248, 0.92)' : 'rgba(251, 191, 36, 0.92)';
+        ctx.beginPath();
+        ctx.moveTo(-6, boxTop + boxH);
+        ctx.lineTo(0, 0);
+        ctx.lineTo(6, boxTop + boxH);
+        ctx.stroke();
+
+        // NPC Name Header
+        ctx.textAlign = 'left';
+        ctx.font = '800 9.5px "Plus Jakarta Sans", sans-serif';
+        ctx.fillStyle = targetNpc.role === 'adventurer' ? '#7dd3fc' : '#fbbf24';
+        ctx.fillText(targetNpc.name, boxLeft + 10, boxTop + 14);
+
+        // Animated typed question text
+        ctx.font = '500 10.5px "Plus Jakarta Sans", sans-serif';
+        ctx.fillStyle = '#f5f0e6';
+        visibleLines.forEach((ln, idx) => {
+          ctx.fillText(ln, boxLeft + 10, boxTop + 29 + idx * lineH);
+        });
+
+        // Subtle interactive Space hint once typing completes
+        if (!isTyping) {
+          ctx.textAlign = 'right';
+          ctx.font = '700 8.5px "JetBrains Mono", monospace';
+          ctx.fillStyle = 'rgba(253, 224, 71, 0.82)';
+          ctx.fillText('[Space] Talk', boxLeft + boxW - 9, boxTop + boxH - 6);
+        }
+
+        ctx.restore();
+      }
+    }
+  }
+
   // 8. Floating Combat & Loot Numbers
   rc.floatingTexts = rc.floatingTexts.filter((f) => now - f.createdAt < 1100);
   rc.floatingTexts.forEach((f) => {
@@ -2583,9 +3277,197 @@ export function renderHD2DWorld(
 
   ctx.restore();
 
-  // 9. Screen-Space HD-2D Day-Night Color Grading + Tilt-Shift Vignette
+  // 9. Screen-Space HD-2D Day-Night Color Grading + Daily World Event Atmosphere + Vignette
   ctx.fillStyle = lightInfo.overlay;
   ctx.fillRect(0, 0, width, height);
+
+  if (!isTitleBackdrop && world.worldEvent?.id) {
+    const activeEv = getActiveWorldEventDef(world.worldEvent.id);
+    ctx.save();
+    switch (activeEv.id) {
+      case 'dense_fog': {
+        ctx.fillStyle = 'rgba(186, 200, 214, 0.14)';
+        ctx.fillRect(0, 0, width, height);
+        for (let i = 0; i < 4; i++) {
+          const bandY = ((i * 0.27 + 0.12) * height) + Math.sin(time * 0.35 + i * 1.9) * 26;
+          const driftX = ((time * (16 + i * 5) + i * 340) % (width + 420)) - 210;
+          const fogGrad = ctx.createRadialGradient(driftX, bandY, 30, driftX, bandY, 260 + i * 35);
+          fogGrad.addColorStop(0, 'rgba(210, 224, 236, 0.16)');
+          fogGrad.addColorStop(1, 'rgba(210, 224, 236, 0)');
+          ctx.fillStyle = fogGrad;
+          ctx.fillRect(0, 0, width, height);
+        }
+        const fogVig = ctx.createRadialGradient(
+          width / 2,
+          height / 2,
+          Math.min(width, height) * 0.24,
+          width / 2,
+          height / 2,
+          Math.max(width, height) * 0.68
+        );
+        fogVig.addColorStop(0, 'rgba(148, 163, 184, 0)');
+        fogVig.addColorStop(1, 'rgba(148, 163, 184, 0.28)');
+        ctx.fillStyle = fogVig;
+        ctx.fillRect(0, 0, width, height);
+        break;
+      }
+      case 'blood_eclipse': {
+        ctx.fillStyle = 'rgba(72, 10, 28, 0.22)';
+        ctx.fillRect(0, 0, width, height);
+        const ecX = width * 0.82;
+        const ecY = height * 0.18;
+        const ecGlow = ctx.createRadialGradient(ecX, ecY, 12, ecX, ecY, 125);
+        ecGlow.addColorStop(0, 'rgba(244, 63, 94, 0.24)');
+        ecGlow.addColorStop(0.5, 'rgba(159, 18, 57, 0.1)');
+        ecGlow.addColorStop(1, 'rgba(159, 18, 57, 0)');
+        ctx.fillStyle = ecGlow;
+        ctx.fillRect(0, 0, width, height);
+        // Drifting crimson ash motes
+        ctx.fillStyle = 'rgba(251, 113, 133, 0.42)';
+        for (let i = 0; i < 16; i++) {
+          const ax = ((i * 197 + time * (14 + (i % 4) * 5)) % (width + 40)) - 20;
+          const ay = height - ((i * 131 + time * (20 + (i % 3) * 8)) % (height + 40)) + 20;
+          ctx.fillRect(ax, ay, 2.5, 2.5);
+        }
+        break;
+      }
+      case 'monster_frenzy': {
+        const pulse = 0.08 + Math.sin(time * 2.6) * 0.035;
+        const edgeGrad = ctx.createRadialGradient(
+          width / 2,
+          height / 2,
+          Math.min(width, height) * 0.34,
+          width / 2,
+          height / 2,
+          Math.max(width, height) * 0.72
+        );
+        edgeGrad.addColorStop(0, 'rgba(220, 38, 38, 0)');
+        edgeGrad.addColorStop(1, `rgba(220, 38, 38, ${pulse.toFixed(3)})`);
+        ctx.fillStyle = edgeGrad;
+        ctx.fillRect(0, 0, width, height);
+        ctx.fillStyle = 'rgba(251, 146, 60, 0.4)';
+        for (let i = 0; i < 12; i++) {
+          const ex = ((i * 211 + Math.sin(time + i) * 28) % width + width) % width;
+          const ey = height - ((i * 97 + time * (32 + (i % 4) * 9)) % (height + 20));
+          ctx.fillRect(ex, ey, 2.2, 2.2);
+        }
+        break;
+      }
+      case 'iron_tempest': {
+        ctx.fillStyle = 'rgba(20, 36, 66, 0.14)';
+        ctx.fillRect(0, 0, width, height);
+        // Crisp diagonal rain streaks
+        ctx.strokeStyle = 'rgba(186, 224, 255, 0.28)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        for (let i = 0; i < 42; i++) {
+          const rx = ((i * 173 + time * 190) % (width + 120)) - 60;
+          const ry = ((i * 109 + time * 520) % (height + 80)) - 40;
+          ctx.moveTo(rx, ry);
+          ctx.lineTo(rx - 9, ry + 22);
+        }
+        ctx.stroke();
+        // Rare soft distant lightning flash
+        const flashCycle = time % 11.5;
+        if (flashCycle < 0.16) {
+          const fa = Math.sin((flashCycle / 0.16) * Math.PI) * 0.12;
+          ctx.fillStyle = `rgba(224, 242, 254, ${fa.toFixed(3)})`;
+          ctx.fillRect(0, 0, width, height);
+        }
+        break;
+      }
+      case 'gale_winds': {
+        ctx.strokeStyle = 'rgba(153, 246, 228, 0.22)';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        for (let i = 0; i < 14; i++) {
+          const wx = ((i * 241 + time * (260 + (i % 3) * 65)) % (width + 240)) - 120;
+          const wy = ((i * 89) % height) + Math.sin(time * 2.2 + i) * 14;
+          const len = 36 + (i % 4) * 14;
+          ctx.moveTo(wx, wy);
+          ctx.lineTo(wx + len, wy - 5);
+        }
+        ctx.stroke();
+        break;
+      }
+      case 'fortunes_bounty': {
+        const sunGrad = ctx.createRadialGradient(width * 0.85, 0, 20, width * 0.85, 0, width * 0.55);
+        sunGrad.addColorStop(0, 'rgba(251, 191, 36, 0.11)');
+        sunGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        ctx.fillStyle = sunGrad;
+        ctx.fillRect(0, 0, width, height);
+        for (let i = 0; i < 14; i++) {
+          const gx = ((i * 193 + time * 10) % width);
+          const gy = ((i * 127 + time * 14) % height);
+          const a = 0.25 + 0.35 * Math.abs(Math.sin(time * 2.4 + i * 1.3));
+          ctx.fillStyle = `rgba(253, 224, 71, ${a.toFixed(3)})`;
+          ctx.fillRect(gx, gy, 2.5, 2.5);
+        }
+        break;
+      }
+      case 'astral_surge': {
+        const astGrad = ctx.createLinearGradient(0, 0, width, height);
+        astGrad.addColorStop(0, 'rgba(56, 189, 248, 0.08)');
+        astGrad.addColorStop(0.5, 'rgba(99, 102, 241, 0.05)');
+        astGrad.addColorStop(1, 'rgba(56, 189, 248, 0.08)');
+        ctx.fillStyle = astGrad;
+        ctx.fillRect(0, 0, width, height);
+        for (let i = 0; i < 16; i++) {
+          const sx = ((i * 227 + Math.sin(time * 0.9 + i) * 18) % width + width) % width;
+          const sy = height - ((i * 113 + time * (16 + (i % 3) * 6)) % (height + 20));
+          const a = 0.25 + 0.4 * Math.abs(Math.sin(time * 3 + i));
+          ctx.fillStyle = i % 2 === 0 ? `rgba(125, 211, 252, ${a.toFixed(3)})` : `rgba(165, 180, 252, ${a.toFixed(3)})`;
+          ctx.fillRect(sx, sy, 2.4, 2.4);
+        }
+        break;
+      }
+      case 'harvest_blessing': {
+        const harGrad = ctx.createRadialGradient(width * 0.5, height * 0.2, 20, width * 0.5, height * 0.2, width * 0.65);
+        harGrad.addColorStop(0, 'rgba(74, 222, 128, 0.08)');
+        harGrad.addColorStop(1, 'rgba(74, 222, 128, 0)');
+        ctx.fillStyle = harGrad;
+        ctx.fillRect(0, 0, width, height);
+        for (let i = 0; i < 14; i++) {
+          const hx = ((i * 181 + Math.sin(time * 1.1 + i * 2) * 24) % width + width) % width;
+          const hy = height - ((i * 139 + time * (12 + (i % 3) * 5)) % (height + 20));
+          const a = 0.28 + 0.35 * Math.abs(Math.sin(time * 2.2 + i));
+          ctx.fillStyle = i % 2 === 0 ? `rgba(134, 239, 172, ${a.toFixed(3)})` : `rgba(253, 224, 71, ${a.toFixed(3)})`;
+          ctx.fillRect(hx, hy, 2.5, 2.5);
+        }
+        break;
+      }
+      case 'cursed_miasma': {
+        const miaGrad = ctx.createRadialGradient(
+          width / 2,
+          height / 2,
+          Math.min(width, height) * 0.28,
+          width / 2,
+          height / 2,
+          Math.max(width, height) * 0.72
+        );
+        miaGrad.addColorStop(0, 'rgba(88, 28, 135, 0)');
+        miaGrad.addColorStop(1, 'rgba(88, 28, 135, 0.22)');
+        ctx.fillStyle = miaGrad;
+        ctx.fillRect(0, 0, width, height);
+        for (let i = 0; i < 15; i++) {
+          const mx = ((i * 211 + Math.cos(time * 0.8 + i) * 32) % width + width) % width;
+          const my = height - ((i * 101 + time * (13 + (i % 4) * 4)) % (height + 20));
+          ctx.fillStyle = i % 2 === 0 ? 'rgba(192, 132, 252, 0.36)' : 'rgba(134, 239, 172, 0.3)';
+          ctx.fillRect(mx, my, 2.6, 2.6);
+        }
+        break;
+      }
+      case 'solar_radiance': {
+        const rayGrad = ctx.createLinearGradient(0, 0, width * 0.55, height * 0.55);
+        rayGrad.addColorStop(0, 'rgba(253, 224, 71, 0.11)');
+        rayGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
+        ctx.fillStyle = rayGrad;
+        ctx.fillRect(0, 0, width, height);
+        break;
+      }
+    }
+    ctx.restore();
+  }
 
   // Subtle HD-2D depth-of-field top & bottom atmospheric gradient
   const topVig = ctx.createLinearGradient(0, 0, 0, height * 0.14);

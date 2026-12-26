@@ -8,6 +8,7 @@ import {
   ResourceNode,
   ScreenMode,
   SkillDef,
+  StatusEffectType,
 } from './types/game';
 import { JOBS } from './data/jobs';
 import { ITEM_TEMPLATES } from './data/items';
@@ -16,8 +17,11 @@ import {
   JOB_MAX_DASH_CHARGES,
   LEVEL_UP_SKILL_POINTS,
   LEVEL_UP_STAT_POINTS,
+  MAX_PARTY_TOTAL_MEMBERS,
 } from './data/balanceConfig';
+import { getActiveWorldEventDef } from './data/worldEvents';
 import {
+  applyStatus,
   clearSavedGame,
   createNewGame,
   formatCountdownMmSs,
@@ -27,12 +31,14 @@ import {
   getEquippedActionSlots,
   getGatherStaminaCost,
   getResourceChargeStatus,
+  grantExperience,
   hasSavedGame,
   interactNearby,
   isResourceReady,
   loadGame,
   pickupNearbyGroundLoot,
   pushLog,
+  pushWorldFeed,
   respawnPlayerInTown,
   saveGame,
   useConsumableItem,
@@ -50,6 +56,7 @@ import {
   tickRealtimeWorld,
   tryTriggerRealtimePortal,
 } from './engine/realtimeEngine';
+import { MultiplayerClient } from './engine/multiplayer';
 import {
   getTutorialFlags,
   KeybindConfig,
@@ -95,12 +102,14 @@ export default function App() {
     progress: number;
     remainingSec: number;
   } | null>(null);
+  const [focusedRemotePlayerId, setFocusedRemotePlayerId] = useState<string | null>(null);
   const [, setHudVersion] = useState(0);
 
   // Core simulation lives in refs so the 60fps real-time loop stays isolated from React renders
   const gameRef = useRef<GameBundle>(createNewGame('Kaelen', 'knight'));
   const renderStateRef = useRef<RenderContextState>(createRenderState());
   const rtStateRef = useRef<RealtimeState>(createRealtimeState());
+  const mpRef = useRef<MultiplayerClient | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const heldKeysRef = useRef<Set<string>>(new Set());
   const mouseWorldRef = useRef<{ x: number; y: number } | null>(null);
@@ -232,8 +241,191 @@ export default function App() {
         };
         triggerLevelUpCelebration(kind, level, label, subtitle);
       },
+      onPartyCombatAssist: (payload) => {
+        mpRef.current?.sendPartyAssist(payload);
+      },
+      onPartySupport: (payload) => {
+        mpRef.current?.sendPartySupport(payload);
+      },
     };
   }, [triggerLevelUpCelebration]);
+
+  // Live Multiplayer WebSocket Lifecycle
+  useEffect(() => {
+    const mp = new MultiplayerClient({
+      onStateChanged: () => {
+        setHudVersion((v) => v + 1);
+      },
+      onClockSync: (clock, dayRolled) => {
+        const { player, world } = gameRef.current;
+        world.day = clock.day;
+        world.hour = clock.hour;
+        world.minute = clock.minute;
+        world.second = clock.second;
+        world.worldSeconds = clock.worldSeconds;
+        const prevEventId = world.worldEvent?.id;
+        world.worldEvent = { id: clock.worldEventId, dayStarted: clock.day };
+        if (dayRolled && prevEventId !== clock.worldEventId) {
+          const ev = getActiveWorldEventDef(clock.worldEventId);
+          const msg = `Day ${clock.day} World Event: ${ev.name} (${ev.shortTag})!`;
+          pushWorldFeed(world, msg);
+          pushLog(world, msg, 'world');
+          fxSink().floatText(player.x, player.y - 0.9, `EVENT: ${ev.name}`, ev.accentColor, true);
+        }
+        setHudVersion((v) => v + 1);
+      },
+      onRemoteAction: (act) => {
+        const rc = renderStateRef.current;
+        const rt = rtStateRef.current;
+        const ang = Math.atan2(act.ty - act.y, act.tx - act.x);
+        if (act.kind === 'slash' || act.kind === 'sub') {
+          rt.slashArcs.push({
+            id: `rs_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            x: act.x,
+            y: act.y,
+            angle: ang,
+            radius: Math.max(0.8, act.radius),
+            color: act.color,
+            createdAt: performance.now(),
+            durationMs: 210,
+          });
+        } else if (act.kind === 'dash') {
+          rc.vfxList.push({
+            id: `rd_${Date.now()}_${Math.random()}`,
+            x: act.x,
+            y: act.y,
+            kind: 'smoke',
+            color: act.color,
+            createdAt: performance.now(),
+            radius: 0.9,
+          });
+        } else {
+          rc.vfxList.push({
+            id: `rv_${Date.now()}_${Math.random()}`,
+            x: act.tx,
+            y: act.ty,
+            kind: act.kind === 'heal' ? 'heal' : 'lightning',
+            color: act.color,
+            createdAt: performance.now(),
+            radius: Math.max(0.9, act.radius),
+          });
+        }
+        if (act.label) {
+          rc.floatingTexts.push({
+            id: `rft_${Date.now()}_${Math.random()}`,
+            x: act.x,
+            y: act.y - 0.55,
+            text: act.label,
+            color: act.color,
+            createdAt: performance.now(),
+          });
+        }
+      },
+      onPartyAssist: (assist) => {
+        if (screenRef.current !== 'PLAYING') return;
+        const { player, world } = gameRef.current;
+        if (player.regionId !== assist.regionId) return;
+        const region = world.regions[player.regionId];
+        const fx = fxSink();
+
+        // Apply cooperative assist damage to matching nearby local monster
+        const matchMob = region.monsters
+          .filter((m) => !m.isTrainingDummy && m.hp > 0 && (!assist.templateId || m.templateId === assist.templateId))
+          .sort((a, b) => Math.hypot(a.x - assist.x, a.y - assist.y) - Math.hypot(b.x - assist.x, b.y - assist.y))[0];
+
+        if (matchMob && Math.hypot(matchMob.x - assist.x, matchMob.y - assist.y) <= 7.5 && assist.damage > 0) {
+          const assistDmg = Math.max(1, Math.round(assist.damage * 0.55));
+          matchMob.hp = Math.max(1, matchMob.hp - assistDmg);
+          matchMob.hitFlash = 0.85;
+          matchMob.alerted = true;
+          fx.floatText(matchMob.x, matchMob.y - 0.45, `-${assistDmg} (${assist.fromName.split(' ')[0]})`, '#34d399');
+        }
+
+        // Shared Party EXP & Gold when teammate defeats a foe in the same region!
+        if (assist.killed && (assist.baseExp > 0 || assist.gold > 0)) {
+          const partySize = mp.getPartyPlayerCount();
+          const synergyMult = 1 + Math.max(0, partySize - 1) * 0.1;
+          const sharedBase = Math.max(1, Math.round(assist.baseExp * 0.72 * synergyMult));
+          const sharedJob = Math.max(1, Math.round(assist.jobExp * 0.72 * synergyMult));
+          const sharedGold = Math.round(assist.gold * 0.55);
+          if (sharedGold > 0) player.gold += sharedGold;
+          grantExperience(player, world, sharedBase, sharedJob, fx);
+          fx.floatText(
+            player.x,
+            player.y - 0.65,
+            `+${sharedBase} EXP${sharedGold > 0 ? ` · +${sharedGold}G` : ''} (Party)`,
+            '#6ee7b7'
+          );
+          pushLog(
+            world,
+            `Party Assist (${assist.fromName} defeated ${assist.mobName}): +${sharedBase} EXP, +${sharedJob} Job EXP${sharedGold > 0 ? `, +${sharedGold}G` : ''}.`,
+            'combat'
+          );
+          syncHud();
+        }
+      },
+      onPartySupport: (support) => {
+        if (screenRef.current !== 'PLAYING') return;
+        const { player, world } = gameRef.current;
+        const fx = fxSink();
+        const shortName = support.fromName.split(' ')[0];
+        if (support.healAmount > 0 && player.hp > 0) {
+          player.hp = Math.min(player.maxHp, player.hp + support.healAmount);
+          fx.vfx(player.x, player.y, 'heal', '#4ade80', 1.15);
+          fx.floatText(player.x, player.y - 0.5, `+${support.healAmount} HP (${shortName})`, '#4ade80', true);
+          audio.heal();
+        }
+        if (support.shieldAmount > 0) {
+          applyStatus(player.statuses, 'shield', 8, support.shieldAmount, 'skill');
+          fx.vfx(player.x, player.y, 'heal', '#38bdf8', 1.1);
+          fx.floatText(player.x, player.y - 0.75, `Shield +${support.shieldAmount} (${shortName})`, '#38bdf8');
+        }
+        if (support.buffType && support.buffTurns > 0 && support.buffPower > 0) {
+          applyStatus(player.statuses, support.buffType as StatusEffectType, support.buffTurns, support.buffPower, 'skill');
+          fx.floatText(player.x, player.y - 0.9, `${support.skillName} (${shortName})`, '#fde047');
+        }
+        pushLog(world, `${support.fromName} cast ${support.skillName} on the party!`, 'combat');
+        syncHud();
+      },
+      onNotice: (text) => {
+        pushLog(gameRef.current.world, `[Party] ${text}`, 'system');
+        setHudVersion((v) => v + 1);
+      },
+    });
+    mpRef.current = mp;
+    return () => {
+      mp.disconnect();
+      mpRef.current = null;
+    };
+  }, [fxSink, syncHud]);
+
+  useEffect(() => {
+    const mp = mpRef.current;
+    if (!mp) return;
+    if (screen === 'PLAYING') {
+      const p = gameRef.current.player;
+      const sh = p.statuses.find((s) => s.type === 'shield')?.power || 0;
+      mp.connect({
+        name: p.name,
+        jobId: p.activeJob,
+        jobTier: JOBS[p.activeJob]?.tier || 1,
+        level: p.baseLevel,
+        regionId: p.regionId,
+        x: p.x,
+        y: p.y,
+        facing: p.facing,
+        hp: Math.round(p.hp),
+        maxHp: Math.round(p.maxHp),
+        mp: Math.round(p.mp),
+        maxMp: Math.round(p.maxMp),
+        shield: Math.round(sh),
+        isMoving: false,
+        npcCount: p.allies.filter((a) => a.kind === 'party_npc').length,
+      });
+    } else {
+      mp.disconnect();
+    }
+  }, [screen]);
 
   const clearTargeting = useCallback(() => {
     setTargetingSkill(null);
@@ -265,7 +457,10 @@ export default function App() {
       const { player, world } = gameRef.current;
       const aim = overrideAim || getAimPoint();
       const fired = performRealtimeBasicAttack(player, world, aim.x, aim.y, fxSink(), rtStateRef.current);
-      if (fired) syncHud();
+      if (fired) {
+        mpRef.current?.sendAction('slash', JOBS[player.activeJob]?.accentColor || '#f8fafc', player.x, player.y, aim.x, aim.y, 1.35);
+        syncHud();
+      }
     },
     [fxSink, getAimPoint, syncHud]
   );
@@ -284,7 +479,10 @@ export default function App() {
       const { player, world } = gameRef.current;
       const aim = overrideAim || getAimPoint();
       const fired = performRealtimeSubWeaponSkill(player, world, aim.x, aim.y, fxSink(), rtStateRef.current);
-      if (fired) syncHud();
+      if (fired) {
+        mpRef.current?.sendAction('sub', '#38bdf8', player.x, player.y, aim.x, aim.y, 1.15);
+        syncHud();
+      }
     },
     [fxSink, getAimPoint, syncHud]
   );
@@ -310,7 +508,10 @@ export default function App() {
     if (keys.has(ow.moveRight) || keys.has('ArrowRight')) mx += 1;
     const aim = getAimPoint();
     const ok = performRealtimeDash(player, world, { x: mx, y: my }, aim.x, aim.y, fxSink(), rtStateRef.current);
-    if (ok) syncHud();
+    if (ok) {
+      mpRef.current?.sendAction('dash', '#7dd3fc', player.x, player.y, aim.x, aim.y, 0.9);
+      syncHud();
+    }
   }, [fxSink, getAimPoint, syncHud]);
 
   const handleCastSkill = useCallback(
@@ -327,7 +528,19 @@ export default function App() {
       const { player, world } = gameRef.current;
       const aim = overrideAim || getAimPoint();
       const ok = castRealtimeSkill(player, world, skill.id, aim.x, aim.y, fxSink(), rtStateRef.current);
-      if (ok) syncHud();
+      if (ok) {
+        mpRef.current?.sendAction(
+          skill.healAmount ? 'heal' : 'skill',
+          skill.color || '#fde047',
+          player.x,
+          player.y,
+          skill.targetType === 'self' ? player.x : aim.x,
+          skill.targetType === 'self' ? player.y : aim.y,
+          Math.max(1.1, skill.aoeRadius || 1.3),
+          skill.name
+        );
+        syncHud();
+      }
     },
     [fxSink, getAimPoint, syncHud]
   );
@@ -391,19 +604,23 @@ export default function App() {
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
       lastTime = now;
 
-      const isPlayingActive =
-        screenRef.current === 'PLAYING' &&
-        !activeModalRef.current &&
-        !tutorialModeRef.current &&
-        !townIntroRef.current;
+      // LIVE WORLD: Never pause or stop world time when opening any modal/menu!
+      const isWorldLive = screenRef.current === 'PLAYING';
+      const mp = mpRef.current;
+      const onlinePartyPlayers = mp ? mp.getPartyPlayerCount() : 1;
+      const maxActivePartyNpcs = Math.max(0, MAX_PARTY_TOTAL_MEMBERS - onlinePartyPlayers);
 
-      if (isPlayingActive) {
-        const isGathering = !!gatheringRef.current;
+      if (isWorldLive) {
+        const canControlHero =
+          !activeModalRef.current &&
+          !tutorialModeRef.current &&
+          !townIntroRef.current &&
+          !gatheringRef.current;
         const ow = keybindsRef.current.overworld;
         const keys = heldKeysRef.current;
         let mx = 0;
         let my = 0;
-        if (!isGathering) {
+        if (canControlHero) {
           if (keys.has(ow.moveUp) || keys.has('ArrowUp')) my -= 1;
           if (keys.has(ow.moveDown) || keys.has('ArrowDown')) my += 1;
           if (keys.has(ow.moveLeft) || keys.has('ArrowLeft')) mx -= 1;
@@ -416,13 +633,45 @@ export default function App() {
           dt,
           { x: mx, y: my },
           fxSink(),
-          rtStateRef.current
+          rtStateRef.current,
+          {
+            maxActivePartyNpcs,
+            serverClockControlled: !!mp?.connected,
+          }
         );
 
         renderStateRef.current.rtProjectiles = rtStateRef.current.projectiles;
         renderStateRef.current.rtSlashArcs = rtStateRef.current.slashArcs;
+        renderStateRef.current.rtSkillEffects = rtStateRef.current.skillEffects;
+        renderStateRef.current.activeSkillAnim = rtStateRef.current.activeSkillAnim;
         renderStateRef.current.rtHazardZones = rtStateRef.current.hazardZones;
         renderStateRef.current.rtDashAfterimages = rtStateRef.current.dashAfterimages;
+
+        if (mp) {
+          mp.interpolateRemotePlayers(dt);
+          const pNow = gameRef.current.player;
+          const shieldAmt = pNow.statuses.find((s) => s.type === 'shield')?.power || 0;
+          mp.sendLocalState(
+            {
+              name: pNow.name,
+              jobId: pNow.activeJob,
+              jobTier: JOBS[pNow.activeJob]?.tier || 1,
+              level: pNow.baseLevel,
+              regionId: pNow.regionId,
+              x: pNow.x,
+              y: pNow.y,
+              facing: pNow.facing,
+              hp: Math.round(pNow.hp),
+              maxHp: Math.round(pNow.maxHp),
+              mp: Math.round(pNow.mp),
+              maxMp: Math.round(pNow.maxMp),
+              shield: Math.round(shieldAmt),
+              isMoving: mx !== 0 || my !== 0,
+              npcCount: pNow.allies.filter((a) => a.kind === 'party_npc').length,
+            },
+            tick.transitionedRegion
+          );
+        }
 
         if (tick.playerDied) {
           clearHeldMovement();
@@ -462,6 +711,8 @@ export default function App() {
         const ctx = canvas.getContext('2d');
         if (ctx) {
           const isBackdrop = screenRef.current === 'TITLE' || screenRef.current === 'CREATE';
+          const curRegionId = gameRef.current.player.regionId;
+          const partySet = new Set<string>(mp?.party?.members.map((m) => m.id) || []);
           renderHD2DWorld(
             ctx,
             window.innerWidth,
@@ -471,7 +722,14 @@ export default function App() {
             renderStateRef.current,
             now / 1000,
             dt,
-            isBackdrop
+            isBackdrop,
+            mp
+              ? {
+                  remotePlayers: mp.getRemotePlayersInRegion(curRegionId),
+                  partyMemberIds: partySet,
+                  maxActivePartyNpcs,
+                }
+              : undefined
           );
         }
       }
@@ -803,6 +1061,11 @@ export default function App() {
         setActiveModal((m) => (m === 'worldmap' ? null : 'worldmap'));
         return;
       }
+      if (code === 'KeyP') {
+        audio.uiClick();
+        setActiveModal((m) => (m === 'party' ? null : 'party'));
+        return;
+      }
       if (code === ow.rest && !activeModal) {
         handleRestCampfire();
         return;
@@ -904,6 +1167,22 @@ export default function App() {
     const rect = canvas.getBoundingClientRect();
     const worldPos = screenToWorldPos(e.clientX, e.clientY, rect, renderStateRef.current);
     mouseWorldRef.current = worldPos;
+
+    // Clicking directly on a nearby remote player opens the Party & Players modal focused on them!
+    const mp = mpRef.current;
+    if (mp) {
+      const regionPlayers = mp.getRemotePlayersInRegion(gameRef.current.player.regionId);
+      const clickedRemote = regionPlayers.find(
+        (rp) => Math.hypot(rp.renderX - worldPos.x, rp.renderY - worldPos.y) <= 0.78
+      );
+      if (clickedRemote) {
+        clearHeldMovement();
+        audio.uiClick();
+        setFocusedRemotePlayerId(clickedRemote.id);
+        setActiveModal('party');
+        return;
+      }
+    }
 
     // Left-Click is EXCLUSIVELY for Basic Attack aimed directly at the cursor! (SPACE handles all interactions)
     handleBasicAttack(worldPos);
@@ -1071,6 +1350,15 @@ export default function App() {
             targetingSkill={targetingSkill}
             targetingThrowableId={targetingThrowableId}
             levelUpBanner={levelUpBanner}
+            mpConnected={!!mpRef.current?.connected}
+            mpSelfId={mpRef.current?.selfId || null}
+            mpOnlineCount={mpRef.current?.getOnlineCount() || 1}
+            mpParty={mpRef.current?.party || null}
+            mpIncomingInvites={mpRef.current?.incomingInvites || []}
+            onRespondPartyInvite={(partyId, accept) => {
+              audio.uiClick();
+              mpRef.current?.respondInvite(partyId, accept);
+            }}
             onToggleMute={toggleMute}
             onSave={handleManualSave}
             onOpenModal={(m) => {
@@ -1163,6 +1451,32 @@ export default function App() {
             activeNpc={activeNpc}
             muted={muted}
             keybinds={keybinds}
+            mpConnected={!!mpRef.current?.connected}
+            mpSelfId={mpRef.current?.selfId || null}
+            mpRemotePlayers={mpRef.current?.getAllRemotePlayers() || []}
+            mpParty={mpRef.current?.party || null}
+            mpIncomingInvites={mpRef.current?.incomingInvites || []}
+            mpChatMessages={mpRef.current?.chatMessages || []}
+            focusedRemotePlayerId={focusedRemotePlayerId}
+            onInvitePlayer={(targetId) => {
+              audio.uiClick();
+              mpRef.current?.invitePlayer(targetId);
+            }}
+            onRespondPartyInvite={(partyId, accept) => {
+              audio.uiClick();
+              mpRef.current?.respondInvite(partyId, accept);
+            }}
+            onLeaveParty={() => {
+              audio.uiClick();
+              mpRef.current?.leaveParty();
+            }}
+            onKickPartyMember={(targetId) => {
+              audio.uiClick();
+              mpRef.current?.kickMember(targetId);
+            }}
+            onSendChat={(channel, text) => {
+              mpRef.current?.sendChat(channel, text);
+            }}
             onChangeKeybinds={(next) => {
               saveKeybinds(next);
               setKeybinds(next);
@@ -1211,6 +1525,7 @@ export default function App() {
               setActiveModal(null);
               setActiveChest(null);
               setActiveNpc(null);
+              setFocusedRemotePlayerId(null);
             }}
             onSwitchModal={(m) => {
               audio.uiClick();

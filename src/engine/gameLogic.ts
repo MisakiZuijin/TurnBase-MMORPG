@@ -21,6 +21,7 @@ import {
   LogEntry,
   MonsterEntity,
   MonsterSkillDef,
+  MonsterTier,
   NpcEntity,
   PartyTactic,
   PlayerState,
@@ -57,12 +58,16 @@ import {
 } from '../data/jobAdvancements';
 import {
   BOSS_DROP_RATE_BONUS,
+  BOSS_EXP_BONUS_MULT,
   BUFF_POST_EXPIRY_COOLDOWN_MAJOR,
   BUFF_POST_EXPIRY_COOLDOWN_MINOR,
+  CHEST_REGEN_WORLD_SECONDS,
   CROSS_JOB_PASSIVE_MULT,
   DEFAULT_STARTER_BAG_ID,
   FALLBACK_BAG_SLOTS,
   GATHER_STAMINA_COST_PCT,
+  HIGHER_LEVEL_EXP_BONUS_MAX_PCT,
+  HIGHER_LEVEL_EXP_BONUS_PER_LEVEL_PCT,
   INNATE_PASSIVE_EFFECTS,
   InnatePassiveEffect,
   JOB_MAX_DASH_CHARGES,
@@ -71,7 +76,9 @@ import {
   MAG_DMG_PER_INT,
   MAX_BUFF_STACK_CAP_PCT,
   MAX_ITEM_STACK,
+  MAX_PARTY_TOTAL_MEMBERS,
   MINI_BOSS_DROP_RATE_BONUS,
+  MINI_BOSS_EXP_BONUS_MULT,
   MONSTER_BASE_EXP_MULT,
   MONSTER_JOB_EXP_MULT,
   OUT_OF_BATTLE_MP_REGEN_CAP_RATIO,
@@ -109,6 +116,7 @@ import {
   isOreNodeKind,
   rollOverworldBossRespawnDelayMs,
   rollSoloEncounterAtkBonus,
+  scaleDotPower,
   scalePassiveEffect,
 } from '../data/balanceConfig';
 import {
@@ -133,6 +141,7 @@ import {
   TOWN_SPAWN_X,
   TOWN_SPAWN_Y,
 } from '../data/regions';
+import { getActiveWorldEventDef, pickRandomWorldEventId } from '../data/worldEvents';
 import { audio } from './audio';
 
 export const SAVE_STORAGE_KEY = 'kronik_valdris_save_v1';
@@ -160,6 +169,25 @@ export interface FxSink {
   vfx: (x: number, y: number, kind: VisualEffect['kind'], color: string, radius?: number) => void;
   shake: (intensity: number) => void;
   onLevelUp?: (kind: 'base' | 'job', level: number, label: string, subtitle: string) => void;
+  onPartyCombatAssist?: (payload: {
+    templateId: string;
+    mobName: string;
+    x: number;
+    y: number;
+    damage: number;
+    killed: boolean;
+    baseExp: number;
+    jobExp: number;
+    gold: number;
+  }) => void;
+  onPartySupport?: (payload: {
+    healAmount?: number;
+    shieldAmount?: number;
+    buffType?: string;
+    buffPower?: number;
+    buffTurns?: number;
+    skillName: string;
+  }) => void;
 }
 
 export interface DerivedStats {
@@ -309,16 +337,21 @@ export function applyStatus(
   source: BuffSource = 'skill',
   sourceSkillId?: string
 ) {
+  const effectivePower =
+    type === 'poison' || type === 'burn' || type === 'bleed'
+      ? scaleDotPower(power)
+      : power;
+
   if (STACKABLE_BUFF_TYPES.has(type)) {
     const existing = statuses.find((s) => s.type === type && (s.source || 'skill') === source);
     if (existing) {
       if (source === 'skill') {
         // Recasting a skill buff resets it cleanly to the skill's base buff value & base duration
-        existing.power = power;
+        existing.power = effectivePower;
         existing.turns = turns;
         existing.sourceSkillId = sourceSkillId;
-      } else if (power >= existing.power) {
-        existing.power = power;
+      } else if (effectivePower >= existing.power) {
+        existing.power = effectivePower;
         existing.turns = Math.max(existing.turns, turns);
         if (sourceSkillId) existing.sourceSkillId = sourceSkillId;
       } else {
@@ -326,7 +359,7 @@ export function applyStatus(
       }
       return;
     }
-    statuses.push({ type, turns, power, source, sourceSkillId });
+    statuses.push({ type, turns, power: effectivePower, source, sourceSkillId });
     return;
   }
 
@@ -335,17 +368,17 @@ export function applyStatus(
     if (source === 'skill' && (type === 'shield' || type === 'stealth')) {
       // Recasting skill shield/stealth resets cleanly to base skill value & duration
       existing.turns = turns;
-      existing.power = power;
+      existing.power = effectivePower;
       existing.sourceSkillId = sourceSkillId;
       existing.source = source;
     } else {
       existing.turns = Math.max(existing.turns, turns);
-      existing.power = Math.max(existing.power, power);
+      existing.power = Math.max(existing.power, effectivePower);
       if (sourceSkillId) existing.sourceSkillId = sourceSkillId;
       if (source) existing.source = source;
     }
   } else {
-    statuses.push({ type, turns, power, source, sourceSkillId });
+    statuses.push({ type, turns, power: effectivePower, source, sourceSkillId });
   }
 }
 
@@ -2510,6 +2543,7 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
       hpThresholdPct: 40,
       mpEnabled: false,
       mpThresholdPct: 30,
+      cureEnabled: true,
     },
     lastCombatAt: 0,
     portalCooldownUntil: 0,
@@ -2525,6 +2559,9 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
   player.maxStamina = derived.maxStamina;
   player.stamina = derived.maxStamina;
 
+  const day1EventId = pickRandomWorldEventId();
+  const day1Event = getActiveWorldEventDef(day1EventId);
+
   const world: WorldState = {
     turn: 1,
     day: 1,
@@ -2532,22 +2569,41 @@ export function createNewGame(name: string, jobId: JobId): GameBundle {
     minute: 0,
     second: 0,
     worldSeconds: 8 * 3600,
+    worldEvent: { id: day1EventId, dayStarted: 1 },
     regions,
     guildBoardQuests: [],
     worldFeed: [
+      makeLog(1, `World Event [Day 1]: ${day1Event.name} (${day1Event.shortTag}) — ${day1Event.description}`, 'world'),
       makeLog(1, 'Welcome to the Realm of Valdris! Visit the Quest Board in the village plaza for your first contracts.', 'world'),
       makeLog(1, 'Guild Rumor: King Slime of the Glade has been spotted in eastern Whispering Meadows.', 'world'),
       makeLog(1, 'Warning: Obsidian Dragon Ignis still slumbers within the Volcanic Cavern Caldera.', 'world'),
     ],
     actionLog: [
       makeLog(1, `${player.name} begins their journey as a ${job.name} in Valdris Village (+${STARTER_STAT_POINTS} Stat Pts, +${STARTER_SKILL_POINTS} SP ready!).`, 'system'),
-      makeLog(1, 'Tip: Visit the Armory for Sub-Weapons, the Training Altar to test DPS, or Master Torin to Enchant & Reforge gear!', 'system'),
+      makeLog(1, `Active World Event: ${day1Event.name} (${day1Event.shortTag}). Resets randomly each new Day!`, 'world'),
     ],
   };
 
   syncQuestBoardForPlayer(player, world);
   revealFog(world.regions.desa_awal, player.x, player.y, 8);
   return { player, world };
+}
+
+export function rotateDailyWorldEvent(
+  world: WorldState,
+  player?: PlayerState,
+  fx?: FxSink
+) {
+  const prevId = world.worldEvent?.id;
+  const nextId = pickRandomWorldEventId(prevId);
+  world.worldEvent = { id: nextId, dayStarted: world.day };
+  const ev = getActiveWorldEventDef(nextId);
+  pushWorldFeed(world, `Day ${world.day} World Event: ${ev.name} (${ev.shortTag}) — ${ev.description}`);
+  pushLog(world, `NEW WORLD EVENT [Day ${world.day}]: ${ev.name} (${ev.shortTag})!`, 'world');
+  if (player && fx) {
+    fx.floatText(player.x, player.y - 0.8, `EVENT: ${ev.name}`, ev.accentColor, true);
+  }
+  return ev;
 }
 
 export function saveGame(bundle: GameBundle): boolean {
@@ -2602,14 +2658,26 @@ export function loadGame(): GameBundle | null {
         savedReg.height !== freshReg.height ||
         (freshReg.dungeonMaxFloors && savedReg.dungeonMaxFloors !== freshReg.dungeonMaxFloors)
       ) {
-        const openedChestIds = new Set(savedReg.chests.filter((c) => c.opened).map((c) => c.id));
+        const savedChestById = new Map(savedReg.chests.map((c) => [c.id, c]));
+        const fallbackRespawnAt = getTotalWorldSeconds(parsed.world) + CHEST_REGEN_WORLD_SECONDS;
         freshReg.chests.forEach((c) => {
-          if (openedChestIds.has(c.id)) c.opened = true;
+          const prevC = savedChestById.get(c.id);
+          if (prevC?.opened) {
+            c.opened = true;
+            c.respawnAtWorldSec = prevC.respawnAtWorldSec ?? fallbackRespawnAt;
+          }
         });
         parsed.world.regions[rid] = freshReg;
         resizedAnyRegion = true;
         return;
       }
+      // Backfill 12h respawn timer for any previously opened chests in legacy saves
+      const legacyRespawnAt = getTotalWorldSeconds(parsed.world) + CHEST_REGEN_WORLD_SECONDS;
+      savedReg.chests.forEach((c) => {
+        if (c.opened && typeof c.respawnAtWorldSec !== 'number') {
+          c.respawnAtWorldSec = legacyRespawnAt;
+        }
+      });
       savedReg.name = freshReg.name;
       savedReg.subtitle = freshReg.subtitle;
       if (!freshReg.dungeonMaxFloors) {
@@ -2737,6 +2805,12 @@ export function loadGame(): GameBundle | null {
 
     if (!Array.isArray(parsed.world.guildBoardQuests)) {
       parsed.world.guildBoardQuests = [];
+    }
+    if (!parsed.world.worldEvent?.id) {
+      parsed.world.worldEvent = {
+        id: pickRandomWorldEventId(),
+        dayStarted: parsed.world.day || 1,
+      };
     }
 
     // Backfill weaponMastery for any newly added 1H/2H weapon types
@@ -2958,7 +3032,10 @@ export function loadGame(): GameBundle | null {
         hpThresholdPct: 40,
         mpEnabled: false,
         mpThresholdPct: 30,
+        cureEnabled: true,
       };
+    } else if (parsed.player.autoPotion.cureEnabled === undefined) {
+      parsed.player.autoPotion.cureEnabled = true;
     }
     const maxDash = JOB_MAX_DASH_CHARGES[parsed.player.activeJob] ?? 1;
     if (typeof parsed.player.dashCharges !== 'number') {
@@ -3122,16 +3199,39 @@ export function gainLifeSkill(player: PlayerState, world: WorldState, skill: Lif
 export function calculateLevelScaledExp(
   rawExp: number,
   playerLevel: number,
-  mobLevel: number
-): { exp: number; penaltyPct: number } {
+  mobLevel: number,
+  mobTier: MonsterTier = 'normal'
+): { exp: number; penaltyPct: number; bonusPct: number } {
+  // Modest base EXP boost for Bosses & Mini-Bosses to reward tough solo/low-level kills fairly
+  const tierMult =
+    mobTier === 'boss'
+      ? BOSS_EXP_BONUS_MULT
+      : mobTier === 'elite'
+        ? MINI_BOSS_EXP_BONUS_MULT
+        : 1.0;
+  const boostedRaw = Math.max(1, Math.round(rawExp * tierMult));
+
+  // Higher-level monster underdog bonus: +5% per level above player (max +25%) for mobs, mini-bosses & bosses
+  if (mobLevel > playerLevel) {
+    const levelsAbove = mobLevel - playerLevel;
+    const bonusPct = Math.min(HIGHER_LEVEL_EXP_BONUS_MAX_PCT, levelsAbove * HIGHER_LEVEL_EXP_BONUS_PER_LEVEL_PCT);
+    const scaled = Math.max(1, Math.round(boostedRaw * (1 + bonusPct / 100)));
+    return { exp: scaled, penaltyPct: 0, bonusPct };
+  }
+
+  // Bosses & Mini-Bosses are exempt from low-level EXP reduction penalties!
+  if (mobTier === 'boss' || mobTier === 'elite') {
+    return { exp: boostedRaw, penaltyPct: 0, bonusPct: 0 };
+  }
+
   const levelDiff = playerLevel - mobLevel;
   if (levelDiff <= 0) {
-    return { exp: Math.max(1, rawExp), penaltyPct: 0 };
+    return { exp: boostedRaw, penaltyPct: 0, bonusPct: 0 };
   }
   const penaltyPct = Math.min(100, levelDiff * 15);
   const mult = Math.max(0, 1 - levelDiff * 0.15);
-  const scaled = Math.max(1, Math.round(rawExp * mult));
-  return { exp: scaled, penaltyPct };
+  const scaled = Math.max(1, Math.round(boostedRaw * mult));
+  return { exp: scaled, penaltyPct, bonusPct: 0 };
 }
 
 export function grantExperience(
@@ -3788,24 +3888,34 @@ export function handleMonsterDeath(
   if (!tpl) return { exp: 0, jobExp: 0, gold: 0, drops: [] };
   player.killsTotal += 1;
 
+  const worldEvent = getActiveWorldEventDef(world.worldEvent?.id);
   const passives = getEquippedPassiveBonuses(player);
   const goldBase = tpl.goldMin + Math.floor(Math.random() * (tpl.goldMax - tpl.goldMin + 1));
-  const goldMult = (hasPassive(player, 'bard') ? 1.25 : 1.0) + passives.goldFindPct / 100;
+  const goldMult = ((hasPassive(player, 'bard') ? 1.25 : 1.0) + passives.goldFindPct / 100) * worldEvent.goldMult;
   const goldEarned = Math.round(goldBase * goldMult);
   player.gold += goldEarned;
 
   const adjustedBaseReward = Math.max(4, Math.round(tpl.expReward * MONSTER_BASE_EXP_MULT));
   const adjustedJobReward = Math.max(2, Math.round(tpl.jobExpReward * MONSTER_JOB_EXP_MULT));
-  const scaledBase = calculateLevelScaledExp(adjustedBaseReward, player.baseLevel, mob.level);
-  const scaledJob = calculateLevelScaledExp(adjustedJobReward, player.baseLevel, mob.level);
-  const penaltyNote = scaledBase.penaltyPct > 0 ? ` [-${scaledBase.penaltyPct}% lv gap]` : '';
+  const scaledBase = calculateLevelScaledExp(adjustedBaseReward, player.baseLevel, mob.level, mob.tier);
+  const scaledJob = calculateLevelScaledExp(adjustedJobReward, player.baseLevel, mob.level, mob.tier);
+  const eventBaseExp = Math.max(1, Math.round(scaledBase.exp * worldEvent.expMult));
+  const eventJobExp = Math.max(1, Math.round(scaledJob.exp * worldEvent.expMult));
+  const lvNote =
+    scaledBase.bonusPct > 0
+      ? ` [+${scaledBase.bonusPct}% higher lv]`
+      : scaledBase.penaltyPct > 0
+        ? ` [-${scaledBase.penaltyPct}% lv gap]`
+        : '';
+  const eventExpPct = Math.round((worldEvent.expMult - 1) * 100);
+  const eventNote = eventExpPct !== 0 ? ` [${eventExpPct > 0 ? '+' : ''}${eventExpPct}% ${worldEvent.name}]` : '';
 
   pushLog(
     world,
-    `${mob.name} defeated! (+${scaledBase.exp} EXP, +${scaledJob.exp} Job EXP${penaltyNote}, +${goldEarned} Gold)`,
+    `${mob.name} defeated! (+${eventBaseExp} EXP, +${eventJobExp} Job EXP${lvNote}${eventNote}, +${goldEarned} Gold)`,
     'combat'
   );
-  grantExperience(player, world, scaledBase.exp, scaledJob.exp, fx, scaledBase.penaltyPct >= 100);
+  grantExperience(player, world, eventBaseExp, eventJobExp, fx, scaledBase.penaltyPct >= 100);
   updateQuestProgress(player, world, 'hunt', mob.templateId, 1);
 
   if (hasPassive(player, 'necromancer')) {
@@ -3823,12 +3933,12 @@ export function handleMonsterDeath(
         : 0;
   const drops: string[] = [];
   tpl.drops.forEach((drop) => {
-    if (Math.random() < Math.min(0.98, drop.chance + luckBonus + tierDropBonus)) {
+    if (Math.random() < Math.min(0.98, drop.chance + luckBonus + tierDropBonus + worldEvent.dropRateFlatBonus)) {
       const itemTpl = ITEM_TEMPLATES[drop.itemId];
       if (!itemTpl) return;
       const isEquip = ['weapon', 'subWeapon', 'helm', 'armor', 'boots', 'accessory'].includes(itemTpl.category);
       const rarity = isEquip
-        ? rollRarity(player.stats.luk, itemTpl.rarity, mob.tier)
+        ? rollRarity(player.stats.luk + worldEvent.rarityLuckBonus, itemTpl.rarity, mob.tier)
         : itemTpl.rarity;
       const inst = createItemInstance(drop.itemId, 1, rarity);
       const res = addItemOrDropOnGround(player, world, inst, mob.x, mob.y, 'mob', fx);
@@ -4247,11 +4357,51 @@ export function performSkill(
 export function tryAutoUsePotion(
   player: PlayerState,
   world: WorldState,
-  kind: 'hp' | 'mp',
+  kind: 'hp' | 'mp' | 'cure',
   fx?: FxSink
 ): boolean {
   // Respect global consumable potion cooldown (1.0s - 2.5s)
   if ((player.potionCd || 0) > 0.05) return false;
+
+  if (kind === 'cure') {
+    const activeDebuffs = player.statuses
+      .map((s) => s.type)
+      .filter((t) => t === 'poison' || t === 'burn' || t === 'bleed' || t === 'curse' || t === 'slow' || t === 'armor_break');
+    if (activeDebuffs.length === 0) return false;
+
+    const curesActive = (tplId: string): boolean => {
+      const tpl = ITEM_TEMPLATES[tplId];
+      if (!tpl || tpl.category !== 'potion' || !tpl.cureStatus || tpl.cureStatus.length === 0) return false;
+      return activeDebuffs.some((d) => tpl.cureStatus!.includes(d));
+    };
+
+    // Prefer dedicated cure potions in Quick-Slots first (avoid burning Full Elixirs if an Antidote/Salve matches)
+    const quickCureIds = player.quickSlots.filter((qId): qId is string => !!qId && curesActive(qId) && countItem(player, qId) > 0);
+    quickCureIds.sort((a, b) => (ITEM_TEMPLATES[a]?.healHp || 0) - (ITEM_TEMPLATES[b]?.healHp || 0));
+    if (quickCureIds.length > 0) {
+      return useConsumableItem(player, world, quickCureIds[0], undefined, undefined, fx);
+    }
+
+    // Otherwise choose the lightest matching cure potion from inventory (skip Full Elixir unless it's the only cure)
+    const candidates = player.inventory
+      .filter((inst) => inst.quantity > 0 && curesActive(inst.templateId))
+      .map((inst) => {
+        const tpl = ITEM_TEMPLATES[inst.templateId];
+        const cureCount = activeDebuffs.filter((d) => tpl?.cureStatus?.includes(d)).length;
+        const isFullElixir = inst.templateId === 'pot_full_elixir' || (tpl?.healHp || 0) >= 999;
+        return {
+          templateId: inst.templateId,
+          cureCount,
+          isFullElixir,
+          val: tpl?.baseValue || 0,
+        };
+      })
+      .filter((c) => !c.isFullElixir)
+      .sort((a, b) => b.cureCount - a.cureCount || a.val - b.val);
+
+    if (candidates.length === 0) return false;
+    return useConsumableItem(player, world, candidates[0].templateId, undefined, undefined, fx);
+  }
 
   const matchesKind = (tplId: string): boolean => {
     const tpl = ITEM_TEMPLATES[tplId];
@@ -4593,6 +4743,7 @@ export function openChest(
   }
 
   chest.opened = true;
+  chest.respawnAtWorldSec = getTotalWorldSeconds(world) + CHEST_REGEN_WORLD_SECONDS;
   player.chestsOpened += 1;
   const loot = generateChestLoot(player, chest);
   player.gold += loot.gold;
@@ -4616,6 +4767,104 @@ export function openChest(
   updateQuestProgress(player, world, 'chest', 'any_chest', 1);
   grantExperience(player, world, 15 + chest.difficulty, 10, fx);
   return { success: true, message: msg };
+}
+
+export function getTotalWorldSeconds(world: WorldState): number {
+  const dayIdx = Math.max(0, (world.day || 1) - 1);
+  const secInDay =
+    typeof world.worldSeconds === 'number' && Number.isFinite(world.worldSeconds)
+      ? ((Math.floor(world.worldSeconds) % 86400) + 86400) % 86400
+      : ((world.hour * 3600 + world.minute * 60 + (world.second || 0)) % 86400 + 86400) % 86400;
+  return dayIdx * 86400 + secInDay;
+}
+
+export function rollRandomChestTier(dangerLevel: number): ChestTier {
+  const r = Math.random();
+  if (dangerLevel >= 6) {
+    if (r < 0.08) return 'wood';
+    if (r < 0.22) return 'bronze';
+    if (r < 0.46) return 'silver';
+    if (r < 0.78) return 'gold';
+    return 'ancient';
+  }
+  if (dangerLevel >= 3) {
+    if (r < 0.16) return 'wood';
+    if (r < 0.38) return 'bronze';
+    if (r < 0.66) return 'silver';
+    if (r < 0.89) return 'gold';
+    return 'ancient';
+  }
+  if (r < 0.26) return 'wood';
+  if (r < 0.54) return 'bronze';
+  if (r < 0.78) return 'silver';
+  if (r < 0.93) return 'gold';
+  return 'ancient';
+}
+
+const CHEST_DIFFICULTY_BY_TIER: Record<ChestTier, number> = {
+  wood: 0,
+  bronze: 25,
+  silver: 48,
+  gold: 68,
+  ancient: 86,
+};
+
+/**
+ * Regenerates opened chests after 12 in-game hours.
+ * - Normal overworld & dungeon chests re-roll a random ChestTier (Wood..Ancient).
+ * - Dungeon Boss chests (isBossReward) strictly preserve their fixed tier so boss kills stay rewarding.
+ */
+export function tickChestRegeneration(
+  world: WorldState,
+  activeRegionId?: RegionId,
+  fx?: FxSink
+): boolean {
+  const totalSec = getTotalWorldSeconds(world);
+  let regenerated = false;
+
+  (Object.keys(world.regions) as RegionId[]).forEach((rid) => {
+    const reg = world.regions[rid];
+    if (!reg || !reg.chests) return;
+    for (const c of reg.chests) {
+      if (!c.opened) continue;
+      if (typeof c.respawnAtWorldSec !== 'number') {
+        c.respawnAtWorldSec = totalSec + CHEST_REGEN_WORLD_SECONDS;
+        continue;
+      }
+      if (totalSec >= c.respawnAtWorldSec) {
+        c.opened = false;
+        c.respawnAtWorldSec = undefined;
+        c.lootSeed = Math.floor(Math.random() * 100000);
+        if (!c.isBossReward) {
+          const nextTier = rollRandomChestTier(reg.dangerLevel || 1);
+          c.tier = nextTier;
+          c.locked = nextTier !== 'wood';
+          c.difficulty = CHEST_DIFFICULTY_BY_TIER[nextTier];
+          c.trapped =
+            nextTier === 'gold' || nextTier === 'ancient'
+              ? Math.random() < 0.45
+              : nextTier === 'silver'
+                ? Math.random() < 0.22
+                : false;
+        }
+        regenerated = true;
+        if (rid === activeRegionId && fx) {
+          fx.vfx(c.x, c.y, 'chest', '#facc15', 0.95);
+        }
+      }
+    }
+  });
+
+  return regenerated;
+}
+
+export function getChestRespawnRemainingLabel(chest: ChestEntity, world: WorldState): string | null {
+  if (!chest.opened || typeof chest.respawnAtWorldSec !== 'number') return null;
+  const remSec = Math.max(0, chest.respawnAtWorldSec - getTotalWorldSeconds(world));
+  if (remSec <= 0) return 'Respawning...';
+  const hrs = Math.floor(remSec / 3600);
+  const mins = Math.floor((remSec % 3600) / 60);
+  return hrs > 0 ? `${hrs}h ${String(mins).padStart(2, '0')}m` : `${Math.max(1, mins)}m`;
 }
 
 export function getResourceNodeMaxCharges(node: ResourceNode): number {
@@ -4774,10 +5023,12 @@ export function gatherResource(player: PlayerState, world: WorldState, node: Res
   }
   const skillLv = player.lifeSkills[skillKey].level;
 
-  // Base 1-2 yield with Mining / Foraging skill bonus for extra ore or herbs
+  // Base 1-2 yield with Mining / Foraging skill bonus + World Event harvest bonus
+  const gatherEvent = getActiveWorldEventDef(world.worldEvent?.id);
   let qty = 1;
   if (Math.random() < 0.25 + skillLv * 0.11) qty += 1;
   if (skillLv >= 4 && Math.random() < (skillLv - 3) * 0.08) qty += 1;
+  if (gatherEvent.gatherBonusChance > 0 && Math.random() < gatherEvent.gatherBonusChance) qty += 1;
 
   const inst = createItemInstance(node.itemId, qty);
   addItemOrDropOnGround(player, world, inst, node.x, node.y, 'gather', fx);
@@ -5163,9 +5414,11 @@ export function advanceWorldTurn(
     if (world.hour >= 24) {
       world.hour = 0;
       world.day += 1;
-      pushWorldFeed(world, `Day ${world.day} dawns across the Realm of Valdris.`);
+      rotateDailyWorldEvent(world, player, fx);
     }
   }
+  world.worldSeconds = (world.hour * 60 + world.minute) * 60 + (world.second || 0);
+  tickChestRegeneration(world, player.regionId, fx);
 
   const region = world.regions[player.regionId];
   const d = getDerivedStats(player);
@@ -5610,7 +5863,12 @@ export function restAtCampfireOrInn(player: PlayerState, world: WorldState, isIn
   player.allies.forEach((a) => { a.hp = a.maxHp; });
 
   world.hour = (world.hour + 6) % 24;
-  if (world.hour < 6) world.day += 1;
+  world.worldSeconds = (world.hour * 60 + world.minute) * 60 + (world.second || 0);
+  if (world.hour < 6) {
+    world.day += 1;
+    rotateDailyWorldEvent(world, player);
+  }
+  tickChestRegeneration(world, player.regionId);
   audio.campfire();
   pushLog(
     world,
@@ -5622,10 +5880,20 @@ export function restAtCampfireOrInn(player: PlayerState, world: WorldState, isIn
   return true;
 }
 
-export function recruitNpcToParty(player: PlayerState, world: WorldState, npc: NpcEntity): { ok: boolean; msg: string } {
-  if (player.allies.length >= 2) {
+export function recruitNpcToParty(
+  player: PlayerState,
+  world: WorldState,
+  npc: NpcEntity,
+  onlinePartyPlayerCount = 1
+): { ok: boolean; msg: string } {
+  const activeNpcCount = player.allies.filter((a) => a.kind === 'party_npc').length;
+  const effPlayers = Math.max(1, Math.min(MAX_PARTY_TOTAL_MEMBERS, onlinePartyPlayerCount));
+  if (effPlayers + activeNpcCount >= MAX_PARTY_TOTAL_MEMBERS) {
     audio.error();
-    return { ok: false, msg: 'Your party is full (max 3 total members including you).' };
+    return {
+      ok: false,
+      msg: `Your party is full (max ${MAX_PARTY_TOTAL_MEMBERS} total members: ${effPlayers} player(s) + ${activeNpcCount} NPC(s)).`,
+    };
   }
   const cost = Math.round((npc.recruitCost || 60) * (hasPassive(player, 'bard') ? 0.8 : 1));
   if (player.gold < cost) {
@@ -5913,11 +6181,17 @@ export function getScaledMercenaryOffers(player: PlayerState): MercenaryOffer[] 
 export function hireScaledMercenary(
   player: PlayerState,
   world: WorldState,
-  offer: MercenaryOffer
+  offer: MercenaryOffer,
+  onlinePartyPlayerCount = 1
 ): { ok: boolean; msg: string } {
-  if (player.allies.length >= 2) {
+  const activeNpcCount = player.allies.filter((a) => a.kind === 'party_npc').length;
+  const effPlayers = Math.max(1, Math.min(MAX_PARTY_TOTAL_MEMBERS, onlinePartyPlayerCount));
+  if (effPlayers + activeNpcCount >= MAX_PARTY_TOTAL_MEMBERS) {
     audio.error();
-    return { ok: false, msg: 'Party is full (max 3 total members including you).' };
+    return {
+      ok: false,
+      msg: `Party is full (max ${MAX_PARTY_TOTAL_MEMBERS} total members: ${effPlayers} player(s) + ${activeNpcCount} NPC(s)).`,
+    };
   }
   if (player.allies.some((a) => a.sourceNpcId === offer.id)) {
     audio.error();

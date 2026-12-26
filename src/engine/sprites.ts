@@ -33,122 +33,359 @@ function buildPixelCanvas(grid: string[], palette: Palette, scale = 1): HTMLCanv
   return canvas;
 }
 
-// 16x18 Humanoid pixel-art chassis customized by job / NPC
-function createHumanoidGrid(
-  hatStyle: 'helm' | 'hood' | 'wizard' | 'crown' | 'bandana' | 'hair' | 'mitre' | 'feather' | 'kasa',
-  weaponStyle: 'sword' | 'axe' | 'bow' | 'dagger' | 'staff' | 'mace' | 'flask' | 'grimoire' | 'hammer' | 'lute' | 'katana' | 'none'
-): string[] {
-  const base = [
-    '................',
-    '.....HHHHHH.....',
-    '....HHHHHHHH....',
-    '....HHSSSSHH....',
-    '....HSEESEH.....',
-    '.....SSSSSS.....',
-    '....CCCCCCCC....',
-    '...CCAABBACC....',
-    '...CCABBBACC....',
-    '...SSABBBASS....',
-    '...SSABBBASS....',
-    '.....BBBBBB.....',
-    '.....DD..DD.....',
-    '.....DD..DD.....',
-    '.....LL..LL.....',
-    '....LLL..LLL....',
-    '................',
-    '................',
-  ].map((r) => r.split(''));
+export type SpriteAnimPose =
+  | 'idle0'
+  | 'idle1'
+  | 'idle_blink'
+  | 'idle_wave'
+  | 'walk1'
+  | 'walk2'
+  | 'walk3'
+  | 'walk4';
 
+type HumanoidHatStyle =
+  | 'helm'
+  | 'hood'
+  | 'wizard'
+  | 'crown'
+  | 'bandana'
+  | 'hair'
+  | 'mitre'
+  | 'feather'
+  | 'kasa';
+
+type HumanoidWeaponStyle =
+  | 'sword'
+  | 'axe'
+  | 'bow'
+  | 'dagger'
+  | 'staff'
+  | 'mace'
+  | 'flask'
+  | 'grimoire'
+  | 'hammer'
+  | 'lute'
+  | 'katana'
+  | 'none';
+
+// 16x18 Humanoid pixel-art chassis customized by job / NPC with true multi-frame walk & idle poses
+function createHumanoidGrid(
+  hatStyle: HumanoidHatStyle,
+  weaponStyle: HumanoidWeaponStyle,
+  pose: SpriteAnimPose = 'idle0'
+): string[] {
+  const base: string[][] = Array.from({ length: 18 }, () => Array(16).fill('.'));
   const set = (x: number, y: number, ch: string) => {
     if (y >= 0 && y < base.length && x >= 0 && x < 16) base[y][x] = ch;
   };
+  const stampRows = (startY: number, rows: string[]) => {
+    for (let r = 0; r < rows.length; r++) {
+      const y = startY + r;
+      if (y < 0 || y >= base.length) continue;
+      const line = rows[r];
+      for (let x = 0; x < line.length && x < 16; x++) {
+        if (line[x] !== '.') base[y][x] = line[x];
+      }
+    }
+  };
 
-  if (hatStyle === 'wizard') {
-    set(7, 0, 'H'); set(8, 0, 'H');
-    set(6, 1, 'H'); set(7, 1, 'H'); set(8, 1, 'H'); set(9, 1, 'H');
-    set(3, 2, 'H'); set(12, 2, 'H');
-  } else if (hatStyle === 'helm') {
-    for (let x = 5; x <= 10; x++) set(x, 1, 'M');
-    for (let x = 4; x <= 11; x++) set(x, 2, 'M');
-    set(7, 0, 'G'); set(8, 0, 'G');
-    set(5, 3, 'M'); set(10, 3, 'M');
-  } else if (hatStyle === 'hood') {
-    for (let x = 4; x <= 11; x++) set(x, 1, 'C');
-    set(3, 2, 'C'); set(12, 2, 'C');
-    set(3, 3, 'C'); set(12, 3, 'C');
-    set(4, 4, 'C'); set(11, 4, 'C');
-  } else if (hatStyle === 'mitre') {
-    set(7, 0, 'G'); set(8, 0, 'G');
-    set(6, 1, 'H'); set(7, 1, 'G'); set(8, 1, 'G'); set(9, 1, 'H');
-  } else if (hatStyle === 'feather') {
-    set(11, 0, 'G'); set(12, 0, 'G'); set(11, 1, 'G');
-    for (let x = 4; x <= 11; x++) set(x, 2, 'H');
-  } else if (hatStyle === 'bandana') {
-    for (let x = 4; x <= 11; x++) set(x, 2, 'G');
-    set(12, 2, 'G'); set(13, 3, 'G');
-  } else if (hatStyle === 'kasa') {
-    // Iconic wide conical Ronin bamboo kasa hat
-    set(7, 0, 'H'); set(8, 0, 'H');
-    for (let x = 4; x <= 11; x++) set(x, 1, 'H');
-    for (let x = 2; x <= 13; x++) set(x, 2, 'H');
-    set(1, 3, 'H'); set(2, 3, 'H'); set(13, 3, 'H'); set(14, 3, 'H');
-    set(6, 2, 'G'); set(7, 2, 'G'); set(8, 2, 'G'); set(9, 2, 'G');
+  // Vertical upper-body shift:
+  // - idle1: breathes DOWN 1px while feet remain planted
+  // - walk2 / walk4: passing stride rises UP 1px
+  // - walk1 / walk3 / idle0 / idle_blink / idle_wave: grounded neutral height
+  const bodyDy =
+    pose === 'idle1' ? 1 : pose === 'walk2' || pose === 'walk4' ? -1 : 0;
+
+  // 1) Upper body (Head + Torso + Arms) with pose-driven arm swing / blink / greeting wave
+  const faceRow = pose === 'idle_blink' ? '....HSSSSSH.....' : '....HSEESEH.....';
+  const upperRows = [
+    '.....HHHHHH.....', // y=1 + bodyDy
+    '....HHHHHHHH....', // y=2 + bodyDy
+    '....HHSSSSHH....', // y=3 + bodyDy
+    faceRow,            // y=4 + bodyDy
+    '.....SSSSSS.....', // y=5 + bodyDy
+    '....CCCCCCCC....', // y=6 + bodyDy
+    '...CCAABBACC....', // y=7 + bodyDy
+    '...CCABBBACC....', // y=8 + bodyDy
+    '...SSABBBASS....', // y=9 + bodyDy
+    '...SSABBBASS....', // y=10 + bodyDy
+    '.....BBBBBB.....', // y=11 + bodyDy
+  ];
+
+  if (pose === 'walk1') {
+    // Left leg forward -> Left arm swings back (tucked), Right arm swings forward
+    upperRows[6] = '....CAABBACCC...';
+    upperRows[7] = '....CABBBACCC...';
+    upperRows[8] = '....SABBBASSS...';
+    upperRows[9] = '.....ABBBASS....';
+  } else if (pose === 'walk3') {
+    // Right leg forward -> Left arm swings forward, Right arm swings back (tucked)
+    upperRows[6] = '..CCCAABBAC.....';
+    upperRows[7] = '..CCCABBBAC.....';
+    upperRows[8] = '..SSSABBBAS.....';
+    upperRows[9] = '...SSABBBA......';
+  } else if (pose === 'idle_wave') {
+    // Friendly greeting wave: left hand raised up beside head!
+    upperRows[4] = '..SS.SSSSSS.....';
+    upperRows[5] = '..CC.CCCCCCCC...';
+    upperRows[6] = '...CCAABBACC....';
+    upperRows[7] = '....CABBBACC....';
+    upperRows[8] = '.....ABBBASS....';
+    upperRows[9] = '.....ABBBASS....';
   }
 
-  // Weapon overlays
+  stampRows(1 + bodyDy, upperRows);
+
+  // 2) Legs & Boots — grounded on row 15 with real alternating strides!
+  if (pose === 'walk1') {
+    // Contact Left: Left foot planted forward, Right heel kicking up behind
+    stampRows(12, [
+      '....DDD..DDD....',
+      '...DD......DD...',
+      '..LL........LLL.',
+      '..LLL...........',
+    ]);
+  } else if (pose === 'walk2') {
+    // Passing A: Left foot supporting beneath body, Right foot bent & lifted passing through
+    stampRows(11, [
+      '.....DDDDDD.....',
+      '.....DD.DD......',
+      '.....DD..LL.....',
+      '.....LL..LL.....',
+      '....LLL.........',
+    ]);
+  } else if (pose === 'walk3') {
+    // Contact Right: Right foot planted forward, Left heel kicking up behind
+    stampRows(12, [
+      '....DDD..DDD....',
+      '...DD......DD...',
+      '.LLL........LL..',
+      '...........LLL..',
+    ]);
+  } else if (pose === 'walk4') {
+    // Passing B: Right foot supporting beneath body, Left foot bent & lifted passing through
+    stampRows(11, [
+      '.....DDDDDD.....',
+      '......DD.DD.....',
+      '.....LL..DD.....',
+      '.....LL..LL.....',
+      '.........LLL....',
+    ]);
+  } else if (pose === 'idle1') {
+    // Grounded exhale: knees flex slightly wider while boots stay planted at row 15
+    stampRows(13, [
+      '....DDD..DDD....',
+      '.....LL..LL.....',
+      '....LLL..LLL....',
+    ]);
+  } else {
+    // Neutral grounded stance (idle0 / idle_blink / idle_wave)
+    stampRows(12, [
+      '.....DD..DD.....',
+      '.....DD..DD.....',
+      '.....LL..LL.....',
+      '....LLL..LLL....',
+    ]);
+  }
+
+  // 3) Hat overlays (move smoothly with head via bodyDy)
+  const setH = (x: number, y: number, ch: string) => {
+    const ty = y + bodyDy;
+    if (ty >= 0 && ty < base.length && x >= 0 && x < 16) base[ty][x] = ch;
+  };
+
+  if (hatStyle === 'wizard') {
+    setH(7, 0, 'H'); setH(8, 0, 'H');
+    setH(6, 1, 'H'); setH(7, 1, 'H'); setH(8, 1, 'H'); setH(9, 1, 'H');
+    setH(3, 2, 'H'); setH(12, 2, 'H');
+  } else if (hatStyle === 'helm') {
+    for (let x = 5; x <= 10; x++) setH(x, 1, 'M');
+    for (let x = 4; x <= 11; x++) setH(x, 2, 'M');
+    setH(7, 0, 'G'); setH(8, 0, 'G');
+    setH(5, 3, 'M'); setH(10, 3, 'M');
+  } else if (hatStyle === 'hood') {
+    for (let x = 4; x <= 11; x++) setH(x, 1, 'C');
+    setH(3, 2, 'C'); setH(12, 2, 'C');
+    setH(3, 3, 'C'); setH(12, 3, 'C');
+    setH(4, 4, 'C'); setH(11, 4, 'C');
+  } else if (hatStyle === 'mitre') {
+    setH(7, 0, 'G'); setH(8, 0, 'G');
+    setH(6, 1, 'H'); setH(7, 1, 'G'); setH(8, 1, 'G'); setH(9, 1, 'H');
+  } else if (hatStyle === 'feather') {
+    setH(11, 0, 'G'); setH(12, 0, 'G'); setH(11, 1, 'G');
+    for (let x = 4; x <= 11; x++) setH(x, 2, 'H');
+  } else if (hatStyle === 'bandana') {
+    for (let x = 4; x <= 11; x++) setH(x, 2, 'G');
+    setH(12, 2, 'G'); setH(13, 3, 'G');
+  } else if (hatStyle === 'crown') {
+    setH(5, 0, 'G'); setH(7, 0, 'G'); setH(8, 0, 'G'); setH(10, 0, 'G');
+    for (let x = 5; x <= 10; x++) setH(x, 1, 'G');
+  } else if (hatStyle === 'kasa') {
+    // Iconic wide conical Ronin bamboo kasa hat
+    setH(7, 0, 'H'); setH(8, 0, 'H');
+    for (let x = 4; x <= 11; x++) setH(x, 1, 'H');
+    for (let x = 2; x <= 13; x++) setH(x, 2, 'H');
+    setH(1, 3, 'H'); setH(2, 3, 'H'); setH(13, 3, 'H'); setH(14, 3, 'H');
+    setH(6, 2, 'G'); setH(7, 2, 'G'); setH(8, 2, 'G'); setH(9, 2, 'G');
+  }
+
+  // 4) Weapon & Offhand overlays (swing naturally with arms during walk & idle!)
+  const rDx = pose === 'walk1' ? 1 : pose === 'walk3' ? -1 : 0;
+  const rDy = bodyDy + (pose === 'walk1' ? -1 : pose === 'walk3' ? 1 : 0);
+  const lDx = pose === 'walk3' ? -1 : pose === 'walk1' ? 1 : 0;
+  const lDy = bodyDy + (pose === 'walk3' ? -1 : pose === 'walk1' ? 1 : 0);
+
+  const setR = (x: number, y: number, ch: string) => set(x + rDx, y + rDy, ch);
+  const setL = (x: number, y: number, ch: string) => {
+    if (pose === 'idle_wave') return; // Keep waving left hand unobstructed!
+    set(x + lDx, y + lDy, ch);
+  };
+
   if (weaponStyle === 'sword') {
     // Sword right + shield left
-    set(13, 3, 'W'); set(13, 4, 'W'); set(13, 5, 'W'); set(13, 6, 'W'); set(13, 7, 'W');
-    set(12, 8, 'G'); set(13, 8, 'G'); set(14, 8, 'G'); set(13, 9, 'L');
+    setR(13, 3, 'W'); setR(13, 4, 'W'); setR(13, 5, 'W'); setR(13, 6, 'W'); setR(13, 7, 'W');
+    setR(12, 8, 'G'); setR(13, 8, 'G'); setR(14, 8, 'G'); setR(13, 9, 'L');
     // Shield
-    set(1, 7, 'M'); set(2, 7, 'M'); set(1, 8, 'M'); set(2, 8, 'G'); set(1, 9, 'M'); set(2, 9, 'M'); set(2, 10, 'M');
+    setL(1, 7, 'M'); setL(2, 7, 'M'); setL(1, 8, 'M'); setL(2, 8, 'G'); setL(1, 9, 'M'); setL(2, 9, 'M'); setL(2, 10, 'M');
   } else if (weaponStyle === 'axe') {
-    for (let y = 3; y <= 10; y++) set(13, y, 'L');
-    set(11, 3, 'W'); set(12, 3, 'W'); set(14, 3, 'W');
-    set(11, 4, 'W'); set(12, 4, 'W'); set(14, 4, 'W'); set(15, 4, 'W');
-    set(12, 5, 'W'); set(14, 5, 'W');
+    for (let y = 3; y <= 10; y++) setR(13, y, 'L');
+    setR(11, 3, 'W'); setR(12, 3, 'W'); setR(14, 3, 'W');
+    setR(11, 4, 'W'); setR(12, 4, 'W'); setR(14, 4, 'W'); setR(15, 4, 'W');
+    setR(12, 5, 'W'); setR(14, 5, 'W');
   } else if (weaponStyle === 'bow') {
-    set(13, 3, 'L'); set(14, 4, 'L'); set(14, 5, 'L'); set(14, 6, 'L');
-    set(14, 7, 'L'); set(14, 8, 'L'); set(13, 9, 'L');
-    set(12, 4, 'W'); set(12, 5, 'W'); set(12, 6, 'W'); set(12, 7, 'W'); set(12, 8, 'W');
+    setR(13, 3, 'L'); setR(14, 4, 'L'); setR(14, 5, 'L'); setR(14, 6, 'L');
+    setR(14, 7, 'L'); setR(14, 8, 'L'); setR(13, 9, 'L');
+    setR(12, 4, 'W'); setR(12, 5, 'W'); setR(12, 6, 'W'); setR(12, 7, 'W'); setR(12, 8, 'W');
   } else if (weaponStyle === 'dagger') {
-    set(13, 6, 'W'); set(13, 7, 'W'); set(13, 8, 'W'); set(13, 9, 'G');
-    set(2, 7, 'W'); set(2, 8, 'W'); set(2, 9, 'G');
+    setR(13, 6, 'W'); setR(13, 7, 'W'); setR(13, 8, 'W'); setR(13, 9, 'G');
+    setL(2, 7, 'W'); setL(2, 8, 'W'); setL(2, 9, 'G');
   } else if (weaponStyle === 'staff') {
-    for (let y = 3; y <= 12; y++) set(13, y, 'L');
-    set(12, 2, 'G'); set(13, 1, 'G'); set(14, 2, 'G'); set(13, 2, 'W');
+    for (let y = 3; y <= 12; y++) setR(13, y, 'L');
+    setR(12, 2, 'G'); setR(13, 1, 'G'); setR(14, 2, 'G'); setR(13, 2, 'W');
   } else if (weaponStyle === 'mace') {
-    for (let y = 6; y <= 10; y++) set(13, y, 'L');
-    set(12, 4, 'G'); set(13, 4, 'G'); set(14, 4, 'G');
-    set(12, 5, 'W'); set(13, 5, 'G'); set(14, 5, 'W');
+    for (let y = 6; y <= 10; y++) setR(13, y, 'L');
+    setR(12, 4, 'G'); setR(13, 4, 'G'); setR(14, 4, 'G');
+    setR(12, 5, 'W'); setR(13, 5, 'G'); setR(14, 5, 'W');
   } else if (weaponStyle === 'flask') {
-    set(13, 7, 'W'); set(12, 8, 'G'); set(13, 8, 'G'); set(14, 8, 'G');
-    set(12, 9, 'G'); set(13, 9, 'W'); set(14, 9, 'G');
-    set(2, 8, 'W'); set(2, 9, 'L');
+    setR(13, 7, 'W'); setR(12, 8, 'G'); setR(13, 8, 'G'); setR(14, 8, 'G');
+    setR(12, 9, 'G'); setR(13, 9, 'W'); setR(14, 9, 'G');
+    setL(2, 8, 'W'); setL(2, 9, 'L');
   } else if (weaponStyle === 'grimoire') {
-    set(12, 6, 'G'); set(13, 6, 'G'); set(14, 6, 'G');
-    set(12, 7, 'G'); set(13, 7, 'W'); set(14, 7, 'G');
-    set(12, 8, 'G'); set(13, 8, 'G'); set(14, 8, 'G');
-    for (let y = 4; y <= 11; y++) set(2, y, 'L');
-    set(2, 3, 'W');
+    setR(12, 6, 'G'); setR(13, 6, 'G'); setR(14, 6, 'G');
+    setR(12, 7, 'G'); setR(13, 7, 'W'); setR(14, 7, 'G');
+    setR(12, 8, 'G'); setR(13, 8, 'G'); setR(14, 8, 'G');
+    for (let y = 4; y <= 11; y++) setL(2, y, 'L');
+    setL(2, 3, 'W');
   } else if (weaponStyle === 'hammer') {
-    for (let y = 5; y <= 11; y++) set(13, y, 'L');
-    set(11, 3, 'M'); set(12, 3, 'M'); set(13, 3, 'M'); set(14, 3, 'M'); set(15, 3, 'M');
-    set(11, 4, 'W'); set(12, 4, 'M'); set(13, 4, 'M'); set(14, 4, 'M'); set(15, 4, 'W');
+    for (let y = 5; y <= 11; y++) setR(13, y, 'L');
+    setR(11, 3, 'M'); setR(12, 3, 'M'); setR(13, 3, 'M'); setR(14, 3, 'M'); setR(15, 3, 'M');
+    setR(11, 4, 'W'); setR(12, 4, 'M'); setR(13, 4, 'M'); setR(14, 4, 'M'); setR(15, 4, 'W');
   } else if (weaponStyle === 'lute') {
-    set(13, 4, 'L'); set(13, 5, 'L'); set(13, 6, 'L');
-    set(12, 7, 'G'); set(13, 7, 'G'); set(14, 7, 'G');
-    set(12, 8, 'G'); set(13, 8, 'W'); set(14, 8, 'G');
-    set(12, 9, 'G'); set(13, 9, 'G'); set(14, 9, 'G');
+    setR(13, 4, 'L'); setR(13, 5, 'L'); setR(13, 6, 'L');
+    setR(12, 7, 'G'); setR(13, 7, 'G'); setR(14, 7, 'G');
+    setR(12, 8, 'G'); setR(13, 8, 'W'); setR(14, 8, 'G');
+    setR(12, 9, 'G'); setR(13, 9, 'G'); setR(14, 9, 'G');
   } else if (weaponStyle === 'katana') {
     // Curved long katana on right + shorter wakizashi at left hip
-    set(14, 2, 'W'); set(14, 3, 'W'); set(13, 4, 'W'); set(13, 5, 'W'); set(13, 6, 'W'); set(12, 7, 'W');
-    set(12, 8, 'G'); set(13, 8, 'G'); set(12, 9, 'L');
-    set(2, 7, 'W'); set(2, 8, 'W'); set(3, 9, 'G'); set(3, 10, 'L');
+    setR(14, 2, 'W'); setR(14, 3, 'W'); setR(13, 4, 'W'); setR(13, 5, 'W'); setR(13, 6, 'W'); setR(12, 7, 'W');
+    setR(12, 8, 'G'); setR(13, 8, 'G'); setR(12, 9, 'L');
+    setL(2, 7, 'W'); setL(2, 8, 'W'); setL(3, 9, 'G'); setL(3, 10, 'L');
   }
 
   return base.map((r) => r.join(''));
 }
+
+function createSkeletonGrid(pose: SpriteAnimPose = 'idle0'): string[] {
+  const dy = pose === 'idle1' ? 1 : pose === 'walk2' || pose === 'walk4' ? -1 : 0;
+  const base: string[][] = Array.from({ length: 16 }, () => Array(16).fill('.'));
+  const stamp = (startY: number, rows: string[]) => {
+    for (let r = 0; r < rows.length; r++) {
+      const y = startY + r;
+      if (y < 0 || y >= base.length) continue;
+      for (let x = 0; x < rows[r].length && x < 16; x++) {
+        if (rows[r][x] !== '.') base[y][x] = rows[r][x];
+      }
+    }
+  };
+
+  const upper = [
+    '.....WWWWWW.....',
+    '....WWWWWWWW....',
+    pose === 'idle_blink' ? '....WWWWWWWW....' : '....WDDWWDDW....',
+    '....WWWWWWWW....',
+    '.....W.WW.W.....',
+    '....WWWWW.......',
+    pose === 'walk1' ? '....W.WWWW...S..' : pose === 'walk3' ? '..WW..WWWW.S....' : '...WW.WWWW..S...',
+    pose === 'walk1' ? '......WWWW...S..' : pose === 'walk3' ? '..W...WWWW.S....' : '...W..WWWW..S...',
+    pose === 'walk1' ? '.....WWWWWW..S..' : pose === 'walk3' ? '.....WWWWWWG....' : '.....WWWWWW.S...',
+    pose === 'walk1' ? '......W..W...G..' : '......W..W..G...',
+  ];
+  stamp(1 + dy, upper);
+
+  if (pose === 'walk1') {
+    stamp(11, [
+      '....WW...WW.....',
+      '...W.......W....',
+      '..WW........WW..',
+      '..WW............',
+    ]);
+  } else if (pose === 'walk2') {
+    stamp(11, [
+      '.....WW.WW......',
+      '.....W...W......',
+      '.....W...WW.....',
+      '....WW..........',
+    ]);
+  } else if (pose === 'walk3') {
+    stamp(11, [
+      '....WW...WW.....',
+      '...W.......W....',
+      '.WW........WW...',
+      '..........WW....',
+    ]);
+  } else if (pose === 'walk4') {
+    stamp(11, [
+      '.....WW.WW......',
+      '.....W...W......',
+      '....WW...W......',
+      '.........WW.....',
+    ]);
+  } else {
+    stamp(11, [
+      '.....WW..WW.....',
+      '.....W....W.....',
+      '.....W....W.....',
+      '....WW....WW....',
+    ]);
+  }
+  return base.map((r) => r.join(''));
+}
+
+const HUMANOID_ANIM_META: Record<string, { hat: HumanoidHatStyle; weapon: HumanoidWeaponStyle }> = {
+  job_knight: { hat: 'helm', weapon: 'sword' },
+  job_berserker: { hat: 'bandana', weapon: 'axe' },
+  job_ranger: { hat: 'hood', weapon: 'bow' },
+  job_rogue: { hat: 'hood', weapon: 'dagger' },
+  job_mage: { hat: 'wizard', weapon: 'staff' },
+  job_cleric: { hat: 'mitre', weapon: 'mace' },
+  job_alchemist: { hat: 'hair', weapon: 'flask' },
+  job_necromancer: { hat: 'hood', weapon: 'grimoire' },
+  job_blacksmith: { hat: 'bandana', weapon: 'hammer' },
+  job_bard: { hat: 'feather', weapon: 'lute' },
+  job_ronin: { hat: 'kasa', weapon: 'katana' },
+  npc_innkeeper: { hat: 'hair', weapon: 'none' },
+  npc_guild: { hat: 'crown', weapon: 'sword' },
+  npc_merchant: { hat: 'feather', weapon: 'none' },
+  npc_blacksmith: { hat: 'bandana', weapon: 'hammer' },
+  npc_merc_guild: { hat: 'helm', weapon: 'axe' },
+  npc_tavern: { hat: 'bandana', weapon: 'none' },
+  mob_bandit: { hat: 'bandana', weapon: 'sword' },
+  mob_bandit_archer: { hat: 'hood', weapon: 'bow' },
+  mob_lich: { hat: 'wizard', weapon: 'staff' },
+  mob_cursed_knight: { hat: 'helm', weapon: 'axe' },
+  mob_swamp_witch: { hat: 'wizard', weapon: 'staff' },
+  mob_vampire: { hat: 'wizard', weapon: 'sword' },
+};
 
 const JOB_SPRITE_DEFS: Record<string, { grid: string[]; palette: Palette }> = {
   job_knight: {
@@ -2434,7 +2671,12 @@ export function getPlayerHeroSpriteKey(player: Pick<PlayerState, 'activeJob' | '
   return baseKey;
 }
 
-function paintTierEvolutionOverlay(canvas: HTMLCanvasElement, tier: 2 | 3, accentHex: string): HTMLCanvasElement {
+function paintTierEvolutionOverlay(
+  canvas: HTMLCanvasElement,
+  tier: 2 | 3,
+  accentHex: string,
+  pose: SpriteAnimPose = 'idle0'
+): HTMLCanvasElement {
   const out = document.createElement('canvas');
   out.width = canvas.width;
   out.height = canvas.height;
@@ -2444,45 +2686,88 @@ function paintTierEvolutionOverlay(canvas: HTMLCanvasElement, tier: 2 | 3, accen
   const s = 2; // 2px per pixel cell (16x18 -> 32x36)
   const accent = `#${accentHex.replace('#', '')}`;
   const gold = tier === 3 ? '#fef08a' : '#fbbf24';
+  const dy = pose === 'idle1' ? 1 : pose === 'walk2' || pose === 'walk4' ? -1 : 0;
+  const cloakFlare = pose === 'walk1' || pose === 'walk3' ? 1 : 0;
 
-  // Flowing cloak / haori mantle behind torso (drawn BEFORE base sprite so character sits cleanly in front!)
+  // Flowing cloak / haori mantle behind torso (flutters gently during walk strides!)
   ctx.fillStyle = accent;
-  ctx.fillRect(2 * s, 7 * s, 2 * s, 7 * s);
-  ctx.fillRect(12 * s, 7 * s, 2 * s, 7 * s);
+  ctx.fillRect((2 - cloakFlare) * s, (7 + dy) * s, (2 + cloakFlare) * s, 7 * s);
+  ctx.fillRect(12 * s, (7 + dy) * s, (2 + cloakFlare) * s, 7 * s);
   if (tier === 3) {
-    ctx.fillRect(1 * s, 9 * s, 1 * s, 6 * s);
-    ctx.fillRect(14 * s, 9 * s, 1 * s, 6 * s);
+    ctx.fillRect((1 - cloakFlare) * s, (9 + dy) * s, 1 * s, 6 * s);
+    ctx.fillRect((14 + cloakFlare) * s, (9 + dy) * s, 1 * s, 6 * s);
     // Radiant golden mythic halo behind head
     ctx.fillStyle = gold;
-    ctx.fillRect(5 * s, 0 * s, 6 * s, 1 * s);
-    ctx.fillRect(4 * s, 1 * s, 1 * s, 1 * s);
-    ctx.fillRect(11 * s, 1 * s, 1 * s, 1 * s);
+    if (dy >= 0) {
+      ctx.fillRect(5 * s, Math.max(0, 0 + dy) * s, 6 * s, 1 * s);
+      ctx.fillRect(4 * s, (1 + dy) * s, 1 * s, 1 * s);
+      ctx.fillRect(11 * s, (1 + dy) * s, 1 * s, 1 * s);
+    } else {
+      ctx.fillRect(5 * s, 0, 6 * s, 1 * s);
+      ctx.fillRect(4 * s, 0, 1 * s, 1 * s);
+      ctx.fillRect(11 * s, 0, 1 * s, 1 * s);
+    }
   }
 
   // Draw base job sprite on top of mantle
   ctx.drawImage(canvas, 0, 0);
 
-  // Tier 2 / Tier 3 shoulder pauldrons & sash crest
+  // Tier 2 / Tier 3 shoulder pauldrons & sash crest (shift cleanly with breathing/stride)
   ctx.fillStyle = accent;
-  ctx.fillRect(3 * s, 6 * s, 2 * s, 2 * s);
-  ctx.fillRect(11 * s, 6 * s, 2 * s, 2 * s);
+  ctx.fillRect(3 * s, (6 + dy) * s, 2 * s, 2 * s);
+  ctx.fillRect(11 * s, (6 + dy) * s, 2 * s, 2 * s);
   ctx.fillStyle = gold;
-  ctx.fillRect(3 * s, 6 * s, 1 * s, 1 * s);
-  ctx.fillRect(12 * s, 6 * s, 1 * s, 1 * s);
+  ctx.fillRect(3 * s, (6 + dy) * s, 1 * s, 1 * s);
+  ctx.fillRect(12 * s, (6 + dy) * s, 1 * s, 1 * s);
   // Crown / crest jewel at top center
-  ctx.fillRect(7 * s, 0 * s, 2 * s, 1 * s);
+  ctx.fillRect(7 * s, Math.max(0, 0 + dy) * s, 2 * s, 1 * s);
   // Belt buckle / gilded trim
-  ctx.fillRect(7 * s, 10 * s, 2 * s, 1 * s);
+  ctx.fillRect(7 * s, (10 + dy) * s, 2 * s, 1 * s);
 
   if (tier === 3) {
     // Mythic glowing pauldrons + radiant blade/staff gleam
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(7 * s, 0 * s, 2 * s, 1 * s);
-    ctx.fillRect(13 * s, 3 * s, 1 * s, 2 * s);
+    ctx.fillRect(7 * s, Math.max(0, 0 + dy) * s, 2 * s, 1 * s);
+    const wShift = pose === 'walk1' ? 1 : pose === 'walk3' ? -1 : 0;
+    ctx.fillRect((13 + wShift) * s, Math.max(0, 3 + dy) * s, 1 * s, 2 * s);
     ctx.fillStyle = accent;
-    ctx.fillRect(14 * s, 2 * s, 1 * s, 3 * s);
+    ctx.fillRect(Math.min(15, 14 + wShift) * s, Math.max(0, 2 + dy) * s, 1 * s, 3 * s);
   }
   return out;
+}
+
+export function getAnimatedSpriteCanvas(key: string, pose: SpriteAnimPose = 'idle0'): HTMLCanvasElement {
+  if (pose === 'idle0') return getSpriteCanvas(key);
+  const cacheKey = `${key}@${pose}`;
+  const existing = spriteCache.get(cacheKey);
+  if (existing) return existing;
+
+  const tierMatch = key.match(/^(.+)__t([23])_([0-9a-fA-F]{6})$/);
+  if (tierMatch) {
+    const [, baseKey, tierStr, hex] = tierMatch;
+    const baseCanvas = getAnimatedSpriteCanvas(baseKey, pose);
+    const evolved = paintTierEvolutionOverlay(baseCanvas, tierStr === '3' ? 3 : 2, hex, pose);
+    spriteCache.set(cacheKey, evolved);
+    return evolved;
+  }
+
+  const meta = HUMANOID_ANIM_META[key];
+  const def = ALL_SPRITE_DEFS[key];
+  if (meta && def) {
+    const grid = createHumanoidGrid(meta.hat, meta.weapon, pose);
+    const canvas = buildPixelCanvas(grid, def.palette, 2);
+    spriteCache.set(cacheKey, canvas);
+    return canvas;
+  }
+
+  if ((key === 'ally_skeleton' || key === 'mob_skeleton') && def) {
+    const grid = createSkeletonGrid(pose);
+    const canvas = buildPixelCanvas(grid, def.palette, 2);
+    spriteCache.set(cacheKey, canvas);
+    return canvas;
+  }
+
+  return getSpriteCanvas(key);
 }
 
 export function getSpriteCanvas(key: string): HTMLCanvasElement {
@@ -2493,7 +2778,7 @@ export function getSpriteCanvas(key: string): HTMLCanvasElement {
   if (tierMatch) {
     const [, baseKey, tierStr, hex] = tierMatch;
     const baseCanvas = getSpriteCanvas(baseKey);
-    const evolved = paintTierEvolutionOverlay(baseCanvas, tierStr === '3' ? 3 : 2, hex);
+    const evolved = paintTierEvolutionOverlay(baseCanvas, tierStr === '3' ? 3 : 2, hex, 'idle0');
     spriteCache.set(key, evolved);
     return evolved;
   }

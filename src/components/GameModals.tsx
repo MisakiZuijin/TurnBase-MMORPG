@@ -8,12 +8,16 @@ import {
   ItemTemplate,
   JobId,
   LifeSkillKey,
+  MultiplayerChatMessage,
+  MultiplayerInvite,
+  MultiplayerPartyState,
   NpcEntity,
   PartyTactic,
   PlayerState,
   Quest,
   Rarity,
   RegionId,
+  RemotePlayerState,
   SkillDef,
   SkillTreeBranch,
   StatKey,
@@ -152,13 +156,18 @@ import {
   Settings,
   Shield,
   Sparkles,
+  Crown,
+  Send,
   Star,
   Swords,
   Trash2,
+  UserPlus,
+  Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { MAX_PARTY_TOTAL_MEMBERS } from '../data/balanceConfig';
 
 interface GameModalsProps {
   activeModal: ActiveModal;
@@ -168,6 +177,18 @@ interface GameModalsProps {
   activeNpc: NpcEntity | null;
   muted: boolean;
   keybinds: KeybindConfig;
+  mpConnected?: boolean;
+  mpSelfId?: string | null;
+  mpRemotePlayers?: RemotePlayerState[];
+  mpParty?: MultiplayerPartyState | null;
+  mpIncomingInvites?: MultiplayerInvite[];
+  mpChatMessages?: MultiplayerChatMessage[];
+  focusedRemotePlayerId?: string | null;
+  onInvitePlayer?: (targetId: string) => void;
+  onRespondPartyInvite?: (partyId: string, accept: boolean) => void;
+  onLeaveParty?: () => void;
+  onKickPartyMember?: (targetId: string) => void;
+  onSendChat?: (channel: 'region' | 'party', text: string) => void;
   onChangeKeybinds: (next: KeybindConfig) => void;
   onResetKeybinds: () => void;
   onReplayTutorial: (mode: 'overworld' | 'battle') => void;
@@ -354,6 +375,18 @@ export const GameModals: React.FC<GameModalsProps> = ({
   activeNpc,
   muted,
   keybinds,
+  mpConnected = false,
+  mpSelfId = null,
+  mpRemotePlayers = [],
+  mpParty = null,
+  mpIncomingInvites = [],
+  mpChatMessages = [],
+  focusedRemotePlayerId = null,
+  onInvitePlayer,
+  onRespondPartyInvite,
+  onLeaveParty,
+  onKickPartyMember,
+  onSendChat,
   onChangeKeybinds,
   onResetKeybinds,
   onReplayTutorial,
@@ -373,6 +406,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const [craftTab, setCraftTab] = useState<'refining' | 'smithing' | 'alchemy' | 'cooking'>('refining');
   const [jobsTab, setJobsTab] = useState<'skills' | 'passives' | 'guild'>('skills');
   const [settingsTab, setSettingsTab] = useState<'general' | 'controls' | 'guide'>('general');
+  const [chatChannel, setChatChannel] = useState<'region' | 'party'>('region');
+  const [chatDraft, setChatDraft] = useState('');
   const [rebinding, setRebinding] = useState<
     { context: 'overworld'; action: OverworldAction } | { context: 'battle'; action: BattleActionKey } | null
   >(null);
@@ -664,11 +699,14 @@ export const GameModals: React.FC<GameModalsProps> = ({
     crafting: 'Crafting & Refining',
     quests: 'Quests & Party',
     worldmap: 'World Map',
+    party: 'Party & Online Players',
     chest: 'Treasure Chest',
     npc: activeNpc ? `${activeNpc.name} — ${activeNpc.title}` : 'NPC Interaction',
     campfire: 'Campfire Rest',
     settings: 'Settings',
   };
+  const onlinePartyPlayerCount = Math.max(1, mpParty?.members.length || 1);
+  const isInLiveCombat = Date.now() - (player.lastCombatAt || 0) < 5000;
 
   // Organize Active Job's 15-Skill Tree (3 Branches × 5 Tiers)
   const equippedActionSlots = getEquippedActionSlots(player);
@@ -802,8 +840,25 @@ export const GameModals: React.FC<GameModalsProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 bg-[#1e1812] border-b border-[#3a2d1f]">
-          <h2 className="font-display text-lg font-bold text-[#f6e8ce]">{titles[activeModal]}</h2>
+        <div
+          className={`flex items-center justify-between px-5 py-3.5 border-b transition-colors ${
+            isInLiveCombat
+              ? 'bg-[#2a1212] border-rose-700/80'
+              : 'bg-[#1e1812] border-[#3a2d1f]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h2 className="font-display text-lg font-bold text-[#f6e8ce] truncate">{titles[activeModal]}</h2>
+            {isInLiveCombat ? (
+              <span className="px-2 py-0.5 rounded bg-rose-600/30 border border-rose-500/70 text-[10px] font-mono-num font-bold text-rose-200 animate-pulse whitespace-nowrap">
+                IN COMBAT · ESC
+              </span>
+            ) : (
+              <span className="hidden sm:inline-block px-2 py-0.5 rounded bg-[#14100c] border border-[#3a2d1f] text-[9.5px] font-mono-num text-emerald-300/85 whitespace-nowrap">
+                LIVE WORLD
+              </span>
+            )}
+          </div>
           <button
             onClick={onClose}
             className="p-1 text-[#b8a58a] hover:text-white rounded hover:bg-[#2f251b] cursor-pointer"
@@ -4033,7 +4088,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   <div className="flex flex-wrap gap-2.5">
                     <button
                       onClick={() => {
-                        const res = recruitNpcToParty(player, world, activeNpc);
+                        const res = recruitNpcToParty(player, world, activeNpc, onlinePartyPlayerCount);
                         setNpcNotice(res.msg);
                         onMutate();
                         if (res.ok) setTimeout(onClose, 700);
@@ -4438,7 +4493,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                   <button
                                     disabled={partyFull || !canAfford}
                                     onClick={() => {
-                                      const res = hireScaledMercenary(player, world, offer);
+                                      const res = hireScaledMercenary(player, world, offer, onlinePartyPlayerCount);
                                       setNpcNotice(res.msg);
                                       onMutate();
                                     }}
@@ -5239,7 +5294,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       hpThresholdPct: 45,
                       mpEnabled: true,
                       mpThresholdPct: 35,
+                      cureEnabled: true,
                     };
+                    const cureOn = ap.cureEnabled !== false;
                     const updateAutoPot = (patch: Partial<typeof ap>) => {
                       player.autoPotion = { ...ap, ...patch };
                       onMutate();
@@ -5252,7 +5309,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                               Auto-Potion Survival System
                             </div>
                             <div className="text-[11px] text-[#9f8c72] mt-0.5">
-                              Automatically drinks HP or MP potions from your bag when vitals drop below your chosen threshold.
+                              Automatically drinks HP, MP, or Debuff Cure potions from your bag when needed.
                             </div>
                           </div>
                         </div>
@@ -5324,6 +5381,29 @@ export const GameModals: React.FC<GameModalsProps> = ({
                             <span className="font-mono-num text-xs font-bold text-sky-200 w-16 text-right">
                               &le; {ap.mpThresholdPct}% MP
                             </span>
+                          </div>
+                        </div>
+
+                        {/* Auto-Cleanse / Debuff Cure Control */}
+                        <div className="p-2.5 bg-[#130f0c] border border-[#2f2419] rounded space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-emerald-300">Auto Debuff Cure (Antidote / Salve)</span>
+                            <button
+                              onClick={() => {
+                                audio.uiClick();
+                                updateAutoPot({ cureEnabled: !cureOn });
+                              }}
+                              className={`px-2.5 py-0.5 rounded text-[11px] font-bold cursor-pointer border transition-colors ${
+                                cureOn
+                                  ? 'bg-emerald-950/70 border-emerald-500/70 text-emerald-200'
+                                  : 'bg-[#201912] border-[#423324] text-[#9e8c72]'
+                              }`}
+                            >
+                              {cureOn ? 'ENABLED' : 'DISABLED'}
+                            </button>
+                          </div>
+                          <div className="text-[10.5px] text-[#9f8c72]">
+                            Automatically uses matching cure potions when afflicted with Poison, Burn, Bleed, Curse, or Slow.
                           </div>
                         </div>
                       </div>
@@ -5628,6 +5708,419 @@ export const GameModals: React.FC<GameModalsProps> = ({
               </div>
             </div>
           )}
+
+          {/* === MULTIPLAYER PARTY & ONLINE PLAYERS === */}
+          {activeModal === 'party' && (() => {
+            const hiredNpcs = player.allies.filter((a) => a.kind === 'party_npc');
+            const partyMembers = mpParty?.members || [];
+            const isLeader = !mpParty || mpParty.leaderId === mpSelfId;
+            const humanCount = Math.max(1, partyMembers.length);
+            const maxActiveNpcSlots = Math.max(0, MAX_PARTY_TOTAL_MEMBERS - humanCount);
+            const activeNpcCount = Math.min(hiredNpcs.length, maxActiveNpcSlots);
+            const totalActiveSquad = Math.min(MAX_PARTY_TOTAL_MEMBERS, humanCount + activeNpcCount);
+
+            const sortedOnline = [...mpRemotePlayers].sort((a, b) => {
+              if (a.id === focusedRemotePlayerId) return -1;
+              if (b.id === focusedRemotePlayerId) return 1;
+              const aSame = a.regionId === player.regionId ? 0 : 1;
+              const bSame = b.regionId === player.regionId ? 0 : 1;
+              if (aSame !== bSame) return aSame - bSame;
+              return b.level - a.level;
+            });
+
+            const filteredChat = mpChatMessages.filter(
+              (m) => m.channel === 'system' || m.channel === chatChannel
+            );
+
+            const handleSubmitChat = (e: React.FormEvent) => {
+              e.preventDefault();
+              if (!chatDraft.trim()) return;
+              onSendChat?.(chatChannel, chatDraft.trim());
+              setChatDraft('');
+            };
+
+            return (
+              <div className="space-y-4">
+                {/* Summary Banner */}
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded bg-[#1b1510] border border-[#3a2d1f] text-xs">
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-[#f7ebd4] flex items-center gap-2">
+                      <Users className="w-4 h-4 text-emerald-400" />
+                      <span>
+                        Active Squad: {totalActiveSquad}/{MAX_PARTY_TOTAL_MEMBERS} Members
+                      </span>
+                      <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-[#271f17] text-emerald-300 border border-emerald-700/40">
+                        {humanCount} Player{humanCount > 1 ? 's' : ''} + {activeNpcCount} NPC{activeNpcCount !== 1 ? 's' : ''}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#b8a58a]">
+                      Party up with up to {MAX_PARTY_TOTAL_MEMBERS} players or mix freely with hired NPC mercenaries. Party members in the same map share cooperative combat damage, heals, buffs, EXP (+10% synergy), and Gold.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2 py-1 rounded text-[10px] font-mono-num font-bold border ${
+                        mpConnected
+                          ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700/60'
+                          : 'bg-amber-950/70 text-amber-300 border-amber-700/60'
+                      }`}
+                    >
+                      {mpConnected ? `${mpRemotePlayers.length + 1} Online` : 'Reconnecting...'}
+                    </span>
+                    {mpParty && partyMembers.length > 1 && (
+                      <button
+                        onClick={() => onLeaveParty?.()}
+                        className="px-2.5 py-1 rounded bg-rose-950/80 hover:bg-rose-900/80 border border-rose-700/60 text-rose-200 text-[11px] font-bold cursor-pointer"
+                      >
+                        Leave Party
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Pending Invites */}
+                {mpIncomingInvites.length > 0 && (
+                  <div className="p-3 rounded bg-emerald-950/35 border border-emerald-600/60 space-y-2">
+                    <div className="text-xs font-bold text-emerald-300">Incoming Party Invites</div>
+                    <div className="space-y-1.5">
+                      {mpIncomingInvites.map((inv) => (
+                        <div
+                          key={inv.partyId}
+                          className="flex flex-wrap items-center justify-between gap-2 p-2 rounded bg-[#14110e] border border-emerald-700/40 text-xs"
+                        >
+                          <div>
+                            <span className="font-bold text-[#f7ebd4]">{inv.fromName}</span>{' '}
+                            <span className="text-[#b8a58a]">
+                              (Lv.{inv.fromLevel} {JOBS[inv.fromJobId]?.name || inv.fromJobId} · {inv.memberCount}/{MAX_PARTY_TOTAL_MEMBERS} Players)
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              onClick={() => onRespondPartyInvite?.(inv.partyId, true)}
+                              className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
+                            >
+                              Accept
+                            </button>
+                            <button
+                              onClick={() => onRespondPartyInvite?.(inv.partyId, false)}
+                              className="px-2.5 py-1 rounded bg-[#2a1f16] hover:bg-[#3a2a1e] text-[#cbbba0] text-[11px] cursor-pointer"
+                            >
+                              Decline
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {/* Left Column: Current Mixed Party (Players + Hired NPCs) */}
+                  <div className="space-y-3">
+                    <div className="p-3 rounded bg-[#1a140f] border border-[#3a2d1f] space-y-2">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                          Human Party ({humanCount}/{MAX_PARTY_TOTAL_MEMBERS})
+                        </h3>
+                        <span className="text-[10px] text-[#9e8c72]">Click any player on map to invite</span>
+                      </div>
+
+                      {partyMembers.length <= 1 ? (
+                        <div className="p-2.5 rounded bg-[#130f0b] border border-[#2a2017] text-xs text-[#b8a58a]">
+                          <div className="font-semibold text-[#f3e6cf]">
+                            {player.name} (Lv.{player.baseLevel} {JOBS[player.activeJob].name}) — Solo
+                          </div>
+                          <div className="text-[11px] mt-0.5">
+                            Invite up to 2 other online players on the right, or mix with hired NPCs below.
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {partyMembers.map((m) => {
+                            const isMe = m.id === mpSelfId;
+                            const regName = world.regions[m.regionId]?.name || m.regionId;
+                            const hpPct = Math.max(0, Math.min(100, Math.round((m.hp / Math.max(1, m.maxHp)) * 100)));
+                            return (
+                              <div
+                                key={m.id}
+                                className="p-2 rounded bg-[#130f0b] border border-emerald-800/50 space-y-1"
+                              >
+                                <div className="flex items-center justify-between gap-2 text-xs">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    {m.isLeader && <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                                    <span className="font-bold text-[#f7ebd4] truncate">
+                                      {m.name} {isMe ? '(You)' : ''}
+                                    </span>
+                                    <span className="text-[10px] font-mono-num text-emerald-300 shrink-0">
+                                      Lv.{m.level} {JOBS[m.jobId]?.name || m.jobId}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <span
+                                      className={`text-[10px] px-1.5 py-0.5 rounded ${
+                                        m.regionId === player.regionId
+                                          ? 'bg-emerald-950/80 text-emerald-300'
+                                          : 'bg-[#261d15] text-[#9e8c72]'
+                                      }`}
+                                    >
+                                      {regName}
+                                    </span>
+                                    {isLeader && !isMe && (
+                                      <button
+                                        onClick={() => onKickPartyMember?.(m.id)}
+                                        className="px-1.5 py-0.5 rounded bg-rose-950/70 hover:bg-rose-900 text-rose-300 text-[10px] cursor-pointer"
+                                      >
+                                        Kick
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 text-[10px] font-mono-num text-[#cbbba0]">
+                                  <div className="flex-1 h-1.5 bg-[#251d15] rounded overflow-hidden">
+                                    <div
+                                      className="h-full bg-emerald-400"
+                                      style={{ width: `${hpPct}%` }}
+                                    />
+                                  </div>
+                                  <span>
+                                    {m.hp}/{m.maxHp} HP
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Hired NPC Companions (Mixable with Human Players!) */}
+                    <div className="p-3 rounded bg-[#1a140f] border border-[#3a2d1f] space-y-2">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-sky-300">
+                          Hired NPC Companions ({activeNpcCount} Active · {Math.max(0, hiredNpcs.length - activeNpcCount)} Standby)
+                        </h3>
+                        <span className="text-[10px] text-[#9e8c72]">
+                          Slots open for NPC: {maxActiveNpcSlots}
+                        </span>
+                      </div>
+                      {hiredNpcs.length === 0 ? (
+                        <div className="text-[11px] text-[#9e8c72] p-2 rounded bg-[#130f0b] border border-[#2a2017]">
+                          No hired NPC mercenaries yet. Visit the Mercenary Guild or Tavern in Valdris Village to hire NPCs to fill remaining squad slots.
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {hiredNpcs.map((al, idx) => {
+                            const standby = idx >= maxActiveNpcSlots;
+                            return (
+                              <div
+                                key={al.id}
+                                className={`p-2 rounded border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                                  standby
+                                    ? 'bg-[#120e0b] border-[#2c2218] opacity-75'
+                                    : 'bg-[#130f0b] border-sky-800/50'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-bold text-[#f7ebd4] flex items-center gap-1.5">
+                                    <span>{al.name}</span>
+                                    <span className="text-[10px] font-mono-num text-sky-300">
+                                      Lv.{al.level || 1} {al.jobId ? JOBS[al.jobId]?.name : 'Ally'}
+                                    </span>
+                                    {standby && (
+                                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#271f17] text-amber-300">
+                                        Standby (3/3 Full)
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] font-mono-num text-[#b8a58a]">
+                                    HP {al.hp}/{al.maxHp} · ATK {al.atk} · DEF {al.def}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  {(['aggressive', 'defensive', 'support'] as PartyTactic[]).map((tac) => (
+                                    <button
+                                      key={tac}
+                                      onClick={() => {
+                                        al.tactic = tac;
+                                        audio.uiClick();
+                                        onMutate();
+                                      }}
+                                      className={`px-1.5 py-0.5 rounded text-[9.5px] uppercase font-bold cursor-pointer ${
+                                        (al.tactic || 'aggressive') === tac
+                                          ? 'bg-sky-600/80 text-white'
+                                          : 'bg-[#241b13] text-[#9e8c72] hover:text-[#f3e6cf]'
+                                      }`}
+                                    >
+                                      {tac.slice(0, 3)}
+                                    </button>
+                                  ))}
+                                  <button
+                                    onClick={() => {
+                                      player.allies = player.allies.filter((a) => a.id !== al.id);
+                                      pushLog(world, `Dismissed ${al.name} from your squad.`, 'system');
+                                      audio.uiClick();
+                                      onMutate();
+                                    }}
+                                    className="px-1.5 py-0.5 rounded bg-rose-950/70 hover:bg-rose-900 text-rose-300 text-[10px] cursor-pointer"
+                                  >
+                                    Dismiss
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right Column: Online Players Directory + Live Chat */}
+                  <div className="space-y-3">
+                    <div className="p-3 rounded bg-[#1a140f] border border-[#3a2d1f] space-y-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                        Online Adventurers ({mpRemotePlayers.length})
+                      </h3>
+                      {sortedOnline.length === 0 ? (
+                        <div className="p-2.5 rounded bg-[#130f0b] border border-[#2a2017] text-[11px] text-[#b8a58a]">
+                          No other players online right now. Share your game link (or open another browser tab) to meet players live in Valdris!
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                          {sortedOnline.map((rp) => {
+                            const sameMap = rp.regionId === player.regionId;
+                            const inMyParty = !!mpParty?.members.some((m) => m.id === rp.id);
+                            const partyFull = humanCount >= MAX_PARTY_TOTAL_MEMBERS;
+                            const regName = world.regions[rp.regionId]?.name || rp.regionId;
+                            const isFocused = rp.id === focusedRemotePlayerId;
+                            return (
+                              <div
+                                key={rp.id}
+                                className={`p-2 rounded border flex items-center justify-between gap-2 text-xs ${
+                                  isFocused
+                                    ? 'bg-[#221a11] border-amber-500/80'
+                                    : sameMap
+                                      ? 'bg-[#131715] border-emerald-900/50'
+                                      : 'bg-[#130f0b] border-[#2a2017]'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-bold text-[#f7ebd4] flex items-center gap-1.5 truncate">
+                                    <span>{rp.name}</span>
+                                    <span className="text-[10px] font-mono-num text-amber-300">
+                                      Lv.{rp.level} {JOBS[rp.jobId]?.name || rp.jobId}
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-[#9e8c72] flex items-center gap-1.5">
+                                    <span className={sameMap ? 'text-emerald-300 font-semibold' : ''}>
+                                      {sameMap ? `Nearby · ${regName}` : regName}
+                                    </span>
+                                    {rp.npcCount > 0 && <span>· {rp.npcCount} NPC</span>}
+                                  </div>
+                                </div>
+                                {inMyParty ? (
+                                  <span className="px-2 py-1 rounded bg-emerald-950/70 text-emerald-300 text-[10px] font-bold shrink-0">
+                                    In Party
+                                  </span>
+                                ) : rp.partyId ? (
+                                  <span className="px-2 py-1 rounded bg-[#251d15] text-[#9e8c72] text-[10px] shrink-0">
+                                    Busy
+                                  </span>
+                                ) : (
+                                  <button
+                                    disabled={partyFull || !isLeader}
+                                    onClick={() => onInvitePlayer?.(rp.id)}
+                                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-[10.5px] flex items-center gap-1 cursor-pointer shrink-0"
+                                  >
+                                    <UserPlus className="w-3 h-3" />
+                                    {partyFull ? 'Full' : 'Invite'}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Live Region & Party Chat */}
+                    <div className="p-3 rounded bg-[#1a140f] border border-[#3a2d1f] space-y-2">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#f3e6cf]">
+                          Live Chat
+                        </h3>
+                        <div className="flex items-center gap-1 text-[10px]">
+                          <button
+                            onClick={() => setChatChannel('region')}
+                            className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                              chatChannel === 'region'
+                                ? 'bg-amber-600/80 text-[#140f0a]'
+                                : 'bg-[#261d15] text-[#b8a58a]'
+                            }`}
+                          >
+                            Region
+                          </button>
+                          <button
+                            onClick={() => setChatChannel('party')}
+                            className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                              chatChannel === 'party'
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-[#261d15] text-[#b8a58a]'
+                            }`}
+                          >
+                            Party
+                          </button>
+                        </div>
+                      </div>
+                      <div className="h-32 overflow-y-auto rounded bg-[#110d0a] border border-[#2a2017] p-2 space-y-1 text-[11px]">
+                        {filteredChat.length === 0 ? (
+                          <div className="text-[#8e7c64] italic text-[10.5px]">
+                            No messages yet in {chatChannel} chat. Say hello!
+                          </div>
+                        ) : (
+                          filteredChat.map((m) => (
+                            <div key={m.id} className="leading-snug break-words">
+                              <span
+                                className={`font-bold ${
+                                  m.channel === 'system'
+                                    ? 'text-amber-400'
+                                    : m.channel === 'party'
+                                      ? 'text-emerald-300'
+                                      : 'text-sky-300'
+                                }`}
+                              >
+                                {m.senderName}:
+                              </span>{' '}
+                              <span className="text-[#ebe0cb]">{m.text}</span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                      <form onSubmit={handleSubmitChat} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={chatDraft}
+                          onChange={(e) => setChatDraft(e.target.value)}
+                          maxLength={160}
+                          placeholder={
+                            chatChannel === 'party'
+                              ? 'Message party members...'
+                              : `Message players in ${world.regions[player.regionId]?.name || 'region'}...`
+                          }
+                          className="flex-1 px-2.5 py-1.5 rounded bg-[#110d0a] border border-[#463625] focus:border-amber-500 focus:outline-none text-xs text-[#f7ebd4] placeholder-[#7d6c56]"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3 py-1.5 rounded bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-xs flex items-center gap-1 cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                        </button>
+                      </form>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

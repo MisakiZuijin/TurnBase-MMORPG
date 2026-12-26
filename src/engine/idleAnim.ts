@@ -1,4 +1,5 @@
 import { JobId } from '../types/game';
+import type { SpriteAnimPose } from './sprites';
 
 export interface IdleTransform {
   scaleX: number;
@@ -67,20 +68,19 @@ export function computeIdleTransform(
   const phase = seed * 1.73;
 
   // 1. JOB CHARACTERS & JOB-BASED ALLIES
+  // Feet stay strictly planted on the ground; real pixel-art frames handle breathing, blinking & stepping!
   const jobId = extractJobId(spriteKey);
   if ((category === 'job' || (category === 'ally' && jobId)) && jobId) {
-    // Grounded chest breathing (feet stay planted!)
-    const breath = Math.sin(time * 3.1 + phase);
-    const sway = Math.sin(time * 1.55 + phase * 0.7);
-    let scaleX = 1 - breath * 0.028;
-    let scaleY = 1 + breath * 0.036;
-    let tiltRad = sway * 0.025;
-    let offsetX = sway * 0.014;
-    let offsetY = 0;
+    const sway = Math.sin(time * 1.4 + phase * 0.7);
+    let scaleX = 1;
+    let scaleY = 1;
+    let tiltRad = sway * 0.012;
+    let offsetX = 0;
+    const offsetY = 0; // Grounded — never float/hover off the ground!
 
-    // Periodic unique job idle animation every ~4.6s (lasts 1.35s)
-    const cycleLen = 4.6 + (seed % 5) * 0.35;
-    const quirkDur = 1.35;
+    // Periodic unique job idle flourish every ~5.2s (lasts 1.25s)
+    const cycleLen = 5.2 + (seed % 5) * 0.4;
+    const quirkDur = 1.25;
     const cycleT = (time + seed * 1.1) % cycleLen;
     const quirkActive = cycleT < quirkDur;
     const qp = quirkActive ? clamp01(cycleT / quirkDur) : 0;
@@ -89,91 +89,51 @@ export function computeIdleTransform(
       const bell = Math.sin(qp * Math.PI);
       switch (jobId) {
         case 'knight': {
-          // Firm shield brace & proud chest puff
-          scaleY += bell * 0.05;
-          scaleX += bell * 0.035;
-          tiltRad = -bell * 0.04;
+          tiltRad = -bell * 0.025;
           break;
         }
         case 'berserker': {
-          // Heavy weapon heft + ground stomp at qp ~ 0.45
-          const stomp = qp > 0.35 && qp < 0.6 ? Math.sin(((qp - 0.35) / 0.25) * Math.PI) : 0;
-          scaleY = 1 + bell * 0.07 - stomp * 0.13;
-          scaleX = 1 - bell * 0.04 + stomp * 0.11;
-          tiltRad = Math.sin(qp * Math.PI * 2) * 0.075;
-          offsetY = -Math.sin(Math.min(1, qp * 2.2) * Math.PI) * 0.06;
+          tiltRad = Math.sin(qp * Math.PI * 2) * 0.045;
           break;
         }
         case 'ranger': {
-          // Quick hunter crouch & steady aim lean
-          scaleY -= bell * 0.07;
-          scaleX += bell * 0.05;
-          tiltRad = bell * 0.07;
-          offsetX += bell * 0.04;
+          tiltRad = bell * 0.04;
+          offsetX = bell * 0.015;
           break;
         }
         case 'rogue': {
-          // Rapid agile dagger-spin crouch & shadow flick
-          const flick = Math.sin(qp * Math.PI * 3);
-          scaleY -= bell * 0.06;
-          scaleX += bell * 0.04;
-          tiltRad = flick * 0.095;
-          offsetX += Math.sin(qp * Math.PI * 2) * 0.07;
+          tiltRad = Math.sin(qp * Math.PI * 3) * 0.05;
+          offsetX = Math.sin(qp * Math.PI * 2) * 0.025;
           break;
         }
         case 'mage': {
-          // Brief arcane levitation channel
-          offsetY = -bell * 0.095;
-          scaleY += bell * 0.04;
-          tiltRad = Math.sin(qp * Math.PI * 2) * 0.035;
+          tiltRad = Math.sin(qp * Math.PI * 2) * 0.02;
           break;
         }
         case 'cleric': {
-          // Serene prayer bow & radiant uplift
-          tiltRad = Math.sin(qp * Math.PI) * 0.05;
-          scaleY += bell * 0.045;
-          offsetY = -bell * 0.03;
+          tiltRad = bell * 0.03;
           break;
         }
         case 'alchemist': {
-          // Energetic potion-flask shake
-          const shake = Math.sin(qp * Math.PI * 8) * bell;
-          tiltRad = shake * 0.085;
-          scaleY += Math.abs(shake) * 0.04;
-          offsetX += shake * 0.025;
+          tiltRad = Math.sin(qp * Math.PI * 6) * bell * 0.045;
           break;
         }
         case 'necromancer': {
-          // Sinister dark channel float + slight lean back
-          offsetY = -bell * 0.075;
-          tiltRad = -bell * 0.055;
-          scaleY += bell * 0.04;
+          tiltRad = -bell * 0.03;
           break;
         }
         case 'blacksmith': {
-          // Heavy hammer test bounce & forged impact squash
-          const thud = qp > 0.45 && qp < 0.72 ? Math.sin(((qp - 0.45) / 0.27) * Math.PI) : 0;
-          scaleY = 1 + bell * 0.05 - thud * 0.11;
-          scaleX = 1 + thud * 0.1;
-          tiltRad = Math.sin(qp * Math.PI * 2) * 0.065;
+          tiltRad = Math.sin(qp * Math.PI * 2) * 0.04;
           break;
         }
         case 'bard': {
-          // Cheerful musical strum double-bounce
-          const beat = Math.abs(Math.sin(qp * Math.PI * 3));
-          tiltRad = Math.sin(qp * Math.PI * 3) * 0.085;
-          offsetY = -beat * 0.06;
-          scaleY = 1 + beat * 0.045;
-          scaleX = 1 - beat * 0.03;
+          tiltRad = Math.sin(qp * Math.PI * 3) * 0.05;
           break;
         }
         case 'ronin': {
-          // Calm low iaido draw-stance crouch & crisp steel sheath snap
           const snap = qp > 0.55 && qp < 0.78 ? Math.sin(((qp - 0.55) / 0.23) * Math.PI) : 0;
-          scaleY -= bell * 0.065;
-          scaleX += bell * 0.045;
-          tiltRad = bell * 0.055 - snap * 0.11;
-          offsetX += snap * 0.055;
+          tiltRad = bell * 0.03 - snap * 0.065;
+          offsetX = snap * 0.025;
           break;
         }
       }
@@ -185,7 +145,7 @@ export function computeIdleTransform(
       offsetX,
       offsetY,
       tiltRad,
-      shadowScaleX: 1 + (scaleX - 1) * 0.7 + offsetY * 0.9,
+      shadowScaleX: 1,
       quirkActive,
       quirkProgress: qp,
       quirkKind: jobId,
@@ -338,20 +298,53 @@ export function computeIdleTransform(
     };
   }
 
-  // 3. NPCs & NON-JOB ALLIES (Skeleton allies, villagers, merchants)
-  const breath = Math.sin(time * 2.6 + phase);
-  const sway = Math.sin(time * 1.3 + phase);
+  // 3. NPCs & NON-JOB ALLIES (Strictly grounded; pixel-art sprite frames handle breathing, blink & wave!)
+  const sway = Math.sin(time * 1.2 + phase);
   return {
-    scaleX: 1 - breath * 0.022,
-    scaleY: 1 + breath * 0.03,
-    offsetX: sway * 0.01,
+    scaleX: 1,
+    scaleY: 1,
+    offsetX: 0,
     offsetY: 0,
-    tiltRad: sway * 0.022,
-    shadowScaleX: 1 - breath * 0.02,
+    tiltRad: sway * 0.01,
+    shadowScaleX: 1,
     quirkActive: false,
     quirkProgress: 0,
     quirkKind: 'npc',
   };
+}
+
+/**
+ * Selects the pixel-art sprite pose for an entity based on real movement cadence or idle rhythm.
+ */
+export function selectSpriteAnimPose(
+  isMoving: boolean,
+  walkCycle: number,
+  time: number,
+  seed: number,
+  options?: { frozen?: boolean; dead?: boolean; greetingWave?: boolean }
+): SpriteAnimPose {
+  if (options?.dead || options?.frozen) return 'idle0';
+  if (isMoving) {
+    const idx = ((Math.floor(walkCycle * 4) % 4) + 4) % 4;
+    if (idx === 0) return 'walk1';
+    if (idx === 1) return 'walk2';
+    if (idx === 2) return 'walk3';
+    return 'walk4';
+  }
+  if (options?.greetingWave) {
+    // Alternate friendly wave & upright stance so the NPC's arm visibly waves!
+    return Math.floor(time * 3.4 + seed) % 2 === 0 ? 'idle_wave' : 'idle0';
+  }
+  // Natural periodic blink (~0.17s every ~3.4–4.8s)
+  const blinkCycle = 3.4 + (Math.abs(seed) % 5) * 0.35;
+  const blinkPhase = (time + Math.abs(seed) * 0.91) % blinkCycle;
+  if (blinkPhase < 0.17) {
+    return 'idle_blink';
+  }
+  // Grounded 2-beat pixel breathing (head/shoulders/weapon dip 1px down while boots stay planted)
+  const breathCycle = 1.25 + (Math.abs(seed) % 3) * 0.15;
+  const breathPhase = (time + Math.abs(seed) * 0.53) % breathCycle;
+  return breathPhase < breathCycle * 0.48 ? 'idle1' : 'idle0';
 }
 
 /**

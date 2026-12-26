@@ -432,6 +432,7 @@ export interface ChestEntity {
   lootSeed: number;
   isBossReward?: boolean; // Free keyless chest spawned after defeating a Dungeon Boss
   bossFloorDepth?: number; // Dungeon floor depth boosting rarity drop rates
+  respawnAtWorldSec?: number; // Absolute in-game world seconds when chest regenerates (12 in-game hours)
 }
 
 export type ResourceNodeKind =
@@ -643,6 +644,7 @@ export interface AllyEntity {
   skillCooldowns?: Record<string, number>;
   attackCd?: number;
   skillCd?: number;
+  reviveTimer?: number; // seconds remaining before a KO'd mercenary recovers
   hitFlash: number;
 }
 
@@ -875,6 +877,8 @@ export interface PlayerState {
   potionMaxCd?: number;
   throwableCd?: number;
   throwableMaxCd?: number;
+  skillAnimLock?: number;
+  skillAnimLockMax?: number;
   dashCharges?: number;
   dashRegenAccum?: number;
   dashTimer?: number;
@@ -891,6 +895,7 @@ export interface AutoPotionSettings {
   hpThresholdPct: number; // 15..85%
   mpEnabled: boolean;
   mpThresholdPct: number; // 15..85%
+  cureEnabled?: boolean;  // Automatically use antidote/cure potions against active debuffs
 }
 
 export interface LevelUpBannerEvent {
@@ -909,6 +914,23 @@ export interface LogEntry {
   category: 'combat' | 'loot' | 'survival' | 'world' | 'system' | 'quest';
 }
 
+export type WorldEventId =
+  | 'dense_fog'
+  | 'monster_frenzy'
+  | 'blood_eclipse'
+  | 'fortunes_bounty'
+  | 'astral_surge'
+  | 'gale_winds'
+  | 'iron_tempest'
+  | 'harvest_blessing'
+  | 'cursed_miasma'
+  | 'solar_radiance';
+
+export interface ActiveWorldEvent {
+  id: WorldEventId;
+  dayStarted: number;
+}
+
 export interface WorldState {
   turn: number;
   day: number;
@@ -916,6 +938,7 @@ export interface WorldState {
   minute: number; // 0..59
   second?: number; // 0..59 (advances at 6 in-game seconds per 1 real second)
   worldSeconds?: number;
+  worldEvent?: ActiveWorldEvent;
   regions: Record<RegionId, RegionState>;
   guildBoardQuests: Quest[];
   worldFeed: LogEntry[];
@@ -957,10 +980,78 @@ export type ActiveModal =
   | 'crafting'
   | 'quests'
   | 'worldmap'
+  | 'party'
   | 'chest'
   | 'npc'
   | 'campfire'
   | 'settings';
+
+export interface RemotePlayerState {
+  id: string;
+  name: string;
+  jobId: JobId;
+  jobTier: 1 | 2 | 3;
+  level: number;
+  regionId: RegionId;
+  x: number;
+  y: number;
+  renderX: number;
+  renderY: number;
+  facing: 'left' | 'right';
+  hp: number;
+  maxHp: number;
+  mp: number;
+  maxMp: number;
+  shield: number;
+  isMoving: boolean;
+  partyId: string | null;
+  npcCount: number;
+  lastUpdateAt: number;
+}
+
+export interface MultiplayerPartyMember {
+  id: string;
+  name: string;
+  jobId: JobId;
+  jobTier: 1 | 2 | 3;
+  level: number;
+  regionId: RegionId;
+  hp: number;
+  maxHp: number;
+  mp: number;
+  maxMp: number;
+  shield: number;
+  x: number;
+  y: number;
+  isLeader: boolean;
+}
+
+export interface MultiplayerPartyState {
+  id: string;
+  leaderId: string;
+  members: MultiplayerPartyMember[];
+}
+
+export interface MultiplayerInvite {
+  partyId: string;
+  fromId: string;
+  fromName: string;
+  fromJobId: JobId;
+  fromLevel: number;
+  memberCount: number;
+  expiresAt: number;
+}
+
+export interface MultiplayerChatMessage {
+  id: string;
+  channel: 'region' | 'party' | 'system';
+  senderId: string;
+  senderName: string;
+  senderJobId?: JobId;
+  regionId?: RegionId;
+  text: string;
+  timestamp: number;
+}
 
 export interface CraftingRecipe {
   id: string;

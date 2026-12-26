@@ -34,8 +34,8 @@ export const STARTER_SKILL_POINTS = 2;
 
 export const CROSS_JOB_PASSIVE_MULT = 0.5; // Inherited innate passives from other jobs operate at 50% power
 
-export const TIER_2_UNLOCK_LEVEL = 50;
-export const TIER_3_UNLOCK_LEVEL = 75; // Hidden threshold (UI shows "Lv. ??? (Secret)")
+export const TIER_2_UNLOCK_LEVEL = 30;
+export const TIER_3_UNLOCK_LEVEL = 50; // Hidden threshold (UI shows "Lv. ??? (Secret)")
 export const TIER_3_IS_HIDDEN = true;
 export const TIER_3_LOCKED_LABEL = 'Lv. ??? (Secret)';
 
@@ -73,7 +73,7 @@ export function calcSpeedAttackReductionSec(speed: number): number {
 // Uniform Base Move Speed & Water / Ground Loot Constants
 export const BASE_PLAYER_MOVE_SPEED = 4.1;     // Uniform base tiles/sec for all jobs
 export const MOVE_SPEED_PCT_PER_4_SPD = 0.01;  // +1% move speed per 4 Speed (modest scaling)
-export const WATER_MOVE_SPEED_MULT = 0.85;     // -15% move speed when wading through water
+export const WATER_MOVE_SPEED_MULT = 0.65;     // -35% move speed when wading through water
 export const GROUND_LOOT_DESPAWN_MS = 60_000;  // Uncollected ground drops despawn after 60s
 
 /** Calculates real-time player movement speed (uniform base across all jobs, +1% per 4 Speed). */
@@ -142,9 +142,9 @@ export const SKILL_TIER_MP_SURCHARGE: Record<1 | 2 | 3 | 4 | 5, number> = {
 };
 
 // Physical skill Stamina consumption & Out-of-Battle MP regeneration
-export const PHYSICAL_SKILL_STM_MULT = 2.4;
-export const MARTIAL_UTILITY_STM_MULT = 1.8;
-export const HYBRID_PHYSICAL_STM_MULT = 1.6;
+export const PHYSICAL_SKILL_STM_MULT = 1.65;
+export const MARTIAL_UTILITY_STM_MULT = 1.35;
+export const HYBRID_PHYSICAL_STM_MULT = 1.25;
 export const OUT_OF_BATTLE_MP_REGEN_CAP_RATIO = 0.5; // Passive out-of-battle MP regen caps at 50% of Max MP
 
 export function calcEffectiveSkillStaminaCost(
@@ -160,29 +160,29 @@ export function calcEffectiveSkillStaminaCost(
   const baseStm = Math.max(0, skill.staminaCost || 0);
   const tier = Math.max(1, Math.min(5, skill.treeTier || 1));
   const extraRank = Math.max(0, rank - 1);
-  const aoeBonus = (skill.aoeRadius || 0) > 0 ? 5 : 0;
+  const aoeBonus = (skill.aoeRadius || 0) > 0 ? 3 : 0;
   const isPhysicalStat =
     skill.scalingStat === 'str' ||
     skill.scalingStat === 'dex' ||
     skill.scalingStat === 'vit' ||
     skill.scalingStat === 'agi';
 
-  // Pure physical attack skills consume significantly more Stamina
+  // Balanced physical skill Stamina cost (sustainable with in-combat Stamina regen)
   if (skill.damageType === 'physical') {
-    const scaled = Math.max(14, Math.round(baseStm * PHYSICAL_SKILL_STM_MULT));
-    return scaled + (tier - 1) * 4 + aoeBonus + Math.floor(extraRank * 1.2);
+    const scaled = Math.max(12, Math.round(baseStm * PHYSICAL_SKILL_STM_MULT));
+    return Math.round(scaled + (tier - 1) * 2.5 + aoeBonus + Math.floor(extraRank * 0.7));
   }
 
   // Non-damaging martial stances / shields / taunts using physical stats
   if (!skill.damageType && isPhysicalStat && baseStm > 0) {
-    const scaled = Math.max(10, Math.round(baseStm * MARTIAL_UTILITY_STM_MULT));
-    return scaled + (tier - 1) * 2 + Math.floor(extraRank * 0.8);
+    const scaled = Math.max(8, Math.round(baseStm * MARTIAL_UTILITY_STM_MULT));
+    return scaled + (tier - 1) * 1 + Math.floor(extraRank * 0.5);
   }
 
   // Hybrid physical-weapon skills with elemental/holy/poison damage
   if ((skill.scalingStat === 'str' || skill.scalingStat === 'dex') && baseStm > 0) {
-    const scaled = Math.max(10, Math.round(baseStm * HYBRID_PHYSICAL_STM_MULT));
-    return scaled + (tier - 1) * 2 + (aoeBonus > 0 ? 2 : 0) + Math.floor(extraRank * 0.6);
+    const scaled = Math.max(8, Math.round(baseStm * HYBRID_PHYSICAL_STM_MULT));
+    return scaled + (tier - 1) * 1 + (aoeBonus > 0 ? 2 : 0) + Math.floor(extraRank * 0.4);
   }
 
   return baseStm;
@@ -324,6 +324,14 @@ export const MONSTER_BASE_EXP_MULT = 0.78;
 export const MONSTER_JOB_EXP_MULT = 0.54;
 export const QUEST_JOB_EXP_MULT = 0.72;
 
+// Boss & Mini-Boss EXP adjustments: exempt from level-gap EXP penalty + modest fair base EXP boost
+export const MINI_BOSS_EXP_BONUS_MULT = 1.22; // +22% base EXP for Mini-Bosses
+export const BOSS_EXP_BONUS_MULT = 1.34;      // +34% base EXP for Bosses
+
+// Higher-level monster bonus EXP (+5% per level above player, capped at +25%)
+export const HIGHER_LEVEL_EXP_BONUS_PER_LEVEL_PCT = 5;
+export const HIGHER_LEVEL_EXP_BONUS_MAX_PCT = 25;
+
 export function calcRequiredBaseExp(level: number): number {
   const lv = Math.max(1, Math.min(100, Math.round(level)));
   return Math.round(150 + (lv - 1) * 100 + Math.pow(lv - 1, 2) * 50);
@@ -413,6 +421,19 @@ export const BOSS_SHIELD_REGEN_PCT = 0.03; // Boss & Mini-Boss base shield regen
 export const BOSS_SHIELD_REGEN_MAX_RATIO = 0.15; // Base shield regen is strictly capped at 15% of total maxShield
 export const BOSS_SHIELD_REGEN_INTERVAL_SEC = 3.5; // Every 3.5 real seconds
 export const MOB_SHIELD_SKILL_MULT = 2.15; // Raised base shield skill strength for all shield-bearing mobs
+export const DOT_DAMAGE_SCALE = 0.72; // Global -28% tuning on Poison, Bleed, and Burn DoT ticks for both players & monsters
+
+export function scaleDotPower(rawPower: number): number {
+  return Math.max(1, Math.round(rawPower * DOT_DAMAGE_SCALE));
+}
+
+// Chest Regeneration (12 in-game hours; random tier for normal chests, fixed tier for dungeon boss chests)
+export const CHEST_REGEN_WORLD_HOURS = 12;
+export const CHEST_REGEN_WORLD_SECONDS = CHEST_REGEN_WORLD_HOURS * 3600;
+
+// Multiplayer & Mixed NPC Party Cap (up to 3 total members: e.g. 3 Players, 2 Players + 1 NPC, or 1 Player + 2 NPCs)
+export const MAX_PARTY_TOTAL_MEMBERS = 3;
+export const MAX_PARTY_PLAYERS = 3;
 
 // Overworld (non-dungeon) Boss Random Respawn Window: 3 to 8 real minutes (random, well under 1 hour)
 export const OVERWORLD_BOSS_RESPAWN_MIN_MS = 3 * 60 * 1000;
@@ -1245,8 +1266,8 @@ export interface JobAdvancementRequirementSpec {
   requiredItems: { itemId: string; qty: number }[];
 }
 
-export const TIER_2_PROMOTION_GOLD_COST = 1500;
-export const TIER_3_ASCENSION_GOLD_COST = 5000;
+export const TIER_2_PROMOTION_GOLD_COST = 1200;
+export const TIER_3_ASCENSION_GOLD_COST = 3500;
 
 export function getJobAdvancementRequirements(
   jobId: JobId,
@@ -1257,19 +1278,19 @@ export function getJobAdvancementRequirements(
     const agileJobs: JobId[] = ['rogue', 'ranger', 'bard', 'ronin'];
     const requiredItems = martialJobs.includes(jobId)
       ? [
-          { itemId: 'mat_mithril_ingot', qty: 2 },
-          { itemId: 'mat_silver_ingot', qty: 2 },
+          { itemId: 'mat_silver_ingot', qty: 3 },
+          { itemId: 'mat_iron_ingot', qty: 3 },
           { itemId: 'mat_enchant_crystal', qty: 2 },
         ]
       : agileJobs.includes(jobId)
         ? [
             { itemId: 'mat_silver_ingot', qty: 2 },
-            { itemId: 'mat_moonpetal', qty: 2 },
+            { itemId: 'mat_sunleaf', qty: 3 },
             { itemId: 'mat_enchant_crystal', qty: 2 },
           ]
         : [
             { itemId: 'mat_arcane_essence', qty: 2 },
-            { itemId: 'mat_moonpetal', qty: 2 },
+            { itemId: 'mat_sunleaf', qty: 3 },
             { itemId: 'mat_enchant_crystal', qty: 2 },
           ];
 
@@ -1278,7 +1299,7 @@ export function getJobAdvancementRequirements(
       goldCost: TIER_2_PROMOTION_GOLD_COST,
       trialExaminerName: 'Guild Warden Halric',
       trialExaminerTitle: 'Tier 2 Promotion Examiner',
-      trialExaminerLevel: 48,
+      trialExaminerLevel: 28,
       trialExaminerSprite: 'mob_dark_knight',
       requiredItems,
     };
@@ -1289,7 +1310,7 @@ export function getJobAdvancementRequirements(
     goldCost: TIER_3_ASCENSION_GOLD_COST,
     trialExaminerName: 'Grand Sovereign Arbiter',
     trialExaminerTitle: 'Secret Tier 3 Ascension Examiner',
-    trialExaminerLevel: 72,
+    trialExaminerLevel: 48,
     trialExaminerSprite: 'boss_dragon',
     requiredItems: [
       { itemId: 'mat_adamantite_ingot', qty: 2 },

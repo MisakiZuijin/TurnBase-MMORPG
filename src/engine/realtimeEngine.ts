@@ -23,14 +23,17 @@ import {
   WATER_MOVE_SPEED_MULT,
   WORLD_TIME_SCALE,
   calcDashRegenSec,
+  calcEnemyDodgeChance,
   calcMobInnateBaseShield,
   calcMobSkillShieldAmount,
   calcPlayerMoveSpeed,
   calcSpeedAttackReductionSec,
   getThrowablePotionCooldownSec,
   rollOverworldBossRespawnDelayMs,
+  scaleDotPower,
 } from '../data/balanceConfig';
 import { MONSTER_TEMPLATES } from '../data/monsters';
+import { getActiveWorldEventDef } from '../data/worldEvents';
 import {
   FxSink,
   applyStatus,
@@ -57,10 +60,17 @@ import {
   removeItemByTemplate,
   repositionAlliesNearPlayer,
   revealFog,
+  rotateDailyWorldEvent,
+  tickChestRegeneration,
   tickResourceRegeneration,
   tryAutoUsePotion,
 } from './gameLogic';
 import { audio } from './audio';
+import {
+  ActiveHeroSkillAnim,
+  RealtimeSkillEffect,
+  resolveSkillAnimationSpec,
+} from './skillAnimations';
 
 export type ProjectileVisualStyle =
   | 'orb'
@@ -156,9 +166,19 @@ export interface RealtimeDashAfterimage {
   color: string;
 }
 
+export interface RoamWalkerState {
+  homeX: number;
+  homeY: number;
+  targetX: number | null;
+  targetY: number | null;
+  waitTimer: number;
+}
+
 export interface RealtimeState {
   projectiles: RealtimeProjectile[];
   slashArcs: RealtimeSlashArc[];
+  skillEffects: RealtimeSkillEffect[];
+  activeSkillAnim: ActiveHeroSkillAnim | null;
   hazardZones: RealtimeHazardZone[];
   dashAfterimages: RealtimeDashAfterimage[];
   turnAccum: number;
@@ -169,6 +189,7 @@ export interface RealtimeState {
   allyRegenAccum: number;
   autoHpPotCd: number;
   autoMpPotCd: number;
+  autoCurePotCd: number;
   dashGhostAccum: number;
   dashHitIds: string[];
   hungerAccum: number;
@@ -178,6 +199,8 @@ export interface RealtimeState {
   lastTileX: number;
   lastTileY: number;
   hazardCooldown: number;
+  npcRoamStates: Record<string, RoamWalkerState>;
+  allyTownRoamStates: Record<string, RoamWalkerState>;
 }
 
 export interface RealtimeTickResult {
@@ -194,6 +217,8 @@ export function createRealtimeState(): RealtimeState {
   return {
     projectiles: [],
     slashArcs: [],
+    skillEffects: [],
+    activeSkillAnim: null,
     hazardZones: [],
     dashAfterimages: [],
     turnAccum: 0,
@@ -204,6 +229,7 @@ export function createRealtimeState(): RealtimeState {
     allyRegenAccum: 0,
     autoHpPotCd: 0,
     autoMpPotCd: 0,
+    autoCurePotCd: 0,
     dashGhostAccum: 0,
     dashHitIds: [],
     hungerAccum: 0,
@@ -213,6 +239,8 @@ export function createRealtimeState(): RealtimeState {
     lastTileX: -999,
     lastTileY: -999,
     hazardCooldown: 0,
+    npcRoamStates: {},
+    allyTownRoamStates: {},
   };
 }
 
@@ -252,7 +280,8 @@ export function hasLineOfSight(
 function applyMobOnHitDebuff(
   mob: MonsterEntity,
   player: PlayerState,
-  fx: FxSink
+  fx: FxSink,
+  world?: WorldState
 ): void {
   const tpl = MONSTER_TEMPLATES[mob.templateId];
   const st = tpl?.statusOnHit;
@@ -260,18 +289,23 @@ function applyMobOnHitDebuff(
   const effectiveChance = Math.min(0.85, Math.max(st.chance, st.chance * 1.25));
   if (Math.random() >= effectiveChance) return;
 
+  const ev = getActiveWorldEventDef(world?.worldEvent?.id);
   const isHardCc = st.type === 'stun' || st.type === 'freeze';
   const durSec = isHardCc
     ? Math.min(2.2, Math.max(1.4, st.turns * 0.9))
     : Math.min(15, Math.max(9.5, st.turns * 2.8));
   const power =
     st.type === 'poison' || st.type === 'burn' || st.type === 'bleed'
-      ? Math.max(8, Math.round((st.power || 4) * 1.85 + mob.level * 0.55))
+      ? Math.max(6, Math.round(((st.power || 4) * 1.55 + mob.level * 0.45) * ev.mobDotPowerMult))
       : st.type === 'curse' || st.type === 'armor_break'
         ? Math.min(35, Math.max(16, Math.round((st.power || 12) * 1.35)))
         : Math.max(18, st.power || 20);
 
   applyStatus(player.statuses, st.type, durSec, power);
+  const displayPower =
+    st.type === 'poison' || st.type === 'burn' || st.type === 'bleed'
+      ? scaleDotPower(power)
+      : power;
   const color =
     st.type === 'poison'
       ? '#4ade80'
@@ -282,7 +316,7 @@ function applyMobOnHitDebuff(
           : st.type === 'curse'
             ? '#c084fc'
             : '#38bdf8';
-  fx.floatText(player.x, player.y - 0.68, formatStatusValue(st.type, power), color);
+  fx.floatText(player.x, player.y - 0.68, formatStatusValue(st.type, displayPower), color);
 }
 
 function getMobHazardTheme(mob: MonsterEntity, preferQuake = false): {
@@ -297,7 +331,7 @@ function getMobHazardTheme(mob: MonsterEntity, preferQuake = false): {
       element: 'fire',
       color: '#f97316',
       isMagic: true,
-      statusApply: { type: 'burn', turns: 11, power: Math.max(9, Math.round(mob.level * 1.05 + 4)), chance: 0.8 },
+      statusApply: { type: 'burn', turns: 11, power: Math.max(7, Math.round(mob.level * 0.9 + 3)), chance: 0.8 },
     };
   }
   if (/frost|snow|glacial|prism|crystal/i.test(tid)) {
@@ -313,7 +347,7 @@ function getMobHazardTheme(mob: MonsterEntity, preferQuake = false): {
       element: 'poison',
       color: '#4ade80',
       isMagic: true,
-      statusApply: { type: 'poison', turns: 13, power: Math.max(9, Math.round(mob.level * 1.0 + 4)), chance: 0.85 },
+      statusApply: { type: 'poison', turns: 13, power: Math.max(7, Math.round(mob.level * 0.85 + 3)), chance: 0.85 },
     };
   }
   if (/storm|thunder|tempest/i.test(tid)) {
@@ -452,28 +486,49 @@ export function applyDamageToMonster(
   knockY = 0,
   allowLifeSteal = true
 ): { totalDealt: number; killed: boolean; dodged: boolean } {
-  // Enemy Dodge Check (Training Dummy never dodges)
-  const mobDodgeChance = mob.isTrainingDummy ? 0 : Math.min(0.45, 0.05 + (mob.agi || 8) * 0.004);
-  if (damageType === 'physical' && !isCrit && mobDodgeChance > 0 && Math.random() < mobDodgeChance) {
+  // Fair Enemy Dodge Check using centralized balance rule (5% base, 0% when Stunned/Frozen or attacker Stealthed)
+  const isHardCC = hasStatus(mob.statuses, 'stun') || hasStatus(mob.statuses, 'freeze');
+  const attackerStealthed = hasStatus(player.statuses, 'stealth');
+  const mobDodgePct = mob.isTrainingDummy ? 0 : calcEnemyDodgeChance(isHardCC, attackerStealthed);
+  if (damageType === 'physical' && !isCrit && mobDodgePct > 0 && Math.random() * 100 < mobDodgePct) {
     fx?.floatText(mob.x, mob.y - 0.35, 'DODGE', '#cbd5e1');
     return { totalDealt: 0, killed: false, dodged: true };
   }
 
-  // DEF mitigation (uses actual armor_break percentage!)
+  // World Event offense & monster defense modifiers
+  const worldEv = getActiveWorldEventDef(world.worldEvent?.id);
+
+  // Balanced Hybrid % + Light Flat DEF mitigation (prevents high-DEF bosses from crushing fast physical hits/sub-weapons to 1 DMG)
   const sunderSt = mob.statuses.find((s) => s.type === 'armor_break');
   const defBuff = mob.statuses.find((s) => s.type === 'buff_def');
-  let effDef = mob.def;
+  let effDef = Math.round(mob.def * worldEv.mobDefMult);
   if (sunderSt) {
     effDef = Math.round(effDef * Math.max(0.45, 1 - (sunderSt.power || 20) / 100));
   }
   if (defBuff) effDef = Math.round(effDef * (1 + defBuff.power / 100));
 
-  const mitFactor = damageType === 'physical' ? 0.62 : 0.36;
-  let dmg = Math.max(1, Math.round(rawDamage - effDef * mitFactor));
+  const isPhys = damageType === 'physical';
+  let eventScaledRaw = rawDamage * worldEv.playerDmgMult;
+  if (!isPhys && worldEv.playerMagicDmgMult !== 1) {
+    eventScaledRaw *= worldEv.playerMagicDmgMult;
+  }
+  if (isCrit && worldEv.playerCritDmgDelta > 0) {
+    eventScaledRaw *= 1 + worldEv.playerCritDmgDelta / 100;
+  }
+  eventScaledRaw = Math.max(1, Math.round(eventScaledRaw));
 
-  // Holy bonus vs Undead (+35%, matching Radiant Smite & holy skills)
+  const scaledDef = isPhys ? effDef : effDef * 0.72;
+  const defPctRed = scaledDef / (scaledDef + 140);
+  const flatCut = isPhys ? effDef * 0.14 : effDef * 0.08;
+  const minFloor = Math.max(1, Math.round(eventScaledRaw * (isPhys ? 0.14 : 0.18)));
+  let dmg = Math.max(minFloor, Math.round(eventScaledRaw * (1 - defPctRed) - flatCut));
+
+  // Holy bonus vs Undead (+35%, matching Radiant Smite & holy skills) + Solar Radiance undead bonus
   if (damageType === 'holy' && mob.isUndead) {
     dmg = Math.round(dmg * 1.35);
+  }
+  if (mob.isUndead && worldEv.playerUndeadDmgMult !== 1) {
+    dmg = Math.round(dmg * worldEv.playerUndeadDmgMult);
   }
 
   // Wake passive or idle mobs immediately on taking damage (Training Dummy stays rooted)
@@ -555,8 +610,33 @@ export function applyDamageToMonster(
 
   if (!mob.isTrainingDummy && mob.hp <= 0) {
     audio.crit();
-    handleMonsterDeath(player, world, region, mob, fx);
+    const deathRes = handleMonsterDeath(player, world, region, mob, fx);
+    fx?.onPartyCombatAssist?.({
+      templateId: mob.templateId,
+      mobName: mob.name,
+      x: mob.x,
+      y: mob.y,
+      damage: dmg,
+      killed: true,
+      baseExp: deathRes.exp,
+      jobExp: deathRes.jobExp,
+      gold: deathRes.gold,
+    });
     return { totalDealt: dmg, killed: true, dodged: false };
+  }
+
+  if (!mob.isTrainingDummy && dmg > 0) {
+    fx?.onPartyCombatAssist?.({
+      templateId: mob.templateId,
+      mobName: mob.name,
+      x: mob.x,
+      y: mob.y,
+      damage: dmg,
+      killed: false,
+      baseExp: 0,
+      jobExp: 0,
+      gold: 0,
+    });
   }
 
   return { totalDealt: dmg, killed: false, dodged: false };
@@ -580,8 +660,13 @@ function applyDamageToPlayer(
   const derived = getDerivedStats(player);
   player.lastCombatAt = Date.now();
 
-  // Dodge check (capped at 35%; boss/mini-boss telegraphed area skills bypass RNG dodge)
-  const dodgeChance = Math.min(0.35, derived.dodgeChance / 100);
+  const worldEv = getActiveWorldEventDef(world.worldEvent?.id);
+
+  // Dodge check (capped at 35%, +event delta up to 38%; boss/mini-boss telegraphed area skills bypass RNG dodge)
+  const dodgeChance = Math.max(
+    0,
+    Math.min(0.38, (derived.dodgeChance + worldEv.playerDodgeDelta) / 100)
+  );
   if (canDodge && !isMagic && Math.random() < dodgeChance) {
     fx?.floatText(player.x, player.y - 0.45, 'DODGE!', '#38bdf8');
     return false;
@@ -596,8 +681,9 @@ function applyDamageToPlayer(
     blockMult = 0.55; // Blocks 45% of incoming damage
   }
 
+  const scaledIncoming = Math.max(1, Math.round(rawDamage * worldEv.mobDmgMult * worldEv.playerTakenDmgMult));
   const defFactor = isMagic ? 0.42 : 0.68;
-  let dmg = Math.max(1, Math.round((rawDamage - derived.def * defFactor) * blockMult));
+  let dmg = Math.max(1, Math.round((scaledIncoming - derived.def * defFactor) * blockMult));
 
   // Player Shield status absorption
   const shieldSt = player.statuses.find((s) => s.type === 'shield');
@@ -621,22 +707,85 @@ function applyDamageToPlayer(
   fx?.floatText(player.x, player.y - 0.4, `-${dmg}`, '#fb7185');
 
   if (player.hp <= 0) {
-    // Safe Guild Trial protection: Commander Eldrin halts the duel before fatal injury!
-    const trialMob = region.monsters.find((m) => m.guildTrial);
-    if (trialMob) {
-      region.monsters = region.monsters.filter((m) => !m.guildTrial);
-      player.hp = Math.max(1, Math.round(player.maxHp * 0.5));
-      player.mp = Math.max(1, Math.round(player.maxMp * 0.5));
-      player.stamina = Math.max(1, Math.round(player.maxStamina * 0.5));
-      pushLog(
-        world,
-        `Guild Trial halted by Commander Eldrin before fatal injury. Regroup and challenge ${trialMob.guildTrial!.examinerName} again!`,
-        'system'
-      );
-      fx?.floatText(player.x, player.y - 0.6, 'Trial Halted!', '#fbbf24', true);
+    if (tryHaltGuildTrialBeforeDeath(player, world, region, fx)) {
       return false;
     }
     pushLog(world, `You were defeated by ${attackerName}!`, 'combat');
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Safe Guild Trial protection shared across direct hits AND DoT ticks (poison/burn/bleed).
+ * Halts the duel before fatal injury and restores 50% vitals cleanly.
+ */
+function tryHaltGuildTrialBeforeDeath(
+  player: PlayerState,
+  world: WorldState,
+  region: RegionState,
+  fx?: FxSink
+): boolean {
+  const trialMob = region.monsters.find((m) => m.guildTrial);
+  if (!trialMob) return false;
+  region.monsters = region.monsters.filter((m) => !m.guildTrial);
+  player.hp = Math.max(1, Math.round(player.maxHp * 0.5));
+  player.mp = Math.max(1, Math.round(player.maxMp * 0.5));
+  player.stamina = Math.max(1, Math.round(player.maxStamina * 0.5));
+  player.statuses = player.statuses.filter(
+    (s) => s.type !== 'poison' && s.type !== 'burn' && s.type !== 'bleed'
+  );
+  pushLog(
+    world,
+    `Guild Trial halted by Commander Eldrin before fatal injury. Regroup and challenge ${trialMob.guildTrial!.examinerName} again!`,
+    'system'
+  );
+  fx?.floatText(player.x, player.y - 0.6, 'Trial Halted!', '#fbbf24', true);
+  return true;
+}
+
+/**
+ * Applies real-time enemy damage to an active Party Ally / Mercenary / Summon.
+ * Mercenaries enter a temporary 15s KO recovery state instead of being permanently deleted.
+ */
+function applyDamageToAlly(
+  ally: AllyEntity,
+  rawDamage: number,
+  isMagic: boolean,
+  fx?: FxSink
+): boolean {
+  if (ally.hp <= 0) return false;
+  const defBuff = ally.statuses.find((s) => s.type === 'buff_def');
+  const effDef = defBuff ? Math.round(ally.def * (1 + defBuff.power / 100)) : ally.def;
+  const tankBonus = ally.jobId === 'knight' ? 0.78 : 1.0;
+  const defRed = effDef / (effDef + (isMagic ? 125 : 90));
+  let dmg = Math.max(1, Math.round(rawDamage * (1 - defRed) * tankBonus));
+
+  const shieldSt = ally.statuses.find((s) => s.type === 'shield');
+  if (shieldSt && shieldSt.power > 0) {
+    const abs = Math.min(shieldSt.power, dmg);
+    shieldSt.power -= abs;
+    dmg -= abs;
+    if (shieldSt.power <= 0) {
+      ally.statuses = ally.statuses.filter((s) => s !== shieldSt);
+    }
+    if (dmg <= 0) {
+      fx?.floatText(ally.x, ally.y - 0.4, `Blocked ${abs}`, '#60a5fa');
+      return false;
+    }
+  }
+
+  ally.hp = Math.max(0, ally.hp - dmg);
+  ally.hitFlash = 1.0;
+  fx?.floatText(ally.x, ally.y - 0.4, `-${dmg}`, '#fda4af');
+  if (ally.hp <= 0) {
+    if (ally.kind === 'skeleton') {
+      ally.turnsRemaining = 0;
+      fx?.floatText(ally.x, ally.y - 0.65, 'SHATTERED!', '#94a3b8');
+    } else {
+      ally.reviveTimer = 15.0;
+      fx?.floatText(ally.x, ally.y - 0.65, 'DOWNED (15s)', '#fb7185', true);
+    }
     return true;
   }
   return false;
@@ -788,7 +937,8 @@ export function performRealtimeBasicAttack(
   if (stealthCrit) {
     player.statuses = player.statuses.filter((s) => s.type !== 'stealth');
   }
-  const critChance = stealthCrit ? 1.0 : derived.critChance / 100;
+  const worldEv = getActiveWorldEventDef(world.worldEvent?.id);
+  const critChance = stealthCrit ? 1.0 : Math.max(0.01, Math.min(0.95, (derived.critChance + worldEv.playerCritRateDelta) / 100));
   const isCrit = Math.random() < critChance;
   const critMult = (derived.critDamagePct || 125) / 100;
   const isMagicWeapon = wType === 'staff' || wType === 'wand' || wType === 'grimoire' || wType === 'scythe';
@@ -1035,6 +1185,10 @@ export function performRealtimeSubWeaponSkill(
   fx: FxSink,
   rtState: RealtimeState
 ): boolean {
+  if (hasStatus(player.statuses, 'stun') || hasStatus(player.statuses, 'freeze')) {
+    fx.floatText(player.x, player.y - 0.5, hasStatus(player.statuses, 'freeze') ? 'Frozen!' : 'Stunned!', '#94a3b8');
+    return false;
+  }
   const info = getSubWeaponActiveSkillInfo(player);
   if (!info.available) {
     fx.floatText(player.x, player.y - 0.65, 'Equip 1H + Sub-Weapon!', '#94a3b8');
@@ -1343,6 +1497,10 @@ export function throwRealtimePotion(
   fx: FxSink,
   rtState: RealtimeState
 ): boolean {
+  if (hasStatus(player.statuses, 'stun') || hasStatus(player.statuses, 'freeze')) {
+    fx.floatText(player.x, player.y - 0.5, hasStatus(player.statuses, 'freeze') ? 'Frozen!' : 'Stunned!', '#94a3b8');
+    return false;
+  }
   const tpl = ITEM_TEMPLATES[templateId];
   if (!tpl || !tpl.throwable) return false;
   if (countItem(player, templateId) <= 0) {
@@ -1455,6 +1613,10 @@ export function performRealtimeDash(
   fx: FxSink,
   rtState: RealtimeState
 ): boolean {
+  if (hasStatus(player.statuses, 'stun') || hasStatus(player.statuses, 'freeze')) {
+    fx.floatText(player.x, player.y - 0.5, hasStatus(player.statuses, 'freeze') ? 'Frozen!' : 'Stunned!', '#94a3b8');
+    return false;
+  }
   const maxDash = JOB_MAX_DASH_CHARGES[player.activeJob] || 1;
   if (typeof player.dashCharges !== 'number') player.dashCharges = maxDash;
   if (player.dashCharges < 1 || (player.dashTimer || 0) > 0.02) {
@@ -1872,6 +2034,15 @@ export function castRealtimeSkill(
   fx: FxSink,
   rtState: RealtimeState
 ): boolean {
+  if (hasStatus(player.statuses, 'stun') || hasStatus(player.statuses, 'freeze')) {
+    fx.floatText(player.x, player.y - 0.5, hasStatus(player.statuses, 'freeze') ? 'Frozen!' : 'Stunned!', '#94a3b8');
+    return false;
+  }
+  // Global Skill Animation Lock (0.5s – 1.0s): previous skill animation must finish before casting next skill
+  const animLockRem = player.skillAnimLock || 0;
+  if (animLockRem > 0.03) {
+    return false;
+  }
   // Search all active job skills including Tier 2 & Tier 3 advancement skills!
   const activeSkills = getAllActiveJobSkills(player);
   const skill: SkillDef | undefined = activeSkills.find((s) => s.id === skillId);
@@ -1925,6 +2096,59 @@ export function castRealtimeSkill(
   if (dx < -0.1) player.facing = 'left';
   else if (dx > 0.1) player.facing = 'right';
 
+  // Resolve tailored description-matched animation & 0.50s–1.00s animation lock!
+  const animSpec = resolveSkillAnimationSpec(skill);
+  const castNow = performance.now();
+  const castAngle = Math.atan2(dy, dx);
+  player.skillAnimLock = animSpec.animLockSec;
+  player.skillAnimLockMax = animSpec.animLockSec;
+  rtState.activeSkillAnim = {
+    skillId: skill.id,
+    skillName: skill.name,
+    motion: animSpec.motion,
+    color: animSpec.accentColor,
+    angle: castAngle,
+    startedAt: castNow,
+    durationMs: Math.round(animSpec.animLockSec * 1000),
+  };
+
+  // Compute bespoke visual anchor (caster, front melee point, or clamped ranged target)
+  const maxAnimRange = Math.max(2.6, Math.min(8.5, skill.range > 0 ? skill.range : 3.2));
+  let effTx = player.x;
+  let effTy = player.y;
+  if (animSpec.anchor === 'front') {
+    effTx = player.x + dx * Math.min(2.1, maxAnimRange * 0.75);
+    effTy = player.y + dy * Math.min(2.1, maxAnimRange * 0.75);
+  } else if (animSpec.anchor === 'target' || animSpec.anchor === 'line') {
+    const clampedDist = Math.min(maxAnimRange, Math.max(1.5, len));
+    effTx = player.x + dx * clampedDist;
+    effTy = player.y + dy * clampedDist;
+    // Gently snap onto a living enemy near the cursor within range so sky-falls & beams hit dead-center!
+    const nearMob = region.monsters
+      .filter((m) => m.hp > 0 && Math.hypot(m.x - effTx, m.y - effTy) <= 2.1 && Math.hypot(m.x - player.x, m.y - player.y) <= maxAnimRange + 0.8)
+      .sort((a, b) => Math.hypot(a.x - effTx, a.y - effTy) - Math.hypot(b.x - effTx, b.y - effTy))[0];
+    if (nearMob) {
+      effTx = nearMob.x;
+      effTy = nearMob.y;
+    }
+  }
+
+  rtState.skillEffects.push({
+    id: `skfx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    pattern: animSpec.pattern,
+    x: player.x,
+    y: player.y,
+    tx: effTx,
+    ty: effTy,
+    angle: castAngle,
+    radiusTiles: animSpec.radiusTiles,
+    color: animSpec.accentColor,
+    secondaryColor: animSpec.secondaryColor,
+    variant: animSpec.variant,
+    createdAt: castNow,
+    durationMs: animSpec.durationMs,
+  });
+
   const isPartySupport =
     skill.special === 'party_buff' ||
     skill.id === 'cl_o5' ||
@@ -1968,6 +2192,7 @@ export function castRealtimeSkill(
           a.hp = Math.min(a.maxHp, a.hp + heal);
           fx.floatText(a.x, a.y - 0.45, `+${heal} HP`, '#4ade80');
         });
+        fx.onPartySupport?.({ healAmount: heal, skillName: skill.name });
       }
       audio.heal();
       fx.vfx(player.x, player.y, 'heal', '#4ade80', 1.4);
@@ -1984,6 +2209,15 @@ export function castRealtimeSkill(
     }
     if (eff.selfStatus || eff.secondarySelfStatus) {
       applySkillSelfBuff();
+      if (isPartySupport && eff.selfStatus) {
+        fx.onPartySupport?.({
+          shieldAmount: eff.selfStatus.type === 'shield' ? eff.selfStatus.power : 0,
+          buffType: eff.selfStatus.type !== 'shield' ? eff.selfStatus.type : undefined,
+          buffPower: eff.selfStatus.power,
+          buffTurns: getSkillRealTimeBuffSec(eff.selfStatus.type, eff.selfStatus.turns),
+          skillName: skill.name,
+        });
+      }
       audio.magic();
       fx.vfx(player.x, player.y, 'lightning', skill.color || '#38bdf8', 1.3);
     }
@@ -2003,7 +2237,11 @@ export function castRealtimeSkill(
         fullCircle: true,
       });
       for (const mob of region.monsters) {
-        if (Math.hypot(mob.x - player.x, mob.y - player.y) <= tauntRadius) {
+        if (
+          !mob.isTrainingDummy &&
+          Math.hypot(mob.x - player.x, mob.y - player.y) <= tauntRadius &&
+          hasLineOfSight(region, player.x, player.y, mob.x, mob.y)
+        ) {
           mob.alerted = true;
           applyStatus(mob.statuses, 'taunt', 4, 1);
           fx.floatText(mob.x, mob.y - 0.65, 'TAUNTED!', '#fbbf24');
@@ -2068,7 +2306,7 @@ export function castRealtimeSkill(
   const bonusCrit = skill.bonusCritChance || 0;
   const isCrit = stealthActive
     ? true
-    : Math.random() < Math.min(0.95, (derived.critChance + bonusCrit) / 100);
+    : Math.random() < Math.max(0.01, Math.min(0.95, (derived.critChance + bonusCrit + getActiveWorldEventDef(world.worldEvent?.id).playerCritRateDelta) / 100));
   const critMult = (derived.critDamagePct || 125) / 100;
   const rawDamage = Math.round((baseStat * mult + eff.statFlatBonus) * (isCrit ? critMult : 1.0));
   const statusApply = eff.statusApply
@@ -2424,6 +2662,8 @@ export function tryTriggerRealtimePortal(
   player.portalCooldownUntil = now + 650;
   rtState.projectiles = [];
   rtState.slashArcs = [];
+  rtState.skillEffects = [];
+  rtState.activeSkillAnim = null;
   rtState.hazardZones = [];
   rtState.lastTileX = -999;
   rtState.lastTileY = -999;
@@ -2480,14 +2720,15 @@ export function tickRealtimeWorld(
   dt: number,
   moveVec: { x: number; y: number },
   fx: FxSink,
-  rtState: RealtimeState
+  rtState: RealtimeState,
+  options?: { maxActivePartyNpcs?: number; serverClockControlled?: boolean }
 ): RealtimeTickResult {
   const now = Date.now();
   let dirtyHud = false;
   let playerDied = false;
   let transitionedRegion = false;
 
-  // 1) Advance Real-Time World Clock: 1 real second = 6 in-game seconds
+  // 1) Advance Real-Time World Clock: 1 real second = WORLD_TIME_SCALE in-game seconds
   const prevSec = Math.floor(world.worldSeconds || 0);
   const nextWorldSeconds = (world.worldSeconds ?? ((world.hour * 60 + world.minute) * 60)) + dt * WORLD_TIME_SCALE;
   world.worldSeconds = nextWorldSeconds;
@@ -2496,9 +2737,12 @@ export function tickRealtimeWorld(
   const newHour = Math.floor(secInDay / 3600);
   const newMinute = Math.floor((secInDay % 3600) / 60);
   const newSecond = secInDay % 60;
-  if (newHour < world.hour && world.hour === 23) {
+  if (newHour < world.hour && world.hour === 23 && !options?.serverClockControlled) {
     world.day += 1;
+    rotateDailyWorldEvent(world, player, fx);
+    dirtyHud = true;
   }
+  const worldEvent = getActiveWorldEventDef(world.worldEvent?.id);
   if (newSecond !== world.second || newMinute !== world.minute || newHour !== world.hour) {
     world.hour = newHour;
     world.minute = newMinute;
@@ -2508,12 +2752,15 @@ export function tickRealtimeWorld(
     }
   }
 
-  // Smoothly advance world.turn counter every ~2 real seconds for logs/history
+  // Smoothly advance world.turn counter every ~2 real seconds for logs/history & resource/chest regen
   rtState.turnAccum += dt;
   if (rtState.turnAccum >= 2.0) {
     rtState.turnAccum -= 2.0;
     world.turn += 1;
     if (tickResourceRegeneration(world, now)) {
+      dirtyHud = true;
+    }
+    if (tickChestRegeneration(world, player.regionId, fx)) {
       dirtyHud = true;
     }
   }
@@ -2543,6 +2790,13 @@ export function tickRealtimeWorld(
       dirtyHud = true;
     }
   }
+  if ((player.skillAnimLock || 0) > 0) {
+    const prevLock = player.skillAnimLock || 0;
+    player.skillAnimLock = Math.max(0, prevLock - dt);
+    if (Math.ceil(prevLock * 10) !== Math.ceil(player.skillAnimLock * 10) || player.skillAnimLock === 0) {
+      dirtyHud = true;
+    }
+  }
   for (const skId of Object.keys(player.cooldowns)) {
     if (player.cooldowns[skId] > 0) {
       player.cooldowns[skId] = Math.max(0, player.cooldowns[skId] - dt);
@@ -2557,23 +2811,27 @@ export function tickRealtimeWorld(
   const triggerDot = rtState.dotAccum >= 1.5;
   if (triggerDot) rtState.dotAccum -= 1.5;
 
+  const region = world.regions[player.regionId];
   const prevStatusCount = player.statuses.length;
   for (const st of player.statuses) {
     st.turns = Math.max(0, st.turns - dt);
     if (triggerDot && (st.type === 'burn' || st.type === 'poison' || st.type === 'bleed')) {
-      const dotDmg = Math.max(2, st.power);
+      const dotDmg = Math.max(1, st.power);
       player.hp = Math.max(0, player.hp - dotDmg);
       player.lastCombatAt = now;
       const dotColor = st.type === 'poison' ? '#4ade80' : st.type === 'bleed' ? '#f43f5e' : '#fb923c';
       fx.floatText(player.x, player.y - 0.35, `-${dotDmg} ${st.type.toUpperCase()}`, dotColor);
-      if (player.hp <= 0) playerDied = true;
+      if (player.hp <= 0) {
+        if (!tryHaltGuildTrialBeforeDeath(player, world, region, fx)) {
+          playerDied = true;
+        }
+      }
       dirtyHud = true;
     }
   }
   player.statuses = player.statuses.filter((s) => s.turns > 0.05);
   if (player.statuses.length !== prevStatusCount) dirtyHud = true;
 
-  const region = world.regions[player.regionId];
   const derived = getDerivedStats(player);
 
   // Sync maxHP/maxMP/maxStamina smoothly with active buffs
@@ -2815,7 +3073,9 @@ export function tickRealtimeWorld(
     const ny = moveVec.y / mag;
     const curMoveTile = region.tiles[Math.floor(player.y + 0.5)]?.[Math.floor(player.x + 0.5)];
     const inWater = curMoveTile === 'water' || curMoveTile === 'swamp_water';
-    const moveSpeed = calcPlayerMoveSpeed(derived.speed, inWater, hasStatus(player.statuses, 'slow'));
+    const moveSpeed =
+      calcPlayerMoveSpeed(derived.speed, inWater, hasStatus(player.statuses, 'slow')) *
+      worldEvent.playerMoveSpeedMult;
     const res = trySlideMove(region, player.x, player.y, nx * moveSpeed * dt, ny * moveSpeed * dt, 0.27);
     player.x = res.x;
     player.y = res.y;
@@ -2830,13 +3090,15 @@ export function tickRealtimeWorld(
     );
   }
 
-  // Fog reveal on tile change
+  // Fog reveal on tile change (respects World Event vision radius modifier!)
   const curTileX = Math.floor(player.x + 0.5);
   const curTileY = Math.floor(player.y + 0.5);
   if (curTileX !== rtState.lastTileX || curTileY !== rtState.lastTileY) {
     rtState.lastTileX = curTileX;
     rtState.lastTileY = curTileY;
-    revealFog(region, curTileX, curTileY, hasStatus(player.statuses, 'night_vision') ? 8 : 6);
+    const baseVision = hasStatus(player.statuses, 'night_vision') ? 8 : 6;
+    const effectiveVision = Math.max(3, baseVision + worldEvent.visionRadiusDelta);
+    revealFog(region, curTileX, curTileY, effectiveVision);
     dirtyHud = true;
   }
 
@@ -2845,9 +3107,9 @@ export function tickRealtimeWorld(
   const stoodTile = region.tiles[curTileY]?.[curTileX];
   if (rtState.hazardCooldown <= 0) {
     if (stoodTile === 'swamp_water' && !hasStatus(player.statuses, 'poison')) {
-      const mirePower = Math.max(8, Math.round(player.maxHp * 0.032));
+      const mirePower = Math.max(6, Math.round(player.maxHp * 0.026));
       applyStatus(player.statuses, 'poison', 12, mirePower);
-      fx.floatText(player.x, player.y - 0.4, `Mire Poison (-${mirePower}/1.5s)!`, '#4ade80');
+      fx.floatText(player.x, player.y - 0.4, `Mire Poison (-${scaleDotPower(mirePower)}/1.5s)!`, '#4ade80');
       rtState.hazardCooldown = 3.0;
     } else if (stoodTile === 'trap_spike') {
       const trapDmg = Math.max(5, Math.round(player.maxHp * 0.06));
@@ -2895,26 +3157,27 @@ export function tickRealtimeWorld(
       rtState.hungerAccum -= 2.0;
       const moveFactor = isMoving ? 1.0 : 0.48;
       const combatExertion = now - (player.lastCombatAt || 0) < 5000 ? 1.35 : 1.0;
-      player.hunger = Math.max(0, player.hunger - 0.56 * moveFactor * combatExertion);
-      player.thirst = Math.max(0, player.thirst - 0.72 * moveFactor * combatExertion);
+      const drainMult = worldEvent.survivalDrainMult;
+      player.hunger = Math.max(0, player.hunger - 0.56 * moveFactor * combatExertion * drainMult);
+      player.thirst = Math.max(0, player.thirst - 0.72 * moveFactor * combatExertion * drainMult);
       dirtyHud = true;
     }
   }
 
-  // 5) Smooth 1-Point-at-a-Time Regeneration (Speed scales dynamically with Regen/sec!)
+  // 5) Smooth 1-Point-at-a-Time Regeneration (Speed scales dynamically with Regen/sec + World Event!)
   //    - HP & MP wait 5s out of battle (2.5x near Campfire or Safe Town)
-  //    - Stamina ALWAYS regenerates even during battle (58% rate in combat, 100% out of combat, 2.5x campfire/town)
+  //    - Stamina ALWAYS regenerates even during battle (74% rate in combat, 100% out of combat, 2.5x campfire/town)
   const regenStatus = getPlayerRegenState(player, region, now);
   const survivalPenalty = derived.isHungry || derived.isThirsty ? 0.35 : 1.0;
   const passives = getEquippedPassiveBonuses(player);
   const safeOrCampMult = regenStatus.campfireBoost ? CAMPFIRE_REGEN_MULT : 1.0;
 
   let regenChanged = false;
-  // Stamina ticks +1 smoothly even inside battle!
+  // Stamina ticks +1 smoothly even inside battle (improved combat recovery for physical rotations)
   if (player.stamina < player.maxStamina) {
-    const baseStmPerSec = Math.max(2.6, player.maxStamina * 0.048);
-    const combatStmMult = regenStatus.inCombat ? 0.58 : 1.0;
-    const stmRatePerSec = baseStmPerSec * safeOrCampMult * survivalPenalty * combatStmMult;
+    const baseStmPerSec = Math.max(3.4, player.maxStamina * 0.056);
+    const combatStmMult = regenStatus.inCombat ? 0.74 : 1.0;
+    const stmRatePerSec = baseStmPerSec * safeOrCampMult * survivalPenalty * combatStmMult * worldEvent.staminaRegenMult;
     rtState.stmRegenAccum += stmRatePerSec * dt;
     while (rtState.stmRegenAccum >= 1.0 && player.stamina < player.maxStamina) {
       rtState.stmRegenAccum -= 1.0;
@@ -2929,7 +3192,7 @@ export function tickRealtimeWorld(
   if (regenStatus.regenActive) {
     if (player.hp < player.maxHp) {
       const baseHpPerSec = Math.max(1.4, player.maxHp * 0.017) + (passives.flatHpRegen || 0) * 0.45;
-      const hpRatePerSec = baseHpPerSec * safeOrCampMult * survivalPenalty;
+      const hpRatePerSec = baseHpPerSec * safeOrCampMult * survivalPenalty * worldEvent.hpRegenMult;
       rtState.hpRegenAccum += hpRatePerSec * dt;
       while (rtState.hpRegenAccum >= 1.0 && player.hp < player.maxHp) {
         rtState.hpRegenAccum -= 1.0;
@@ -2945,7 +3208,7 @@ export function tickRealtimeWorld(
       : Math.max(player.mp, Math.round(player.maxMp * OUT_OF_BATTLE_MP_REGEN_CAP_RATIO));
     if (player.mp < mpCap) {
       const baseMpPerSec = Math.max(1.2, player.maxMp * 0.026) + (passives.flatMpRegen || 0) * 0.45;
-      const mpRatePerSec = baseMpPerSec * safeOrCampMult * survivalPenalty;
+      const mpRatePerSec = baseMpPerSec * safeOrCampMult * survivalPenalty * worldEvent.mpRegenMult;
       rtState.mpRegenAccum += mpRatePerSec * dt;
       while (rtState.mpRegenAccum >= 1.0 && player.mp < mpCap) {
         rtState.mpRegenAccum -= 1.0;
@@ -2961,28 +3224,61 @@ export function tickRealtimeWorld(
   }
   if (regenChanged) dirtyHud = true;
 
-  // 5b) Auto-Potion Survival System (Configurable HP% / MP% Thresholds)
+  // 5b) Auto-Potion Survival System (HP% / MP% / Auto-Cleanse — never locks out on global potionCd!)
   if (rtState.autoHpPotCd > 0) rtState.autoHpPotCd = Math.max(0, rtState.autoHpPotCd - dt);
   if (rtState.autoMpPotCd > 0) rtState.autoMpPotCd = Math.max(0, rtState.autoMpPotCd - dt);
-  if (player.hp > 0 && player.autoPotion) {
+  if (rtState.autoCurePotCd > 0) rtState.autoCurePotCd = Math.max(0, rtState.autoCurePotCd - dt);
+  if (player.hp > 0 && player.autoPotion && (player.potionCd || 0) <= 0.05) {
     const hpPct = (player.hp / Math.max(1, player.maxHp)) * 100;
+    const mpPct = (player.mp / Math.max(1, player.maxMp)) * 100;
+    const hasCurableDebuff = player.statuses.some(
+      (s) =>
+        s.type === 'poison' ||
+        s.type === 'burn' ||
+        s.type === 'bleed' ||
+        s.type === 'curse' ||
+        s.type === 'slow' ||
+        s.type === 'armor_break'
+    );
+
+    let usedAutoPot = false;
     if (player.autoPotion.hpEnabled && rtState.autoHpPotCd <= 0 && hpPct <= player.autoPotion.hpThresholdPct) {
       if (tryAutoUsePotion(player, world, 'hp', fx)) {
-        rtState.autoHpPotCd = 1.6;
+        rtState.autoHpPotCd = 0.25;
         fx.floatText(player.x, player.y - 0.85, 'AUTO HP', '#4ade80');
         dirtyHud = true;
+        usedAutoPot = true;
       } else {
-        rtState.autoHpPotCd = 2.5;
+        rtState.autoHpPotCd = 2.5; // No HP potions left in bag
       }
     }
-    const mpPct = (player.mp / Math.max(1, player.maxMp)) * 100;
-    if (player.autoPotion.mpEnabled && rtState.autoMpPotCd <= 0 && mpPct <= player.autoPotion.mpThresholdPct) {
+    if (
+      !usedAutoPot &&
+      player.autoPotion.cureEnabled !== false &&
+      rtState.autoCurePotCd <= 0 &&
+      hasCurableDebuff
+    ) {
+      if (tryAutoUsePotion(player, world, 'cure', fx)) {
+        rtState.autoCurePotCd = 0.35;
+        fx.floatText(player.x, player.y - 0.85, 'AUTO CURE', '#86efac');
+        dirtyHud = true;
+        usedAutoPot = true;
+      } else {
+        rtState.autoCurePotCd = 2.5; // No matching cure potion in bag
+      }
+    }
+    if (
+      !usedAutoPot &&
+      player.autoPotion.mpEnabled &&
+      rtState.autoMpPotCd <= 0 &&
+      mpPct <= player.autoPotion.mpThresholdPct
+    ) {
       if (tryAutoUsePotion(player, world, 'mp', fx)) {
-        rtState.autoMpPotCd = 1.6;
+        rtState.autoMpPotCd = 0.25;
         fx.floatText(player.x, player.y - 0.85, 'AUTO MP', '#60a5fa');
         dirtyHud = true;
       } else {
-        rtState.autoMpPotCd = 2.5;
+        rtState.autoMpPotCd = 2.5; // No MP potions left in bag
       }
     }
   }
@@ -3115,17 +3411,31 @@ export function tickRealtimeWorld(
         if (died) playerDied = true;
         continue;
       }
+      // Enemy projectiles can also strike active Party Allies blocking the line of fire!
+      const hitAlly = player.allies.find(
+        (al) => al.hp > 0 && Math.hypot(al.x - proj.x, al.y - proj.y) <= proj.radius + 0.34
+      );
+      if (hitAlly) {
+        fx.vfx(proj.x, proj.y, proj.damageType === 'fire' ? 'fire' : proj.damageType === 'ice' ? 'ice' : 'dark', proj.color, 0.58);
+        applyDamageToAlly(hitAlly, Math.round(proj.damage * 0.78), proj.damageType !== 'physical', fx);
+        dirtyHud = true;
+        continue;
+      }
     }
 
     aliveProjectiles.push(proj);
   }
   rtState.projectiles = aliveProjectiles;
 
-  // 7) Update Slash Arcs
+  // 7) Update Slash Arcs & Bespoke Skill Animation Effects
   const perfNow = performance.now();
   rtState.slashArcs = rtState.slashArcs.filter((a) => perfNow - a.createdAt < a.durationMs);
+  rtState.skillEffects = rtState.skillEffects.filter((e) => perfNow - e.createdAt < e.durationMs);
+  if (rtState.activeSkillAnim && perfNow - rtState.activeSkillAnim.startedAt >= rtState.activeSkillAnim.durationMs) {
+    rtState.activeSkillAnim = null;
+  }
 
-  // 7b) Update Active Boss & Mini-Boss Area Hazard Zones (constant reliable area damage!)
+  // 7b) Update Active Boss & Mini-Boss Area Hazard Zones (constant reliable area damage to player & allies!)
   if (rtState.hazardZones.length > 0) {
     const aliveZones: RealtimeHazardZone[] = [];
     for (const z of rtState.hazardZones) {
@@ -3134,8 +3444,8 @@ export function tickRealtimeWorld(
       while (z.elapsed >= z.nextTickAt && z.nextTickAt <= z.duration + 0.001) {
         z.ticksFired += 1;
         z.nextTickAt += z.tickInterval;
+        const hitDmg = z.ticksFired === 1 ? z.initialDamage : z.tickDamage;
         if (player.hp > 0 && isPointInHazardZone(player.x, player.y, z)) {
-          const hitDmg = z.ticksFired === 1 ? z.initialDamage : z.tickDamage;
           const died = applyDamageToPlayer(
             player,
             world,
@@ -3152,6 +3462,12 @@ export function tickRealtimeWorld(
           }
           dirtyHud = true;
           if (died) playerDied = true;
+        }
+        for (const al of player.allies) {
+          if (al.hp > 0 && isPointInHazardZone(al.x, al.y, z)) {
+            applyDamageToAlly(al, Math.round(hitDmg * 0.65), z.isMagic, fx);
+            dirtyHud = true;
+          }
         }
       }
       if (z.elapsed < z.duration) {
@@ -3175,7 +3491,7 @@ export function tickRealtimeWorld(
     for (const st of mob.statuses) {
       st.turns = Math.max(0, st.turns - dt);
       if (mobDotTick && (st.type === 'burn' || st.type === 'poison' || st.type === 'bleed')) {
-        const res = applyDamageToMonster(player, world, region, mob, Math.max(2, st.power), false, st.type, fx, 0, 0, false);
+        const res = applyDamageToMonster(player, world, region, mob, Math.max(1, st.power), false, st.type, fx, 0, 0, false);
         if (res.killed) break;
       }
     }
@@ -3200,7 +3516,7 @@ export function tickRealtimeWorld(
     const slowSt = mob.statuses.find((s) => s.type === 'slow');
     const mobTile = region.tiles[Math.floor(mob.y + 0.5)]?.[Math.floor(mob.x + 0.5)];
     const mobWaterMult = mobTile === 'water' || mobTile === 'swamp_water' ? WATER_MOVE_SPEED_MULT : 1.0;
-    const slowMoveMult = (slowSt ? 0.65 : 1.0) * mobWaterMult;
+    const slowMoveMult = (slowSt ? 0.65 : 1.0) * mobWaterMult * worldEvent.mobMoveSpeedMult;
     const slowCdMult = slowSt ? 1.35 : 1.0;
 
     // Boss & Mini-Boss Innate Base Shield Regeneration (capped at 15% of maxShield)
@@ -3208,7 +3524,9 @@ export function tickRealtimeWorld(
     if ((mob.tier === 'boss' || mob.tier === 'elite') && (mob.maxShield || 0) > 0) {
       const shieldRegenCap = Math.max(1, Math.round(mob.maxShield! * BOSS_SHIELD_REGEN_MAX_RATIO));
       if ((mob.shield || 0) < shieldRegenCap) {
-        const shieldPtsPerSec = Math.max(0.8, (mob.maxShield! * BOSS_SHIELD_REGEN_PCT) / BOSS_SHIELD_REGEN_INTERVAL_SEC);
+        const shieldPtsPerSec =
+          Math.max(0.8, (mob.maxShield! * BOSS_SHIELD_REGEN_PCT) / BOSS_SHIELD_REGEN_INTERVAL_SEC) *
+          worldEvent.mobRegenMult;
         mob.shieldRegenAccum = (mob.shieldRegenAccum || 0) + shieldPtsPerSec * dt;
         while (mob.shieldRegenAccum >= 1.0 && (mob.shield || 0) < shieldRegenCap) {
           mob.shieldRegenAccum -= 1.0;
@@ -3236,8 +3554,9 @@ export function tickRealtimeWorld(
     const isRangedMob = mob.range > 1 || mob.ai === 'ranged' || mob.ai === 'caster';
     const isBossOrElite = mob.tier === 'boss' || mob.tier === 'elite';
     // Distinct trigger ranges: NO mob chases unless player enters its detection range AND has unobstructed Line of Sight!
-    const aggroRange =
+    const baseAggroRange =
       mob.tier === 'boss' ? 7.5 : mob.tier === 'elite' ? 6.8 : isRangedMob ? 6.2 : 5.6;
+    const aggroRange = Math.max(3.6, baseAggroRange + worldEvent.mobAggroBonus);
     const chaseBreakDist = mob.tier === 'boss' ? 12.5 : 10.5;
     const arenaLeash = mob.tier === 'boss' ? 14.0 : 12.0;
     const canSeePlayer = distToPlayer <= 14.0 && hasLineOfSight(region, mob.x, mob.y, player.x, player.y);
@@ -3340,7 +3659,7 @@ export function tickRealtimeWorld(
         mob.lungeTimer = 0;
         const lungeDmg = Math.max(1, Math.round(mob.atk * 1.24 * curseDmgMult));
         const died = applyDamageToPlayer(player, world, region, lungeDmg, `${mob.name} Lunge`, false, fx);
-        if (!died) applyMobOnHitDebuff(mob, player, fx);
+        if (!died) applyMobOnHitDebuff(mob, player, fx, world);
         rtState.slashArcs.push({
           id: `mlunge_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           x: mob.x,
@@ -3430,14 +3749,14 @@ export function tickRealtimeWorld(
                 : Math.min(14, Math.max(9.5, tplOnHit.turns * 2.6)),
             power:
               tplOnHit.type === 'poison' || tplOnHit.type === 'burn' || tplOnHit.type === 'bleed'
-                ? Math.max(8, Math.round((tplOnHit.power || 4) * 1.85 + mob.level * 0.5))
+                ? Math.max(6, Math.round((tplOnHit.power || 4) * 1.55 + mob.level * 0.42))
                 : Math.max(18, Math.round((tplOnHit.power || 14) * 1.3)),
             chance: Math.min(0.75, Math.max(0.32, tplOnHit.chance * 1.15)),
           }
         : damageType === 'poison'
-          ? { type: 'poison', turns: 12, power: Math.max(8, Math.round(mob.level * 0.95 + 4)), chance: 0.45 }
+          ? { type: 'poison', turns: 12, power: Math.max(6, Math.round(mob.level * 0.85 + 3)), chance: 0.45 }
           : damageType === 'fire'
-            ? { type: 'burn', turns: 10, power: Math.max(8, Math.round(mob.level * 0.9 + 4)), chance: 0.4 }
+            ? { type: 'burn', turns: 10, power: Math.max(6, Math.round(mob.level * 0.8 + 3)), chance: 0.4 }
             : damageType === 'ice'
               ? { type: 'slow', turns: 7.5, power: 35, chance: 0.45 }
               : damageType === 'dark'
@@ -3749,6 +4068,23 @@ export function tickRealtimeWorld(
         );
         mob.attackCd = (rawBaseCd / mobAtkSpeedMult) * slowCdMult;
 
+        // Pick between Player & nearby engaged Party Allies (Knight tanks hold extra aggro priority unless Player taunted!)
+        const isTauntedByPlayer = hasStatus(mob.statuses, 'taunt');
+        const engagedAllyTarget = !isTauntedByPlayer
+          ? player.allies
+              .filter((al) => al.hp > 0 && Math.hypot(al.x - mob.x, al.y - mob.y) <= attackRange + 0.85 && hasLineOfSight(region, mob.x, mob.y, al.x, al.y))
+              .sort((a, b) => {
+                const scoreA = Math.hypot(a.x - mob.x, a.y - mob.y) - (a.jobId === 'knight' ? 1.4 : 0);
+                const scoreB = Math.hypot(b.x - mob.x, b.y - mob.y) - (b.jobId === 'knight' ? 1.4 : 0);
+                return scoreA - scoreB;
+              })[0]
+          : undefined;
+        const preferAllyHit =
+          engagedAllyTarget &&
+          (Math.hypot(engagedAllyTarget.x - mob.x, engagedAllyTarget.y - mob.y) - (engagedAllyTarget.jobId === 'knight' ? 1.3 : 0) <
+            distToPlayer ||
+            distToPlayer > attackRange + 0.72);
+
         if (isRangedMob) {
           // Ranged mobs fire fast MULTI-PROJECTILE shots (Normal: 2-3, Mini-Boss: 4, Boss: 5!)
           const projCount =
@@ -3764,6 +4100,21 @@ export function tickRealtimeWorld(
           // Boss & Mini-Boss basic attacks reduced by ~12–13%
           const perShotMult = mob.tier === 'boss' ? 0.68 : mob.tier === 'elite' ? 0.7 : 0.86;
           fireMobProjectilePattern(projCount, spreadDeg, projSpeed, perShotMult, false);
+        } else if (preferAllyHit && engagedAllyTarget) {
+          const basicTierMult = mob.tier === 'boss' ? 0.87 : mob.tier === 'elite' ? 0.88 : 1.0;
+          const dmg = Math.max(1, Math.round(mob.atk * basicTierMult * curseDmgMult * (0.95 + Math.random() * 0.16)));
+          rtState.slashArcs.push({
+            id: `mhit_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            x: mob.x,
+            y: mob.y,
+            angle: Math.atan2(engagedAllyTarget.y - mob.y, engagedAllyTarget.x - mob.x),
+            radius: attackRange * 0.9,
+            color: mob.tier === 'boss' ? '#f59e0b' : '#f87171',
+            createdAt: performance.now(),
+            durationMs: 180,
+          });
+          applyDamageToAlly(engagedAllyTarget, dmg, false, fx);
+          dirtyHud = true;
         } else if (distToPlayer <= attackRange + 0.72 && hasLineOfSight(region, mob.x, mob.y, player.x, player.y)) {
           const basicTierMult = mob.tier === 'boss' ? 0.87 : mob.tier === 'elite' ? 0.88 : 1.0;
           const dmg = Math.max(1, Math.round(mob.atk * basicTierMult * curseDmgMult * (0.95 + Math.random() * 0.16)));
@@ -3778,13 +4129,24 @@ export function tickRealtimeWorld(
             durationMs: 180,
           });
           const died = applyDamageToPlayer(player, world, region, dmg, mob.name, false, fx);
-          if (!died) applyMobOnHitDebuff(mob, player, fx);
+          if (!died) applyMobOnHitDebuff(mob, player, fx, world);
           dirtyHud = true;
           if (died) playerDied = true;
         }
       }
       continue;
     }
+
+    // Also allow melee mobs to wind up immediately if an engaged tank/melee ally is right in front of them!
+    const blockingAlly =
+      !isRangedMob && !hasStatus(mob.statuses, 'taunt')
+        ? player.allies.find(
+            (al) =>
+              al.hp > 0 &&
+              Math.hypot(al.x - mob.x, al.y - mob.y) <= attackRange * 0.92 &&
+              hasLineOfSight(region, mob.x, mob.y, al.x, al.y)
+          )
+        : undefined;
 
     // Tactical spacing & chase (+20% extra mob walk speed; clean deadzone prevents corner/kiting jitter)
     const kiteMinDist = isRangedMob ? (mob.tier === 'boss' ? 3.4 : 3.2) : 0;
@@ -3801,6 +4163,8 @@ export function tickRealtimeWorld(
       if ((mob.attackCd || 0) <= 0 && canSeePlayer) {
         mob.windupTimer = baseWindup;
       }
+    } else if (blockingAlly && (mob.attackCd || 0) <= 0) {
+      mob.windupTimer = baseWindup;
     } else if (distToPlayer > attackRange * 0.88 || !canSeePlayer) {
       const baseMove = isRangedMob
         ? mob.tier === 'boss'
@@ -3838,7 +4202,17 @@ export function tickRealtimeWorld(
   }
 
   // 9) Update Party Allies & Summons in Real-Time (Anti-Clump Formation + Role Combat Skills!)
-  const partyList = [...player.allies];
+  // When in a multiplayer party, up to (3 - onlinePartyPlayers) hired NPCs actively deploy; extras stay safely on standby.
+  const maxActiveNpcs = options?.maxActivePartyNpcs ?? 2;
+  let activeNpcSlotsUsed = 0;
+  const partyList = player.allies.filter((a) => {
+    if (a.kind !== 'party_npc') return true;
+    if (activeNpcSlotsUsed < maxActiveNpcs) {
+      activeNpcSlotsUsed += 1;
+      return true;
+    }
+    return false;
+  });
   for (let allyIdx = 0; allyIdx < partyList.length; allyIdx++) {
     const ally = partyList[allyIdx];
     if (ally.turnsRemaining !== undefined) {
@@ -3857,6 +4231,27 @@ export function tickRealtimeWorld(
     if ((ally.attackCd || 0) > 0) ally.attackCd = Math.max(0, (ally.attackCd || 0) - dt);
     if ((ally.skillCd || 0) > 0) ally.skillCd = Math.max(0, (ally.skillCd || 0) - dt);
 
+    // Downed mercenary recovery timer (revives at 45% HP after 15s or immediately once out of combat!)
+    if (ally.hp <= 0) {
+      if (regenStatus.regenActive) {
+        ally.reviveTimer = 0;
+        ally.hp = Math.max(1, Math.round(ally.maxHp * 0.45));
+        fx.vfx(ally.x, ally.y, 'heal', '#4ade80', 0.85);
+        fx.floatText(ally.x, ally.y - 0.55, `${ally.name.split(' ')[0]} Recovered!`, '#4ade80');
+        dirtyHud = true;
+      } else {
+        ally.reviveTimer = Math.max(0, (ally.reviveTimer ?? 15) - dt);
+        if (ally.reviveTimer <= 0) {
+          ally.hp = Math.max(1, Math.round(ally.maxHp * 0.45));
+          fx.vfx(ally.x, ally.y, 'heal', '#4ade80', 0.85);
+          fx.floatText(ally.x, ally.y - 0.55, `${ally.name.split(' ')[0]} Revived!`, '#4ade80');
+          dirtyHud = true;
+        } else {
+          continue;
+        }
+      }
+    }
+
     // Smooth 1-by-1 out-of-combat ally HP regen
     if (regenStatus.regenActive && ally.hp < ally.maxHp) {
       const allyRate = Math.max(1.5, ally.maxHp * 0.025) * safeOrCampMult;
@@ -3870,10 +4265,10 @@ export function tickRealtimeWorld(
     const isRangedAlly = ally.jobId === 'ranger' || ally.jobId === 'mage' || ally.jobId === 'cleric' || ally.range >= 3;
     const isHealerAlly = ally.jobId === 'cleric';
 
-    // Cleric support healing (heals Player or injured Ally when HP < 75%)
+    // Cleric support healing (heals Player or injured/downed Ally when HP < 78%)
     if (isHealerAlly && (ally.skillCd || 0) <= 0) {
       const playerHurt = player.hp > 0 && player.hp < player.maxHp * 0.78;
-      const injuredAlly = player.allies.find((a) => a.hp > 0 && a.hp < a.maxHp * 0.72);
+      const injuredAlly = player.allies.find((a) => a.id !== ally.id && a.hp < a.maxHp * 0.72);
       if (playerHurt || injuredAlly) {
         ally.skillCd = 4.8;
         const healAmt = Math.max(18, Math.round(ally.atk * 1.15 + player.maxHp * 0.14));
@@ -3883,9 +4278,12 @@ export function tickRealtimeWorld(
           fx.floatText(player.x, player.y - 0.55, `+${healAmt} (${ally.name.split(' ')[0]})`, '#4ade80');
         }
         if (injuredAlly) {
+          const wasDown = injuredAlly.hp <= 0;
           const aHeal = Math.round(healAmt * 0.85);
-          injuredAlly.hp = Math.min(injuredAlly.maxHp, injuredAlly.hp + aHeal);
+          injuredAlly.hp = Math.min(injuredAlly.maxHp, Math.max(0, injuredAlly.hp) + aHeal);
+          if (wasDown) injuredAlly.reviveTimer = 0;
           fx.vfx(injuredAlly.x, injuredAlly.y, 'heal', '#4ade80', 0.75);
+          fx.floatText(injuredAlly.x, injuredAlly.y - 0.5, wasDown ? `REVIVED +${aHeal}` : `+${aHeal}`, '#4ade80');
         }
         audio.heal();
         dirtyHud = true;
@@ -3935,17 +4333,18 @@ export function tickRealtimeWorld(
 
     if (targetMob) {
       const d = Math.hypot(targetMob.x - ally.x, targetMob.y - ally.y);
+      const allyHasLos = hasLineOfSight(region, ally.x, ally.y, targetMob.x, targetMob.y);
       const preferredRange = isRangedAlly ? Math.max(4.4, ally.range) : 1.45;
       const strBuff = ally.statuses.find((s) => s.type === 'buff_str');
       const atkMult = strBuff ? 1 + strBuff.power / 100 : 1.0;
 
-      if (isRangedAlly && d < 2.2) {
+      if (isRangedAlly && d < 2.2 && allyHasLos) {
         // Ranged allies kite gently backward instead of hugging monsters
         const awayX = (ally.x - targetMob.x) / Math.max(0.01, d);
         const awayY = (ally.y - targetMob.y) / Math.max(0.01, d);
         desiredVx += awayX * 3.1;
         desiredVy += awayY * 3.1;
-      } else if (d > preferredRange) {
+      } else if (d > preferredRange || !allyHasLos) {
         // Approach target with slight flank offset per ally index so melee allies surround rather than stack!
         const flankAngle = Math.atan2(targetMob.y - ally.y, targetMob.x - ally.x) + (allyIdx % 2 === 0 ? 0.32 : -0.32);
         const chaseSpd = isRangedAlly ? 3.8 : 4.35;
@@ -3953,7 +4352,7 @@ export function tickRealtimeWorld(
         desiredVy += Math.sin(flankAngle) * chaseSpd;
       }
 
-      if (d <= preferredRange + 0.45 && (ally.attackCd || 0) <= 0) {
+      if (d <= preferredRange + 0.45 && allyHasLos && (ally.attackCd || 0) <= 0) {
         if (isRangedAlly) {
           ally.attackCd = ally.jobId === 'ranger' ? 1.05 : 1.25;
           const aimA = Math.atan2(targetMob.y - ally.y, targetMob.x - ally.x);
@@ -4034,7 +4433,75 @@ export function tickRealtimeWorld(
           dirtyHud = true;
         }
       }
+    } else if (region.isSafeZone && ally.kind === 'party_npc') {
+      // Casual random town strolling for hired party mercenaries when inside a safe town!
+      let roam = rtState.allyTownRoamStates[ally.id];
+      if (!roam || Math.hypot(roam.homeX - ally.x, roam.homeY - ally.y) > 12) {
+        roam = {
+          homeX: ally.x,
+          homeY: ally.y,
+          targetX: null,
+          targetY: null,
+          waitTimer: 0.6 + ((allyIdx * 1.1) % 2.4),
+        };
+        rtState.allyTownRoamStates[ally.id] = roam;
+      }
+
+      const dPlayerHome = Math.hypot(player.x - roam.homeX, player.y - roam.homeY);
+      if (dPlayerHome > 9.5) {
+        // Gently shift strolling neighborhood closer when player walks across town
+        roam.homeX = player.x + (allyIdx % 2 === 0 ? -2.2 : 2.2);
+        roam.homeY = player.y + (allyIdx === 0 ? 1.5 : -1.5);
+        roam.targetX = roam.homeX;
+        roam.targetY = roam.homeY;
+        roam.waitTimer = 0;
+      }
+
+      if (roam.targetX !== null && roam.targetY !== null) {
+        const dxT = roam.targetX - ally.x;
+        const dyT = roam.targetY - ally.y;
+        const dT = Math.hypot(dxT, dyT);
+        if (dT < 0.28) {
+          roam.targetX = null;
+          roam.targetY = null;
+          roam.waitTimer = 2.0 + Math.random() * 3.4;
+        } else {
+          const strollSpd = dT > 6.5 ? 3.2 : 1.75;
+          desiredVx += (dxT / dT) * strollSpd;
+          desiredVy += (dyT / dT) * strollSpd;
+        }
+      } else {
+        roam.waitTimer -= dt;
+        if (roam.waitTimer <= 0) {
+          let picked = false;
+          for (let tries = 0; tries < 14; tries++) {
+            const ang = Math.random() * Math.PI * 2;
+            const rad = 1.6 + Math.random() * 4.4;
+            const cx = Math.max(2, Math.min(region.width - 3, Math.round(roam.homeX + Math.cos(ang) * rad)));
+            const cy = Math.max(2, Math.min(region.height - 3, Math.round(roam.homeY + Math.sin(ang) * rad)));
+            const tile = region.tiles[cy]?.[cx];
+            if (
+              tile &&
+              isTileWalkable(tile) &&
+              tile !== 'water' &&
+              tile !== 'swamp_water' &&
+              tile !== 'portal' &&
+              hasLineOfSight(region, ally.x, ally.y, cx, cy) &&
+              !region.npcs.some((n) => Math.hypot(n.x - cx, n.y - cy) < 1.1)
+            ) {
+              roam.targetX = cx + (Math.random() - 0.5) * 0.25;
+              roam.targetY = cy + (Math.random() - 0.5) * 0.25;
+              picked = true;
+              break;
+            }
+          }
+          if (!picked) roam.waitTimer = 1.6;
+        }
+      }
     } else {
+      if (rtState.allyTownRoamStates[ally.id]) {
+        delete rtState.allyTownRoamStates[ally.id];
+      }
       // Distinct follow formation slots around player (left-flank vs right-flank, ranged slightly behind)
       const faceDir = player.facing === 'left' ? -1 : 1;
       const slotOffsetX = (allyIdx === 0 ? -1.45 : 1.45) - (isRangedAlly ? faceDir * 0.9 : 0);
@@ -4068,6 +4535,99 @@ export function tickRealtimeWorld(
       );
       ally.x = step.x;
       ally.y = step.y;
+      if (!step.moved && region.isSafeZone && rtState.allyTownRoamStates[ally.id]) {
+        rtState.allyTownRoamStates[ally.id].targetX = null;
+        rtState.allyTownRoamStates[ally.id].targetY = null;
+        rtState.allyTownRoamStates[ally.id].waitTimer = 1.4;
+      }
+    }
+  }
+
+  // 9b) Real-Time Town / Spawn Wandering for Recruitable Party NPCs (Alden, Sera, Mira, Corin, etc.)
+  for (let nIdx = 0; nIdx < region.npcs.length; nIdx++) {
+    const npc = region.npcs[nIdx];
+    if (!npc.roams && npc.role !== 'adventurer') continue;
+    const roamKey = `${region.id}:${npc.id}`;
+    let st = rtState.npcRoamStates[roamKey];
+    if (!st) {
+      st = {
+        homeX: npc.x,
+        homeY: npc.y,
+        targetX: null,
+        targetY: null,
+        waitTimer: 0.7 + ((nIdx * 1.37) % 2.6),
+      };
+      rtState.npcRoamStates[roamKey] = st;
+    }
+
+    // Pause politely whenever player walks near so the NPC turns & greets instead of walking away!
+    const distToPlayer = Math.hypot(player.x - npc.x, player.y - npc.y);
+    if (distToPlayer < 2.65) {
+      st.targetX = null;
+      st.targetY = null;
+      st.waitTimer = Math.max(st.waitTimer, 1.5);
+      continue;
+    }
+
+    if (st.targetX !== null && st.targetY !== null) {
+      const dx = st.targetX - npc.x;
+      const dy = st.targetY - npc.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 0.22) {
+        st.targetX = null;
+        st.targetY = null;
+        st.waitTimer = 2.4 + Math.random() * 3.8;
+      } else {
+        const strollSpd = 1.48;
+        const step = trySlideMove(
+          region,
+          npc.x,
+          npc.y,
+          (dx / dist) * strollSpd * dt,
+          (dy / dist) * strollSpd * dt,
+          0.24
+        );
+        const destTile = region.tiles[Math.floor(step.y + 0.5)]?.[Math.floor(step.x + 0.5)];
+        const blockedByWater = destTile === 'water' || destTile === 'swamp_water' || destTile === 'portal';
+        if (!step.moved || blockedByWater) {
+          st.targetX = null;
+          st.targetY = null;
+          st.waitTimer = 1.6 + Math.random() * 2.0;
+        } else {
+          npc.x = step.x;
+          npc.y = step.y;
+        }
+      }
+    } else {
+      st.waitTimer -= dt;
+      if (st.waitTimer <= 0) {
+        const roamRadius = region.isSafeZone ? 6.0 : 3.6;
+        let picked = false;
+        for (let tries = 0; tries < 14; tries++) {
+          const ang = Math.random() * Math.PI * 2;
+          const rad = 1.5 + Math.random() * (roamRadius - 1.5);
+          const tx = Math.max(2, Math.min(region.width - 3, Math.round(st.homeX + Math.cos(ang) * rad)));
+          const ty = Math.max(2, Math.min(region.height - 3, Math.round(st.homeY + Math.sin(ang) * rad)));
+          const tile = region.tiles[ty]?.[tx];
+          if (
+            tile &&
+            isTileWalkable(tile) &&
+            tile !== 'water' &&
+            tile !== 'swamp_water' &&
+            tile !== 'portal' &&
+            tile !== 'trap_spike' &&
+            hasLineOfSight(region, npc.x, npc.y, tx, ty) &&
+            !region.npcs.some((other) => other.id !== npc.id && Math.hypot(other.x - tx, other.y - ty) < 1.35) &&
+            !region.torches.some((t) => Math.hypot(t.x - tx, t.y - ty) < 1.1)
+          ) {
+            st.targetX = tx + (Math.random() - 0.5) * 0.2;
+            st.targetY = ty + (Math.random() - 0.5) * 0.2;
+            picked = true;
+            break;
+          }
+        }
+        if (!picked) st.waitTimer = 1.8;
+      }
     }
   }
 
@@ -4092,8 +4652,13 @@ export function tickRealtimeWorld(
         for (let tries = 0; tries < 14; tries++) {
           const rx = 2 + Math.floor(Math.random() * (region.width - 4));
           const ry = 2 + Math.floor(Math.random() * (region.height - 4));
+          const rTile = region.tiles[ry]?.[rx];
           if (
-            isTileWalkable(region.tiles[ry][rx]) &&
+            rTile &&
+            isTileWalkable(rTile) &&
+            rTile !== 'water' &&
+            rTile !== 'swamp_water' &&
+            rTile !== 'portal' &&
             Math.hypot(rx - player.x, ry - player.y) >= 8.0 &&
             !region.portals.some((p) => Math.hypot(p.x - rx, p.y - ry) <= 3)
           ) {
@@ -4130,7 +4695,7 @@ export function tickRealtimeWorld(
           const rx = 3 + Math.floor(Math.random() * Math.max(1, r.width - 6));
           const ry = 3 + Math.floor(Math.random() * Math.max(1, r.height - 6));
           const tile = r.tiles[ry]?.[rx];
-          if (!tile || !isTileWalkable(tile) || tile === 'portal') continue;
+          if (!tile || !isTileWalkable(tile) || tile === 'water' || tile === 'swamp_water' || tile === 'portal') continue;
           if (isActiveRegion && Math.hypot(rx - player.x, ry - player.y) < 7.5) continue;
           if (r.portals.some((p) => Math.hypot(p.x - rx, p.y - ry) < 5)) continue;
           if (r.npcs.some((n) => Math.hypot(n.x - rx, n.y - ry) < 4)) continue;
