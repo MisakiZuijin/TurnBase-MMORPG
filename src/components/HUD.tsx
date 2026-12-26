@@ -393,7 +393,7 @@ export const HUD: React.FC<HUDProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none select-none">
+    <div className="fixed inset-0 z-20 pointer-events-none select-none">
       {/* === LEFT RAIL: Ultra-Slim Hero Vitals on Mobile | Full Vitals + Menu + Quick Rail on Desktop === */}
       <div
         className={`fixed top-2 flex flex-col items-start gap-1 ${
@@ -443,31 +443,58 @@ export const HUD: React.FC<HUDProps> = ({
                 </div>
                 {/* MP + ST split slim bars */}
                 <div className="grid grid-cols-2 gap-1">
-                  <div className="h-1.5 bg-[#251d15] rounded-sm overflow-hidden">
+                  <div
+                    className="h-1.5 bg-[#251d15] rounded-sm overflow-hidden"
+                    title={`MP: ${Math.round(player.mp)} / ${player.maxMp}`}
+                  >
                     <div
-                      className="h-full bg-blue-500 transition-all duration-150"
+                      className="h-full bg-blue-600 transition-all duration-150"
                       style={{ width: `${Math.max(0, Math.min(100, (player.mp / Math.max(1, player.maxMp)) * 100))}%` }}
                     />
                   </div>
-                  <div className="h-1.5 bg-[#251d15] rounded-sm overflow-hidden">
+                  <div
+                    className="h-1.5 bg-[#251d15] rounded-sm overflow-hidden"
+                    title={`STM: ${Math.round(player.stamina)} / ${player.maxStamina}`}
+                  >
                     <div
                       className="h-full bg-emerald-500 transition-all duration-150"
                       style={{ width: `${Math.max(0, Math.min(100, (player.stamina / Math.max(1, player.maxStamina)) * 100))}%` }}
                     />
                   </div>
                 </div>
+                {/* Hunger + Thirst split slim bars (same compact style as MP & STM) */}
+                <div className="grid grid-cols-2 gap-1">
+                  <div
+                    className="h-1.5 bg-[#251d15] rounded-sm overflow-hidden"
+                    title={`Hunger: ${Math.round(player.hunger)} / ${maxH}`}
+                  >
+                    <div
+                      className={`h-full transition-all duration-150 ${
+                        hPct < 25 ? 'bg-orange-500 animate-pulse' : 'bg-amber-500'
+                      }`}
+                      style={{ width: `${hPct}%` }}
+                    />
+                  </div>
+                  <div
+                    className="h-1.5 bg-[#251d15] rounded-sm overflow-hidden"
+                    title={`Thirst: ${Math.round(player.thirst)} / ${maxT}`}
+                  >
+                    <div
+                      className={`h-full transition-all duration-150 ${
+                        tPct < 25 ? 'bg-rose-500 animate-pulse' : 'bg-cyan-400'
+                      }`}
+                      style={{ width: `${tPct}%` }}
+                    />
+                  </div>
+                </div>
               </div>
             </div>
-            {/* Conditional compact alert line (only when hungry/thirsty or poisoned/burning/bleeding) */}
-            {(derived.isHungry ||
-              derived.isThirsty ||
-              player.statuses.some((s) => s.type === 'poison' || s.type === 'burn' || s.type === 'bleed')) && (
+            {/* Conditional compact DoT alert line (poison / burn / bleed) */}
+            {player.statuses.some((s) => s.type === 'poison' || s.type === 'burn' || s.type === 'bleed') && (
               <div className="mt-1 pt-0.5 border-t border-[#292017] flex items-center gap-1.5 text-[8.5px] font-semibold leading-none">
-                {derived.isHungry && <span className="text-orange-400">Hungry</span>}
-                {derived.isThirsty && <span className="text-sky-400">Thirsty</span>}
                 {player.statuses
                   .filter((s) => s.type === 'poison' || s.type === 'burn' || s.type === 'bleed')
-                  .slice(0, 2)
+                  .slice(0, 3)
                   .map((st, idx) => (
                     <span key={`${st.type}_${idx}`} className="text-rose-400 uppercase font-mono-num">
                       !{st.type}
@@ -1184,7 +1211,7 @@ export const HUD: React.FC<HUDProps> = ({
                 · {region.dangerLabel}
               </span>
               <span className="text-[10px] font-mono-num text-[#b8a58a]">
-                · D{world.day} {timeStr} ({getTimeOfDayLabel(world.hour)})
+                · {timeStr} ({getTimeOfDayLabel(world.hour)})
               </span>
               {!region.isSafeZone && player.baseLevel < region.minLevel && (
                 <span className="text-[10px] text-rose-400 font-bold">
@@ -1356,9 +1383,9 @@ export const HUD: React.FC<HUDProps> = ({
             </div>
 
             <div className="mt-2 pt-1.5 border-t border-[#2c2117] flex items-center justify-between text-[9.5px] font-mono-num text-[#9f8d74]">
-              <span>Day {world.day} Active Event</span>
+              <span>Active World Event</span>
               <span className="text-amber-300/90">
-                Resets Day {world.day + 1} · {eventResetLabel}
+                Resets in {eventResetLabel}
               </span>
             </div>
           </div>
@@ -1474,16 +1501,16 @@ export const HUD: React.FC<HUDProps> = ({
               </button>
             </div>
 
-            {/* Unified Mobile Quick Hub Drawer (All Menus + Gold + Save + Mute + Fullscreen + Settings in 1 tidy panel) */}
+            {/* Unified Mobile Quick Hub Drawer — compact 4x2 landscape panel so it stays cleanly above bottom-right combat controls */}
             {menuOpen && (
-              <div className="pointer-events-auto w-[256px] max-w-[82vw] bg-[#130f0b]/96 backdrop-blur-sm border border-[#5c462e] rounded-lg p-2 shadow-2xl space-y-2 z-30">
-                {/* Summary Strip: Gold + Hunger/Thirst + Online */}
-                <div className="flex items-center justify-between gap-2 px-1.5 py-1 rounded bg-[#1b150f] border border-[#302419] text-[10px] font-mono-num">
+              <div className="pointer-events-auto w-[328px] max-w-[92vw] max-h-[calc(100dvh-138px)] overflow-y-auto touch-scroll bg-[#130f0b]/96 backdrop-blur-sm border border-[#5c462e] rounded-lg p-1.5 shadow-2xl space-y-1.5 z-30">
+                {/* Summary Strip: Gold + Hunger/Thirst */}
+                <div className="flex items-center justify-between gap-2 px-2 py-0.5 rounded bg-[#1b150f] border border-[#302419] text-[10px] font-mono-num">
                   <span className="flex items-center gap-1 font-bold text-amber-300">
                     <Coins className="w-3 h-3 text-amber-400" />
                     {player.gold}G
                   </span>
-                  <span className="flex items-center gap-2 text-[#cbbba0]">
+                  <span className="flex items-center gap-2.5 text-[#cbbba0]">
                     <span className={hPct < 25 ? 'text-orange-400 font-bold' : ''}>
                       Food {Math.round(player.hunger)}
                     </span>
@@ -1493,8 +1520,8 @@ export const HUD: React.FC<HUDProps> = ({
                   </span>
                 </div>
 
-                {/* 2-Column Unified Game Menu Grid */}
-                <div className="grid grid-cols-2 gap-1.5">
+                {/* Compact 4x2 Landscape Menu Grid */}
+                <div className="grid grid-cols-4 gap-1">
                   <MobileHubTile
                     icon={<User className="w-3.5 h-3.5 text-amber-300" />}
                     label="Hero"
@@ -1544,7 +1571,7 @@ export const HUD: React.FC<HUDProps> = ({
                   />
                   <MobileHubTile
                     icon={<Compass className="w-3.5 h-3.5 text-purple-300" />}
-                    label="World Map"
+                    label="World"
                     onClick={() => handleMenuNav('worldmap')}
                   />
                   <MobileHubTile
@@ -1555,24 +1582,24 @@ export const HUD: React.FC<HUDProps> = ({
                 </div>
 
                 {/* Consolidated Utilities Row: Save, Sound, Fullscreen */}
-                <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#2d2217]">
+                <div className="grid grid-cols-3 gap-1 pt-1 border-t border-[#2d2217]">
                   <button
                     type="button"
                     onClick={() => {
                       onSave();
                       setMenuOpen(false);
                     }}
-                    className="flex items-center justify-center gap-1 py-1.5 rounded bg-[#1d1610] active:bg-[#2a2016] border border-[#3d2f20] text-[10px] font-semibold text-emerald-300"
+                    className="flex items-center justify-center gap-1 py-1 rounded bg-[#1d1610] active:bg-[#2a2016] border border-[#3d2f20] text-[10px] font-semibold text-emerald-300"
                   >
-                    <Save className="w-3.5 h-3.5" />
+                    <Save className="w-3 h-3" />
                     <span>Save</span>
                   </button>
                   <button
                     type="button"
                     onClick={onToggleMute}
-                    className="flex items-center justify-center gap-1 py-1.5 rounded bg-[#1d1610] active:bg-[#2a2016] border border-[#3d2f20] text-[10px] font-semibold text-[#e5d5b7]"
+                    className="flex items-center justify-center gap-1 py-1 rounded bg-[#1d1610] active:bg-[#2a2016] border border-[#3d2f20] text-[10px] font-semibold text-[#e5d5b7]"
                   >
-                    {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-amber-300" />}
+                    {muted ? <VolumeX className="w-3 h-3 text-rose-400" /> : <Volume2 className="w-3 h-3 text-amber-300" />}
                     <span>{muted ? 'Muted' : 'Audio'}</span>
                   </button>
                   <button
@@ -1581,9 +1608,9 @@ export const HUD: React.FC<HUDProps> = ({
                       void requestMobileLandscapeFullscreen();
                       setMenuOpen(false);
                     }}
-                    className="flex items-center justify-center gap-1 py-1.5 rounded bg-[#1d1610] active:bg-[#2a2016] border border-[#3d2f20] text-[10px] font-semibold text-amber-200"
+                    className="flex items-center justify-center gap-1 py-1 rounded bg-[#1d1610] active:bg-[#2a2016] border border-[#3d2f20] text-[10px] font-semibold text-amber-200"
                   >
-                    <Maximize2 className="w-3.5 h-3.5" />
+                    <Maximize2 className="w-3 h-3" />
                     <span>Full</span>
                   </button>
                 </div>
@@ -2479,14 +2506,14 @@ const MobileHubTile: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className="flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-md bg-[#1b150f] active:bg-[#2a2016] border border-[#3a2c1e] text-[#efe2ca] text-[11px] font-semibold transition-colors whitespace-nowrap"
+    className="relative flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-md bg-[#1b150f] active:bg-[#2a2016] border border-[#3a2c1e] text-[#efe2ca] text-[10px] font-semibold transition-colors whitespace-nowrap"
   >
-    <span className="flex items-center gap-1.5 min-w-0">
-      <span className="shrink-0">{icon}</span>
-      <span className="truncate">{label}</span>
-    </span>
+    <span className="shrink-0">{icon}</span>
+    <span className="truncate max-w-full leading-tight">{label}</span>
     {badge && (
-      <span className="font-mono-num text-[9.5px] font-bold text-amber-300 shrink-0">{badge}</span>
+      <span className="absolute top-0.5 right-0.5 px-1 rounded bg-[#2a1f13]/95 border border-amber-500/40 font-mono-num text-[8px] font-bold text-amber-300 leading-tight">
+        {badge}
+      </span>
     )}
   </button>
 );

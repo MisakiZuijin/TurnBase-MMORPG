@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { JOB_LIST, JOBS, WEAPON_TYPE_LABELS } from '../data/jobs';
 import { JobId, StatKey } from '../types/game';
 import { getSpriteDataUrl } from '../engine/sprites';
@@ -10,7 +10,7 @@ import {
   playerNameKey,
   watchOnlinePlayerNames,
 } from '../engine/multiplayer';
-import { Check, RefreshCw, Volume2, X } from 'lucide-react';
+import { Check, ChevronDown, RefreshCw, Volume2, X } from 'lucide-react';
 import valdrisLogo from '../assets/images/valdris_game_logo_1797769474316.jpg';
 
 interface TitleScreenProps {
@@ -66,6 +66,43 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [onlineNames, setOnlineNames] = useState<string[]>([]);
   const [selectedJob, setSelectedJob] = useState<JobId>('knight');
   const [showAudioSettings, setShowAudioSettings] = useState(false);
+  const titleScrollRef = useRef<HTMLDivElement | null>(null);
+  const [showScrollHint, setShowScrollHint] = useState(false);
+
+  useEffect(() => {
+    if (mode !== 'TITLE') {
+      setShowScrollHint(false);
+      return;
+    }
+    const el = titleScrollRef.current;
+    if (!el) return;
+
+    const updateHint = () => {
+      const canScrollDown =
+        el.scrollHeight > el.clientHeight + 8 &&
+        el.scrollTop + el.clientHeight < el.scrollHeight - 14;
+      setShowScrollHint(canScrollDown);
+    };
+
+    updateHint();
+    const rafId = window.requestAnimationFrame(updateHint);
+    const timerId = window.setTimeout(updateHint, 250);
+
+    el.addEventListener('scroll', updateHint, { passive: true });
+    window.addEventListener('resize', updateHint);
+    window.addEventListener('orientationchange', updateHint);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateHint) : null;
+    ro?.observe(el);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+      el.removeEventListener('scroll', updateHint);
+      window.removeEventListener('resize', updateHint);
+      window.removeEventListener('orientationchange', updateHint);
+      ro?.disconnect();
+    };
+  }, [mode, hasSave]);
 
   useEffect(() => {
     if (mode !== 'CREATE') return;
@@ -104,7 +141,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
   if (mode === 'TITLE') {
     return (
-      <div className="fixed inset-0 z-20 flex flex-col items-center justify-between gap-3 px-4 sm:px-6 py-4 sm:py-6 md:py-12 overflow-y-auto touch-scroll bg-gradient-to-b from-[#0d0b09]/70 via-[#0d0b09]/45 to-[#0d0b09]/88">
+      <div
+        ref={titleScrollRef}
+        className="fixed inset-0 z-20 flex flex-col items-center justify-between gap-3 px-4 sm:px-6 py-4 sm:py-6 md:py-12 overflow-y-auto touch-scroll bg-gradient-to-b from-[#0d0b09]/70 via-[#0d0b09]/45 to-[#0d0b09]/88"
+      >
         <div className="text-[10px] sm:text-xs tracking-[0.2em] text-[#c8b392] uppercase text-center shrink-0">
           Open-World Real-Time Survival · HD-2D Medieval Action RPG
         </div>
@@ -164,9 +204,36 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         </div>
 
-        <div className="text-[10px] sm:text-xs text-[#b8a58a] text-center font-mono-num shrink-0">
+        <div className="text-[10px] sm:text-xs text-[#b8a58a] text-center font-mono-num shrink-0 pb-2">
           Desktop: WASD + Mouse + 1–6 · Mobile Landscape: Virtual Joystick + Right-Thumb Combat &amp; Smart Auto-Aim
         </div>
+
+        {/* Animated Scroll-Down Hint when the Title Screen overflows on shorter mobile viewports */}
+        {!showAudioSettings && (
+          <div
+            aria-hidden={!showScrollHint}
+            className={`pointer-events-none fixed inset-x-0 bottom-0 z-20 h-16 bg-gradient-to-t from-[#0d0b09]/95 via-[#0d0b09]/55 to-transparent flex items-end justify-center pb-2 transition-opacity duration-300 ${
+              showScrollHint ? 'opacity-100' : 'opacity-0'
+            }`}
+          >
+            <button
+              type="button"
+              tabIndex={showScrollHint ? 0 : -1}
+              onClick={() => {
+                const el = titleScrollRef.current;
+                if (el) {
+                  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                }
+              }}
+              className={`${
+                showScrollHint ? 'pointer-events-auto' : 'pointer-events-none'
+              } flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1a140e]/92 border border-amber-400/55 text-[#f7ebd4] text-[10px] font-semibold tracking-wide shadow-[0_4px_16px_rgba(0,0,0,0.8)] active:scale-95 transition-transform cursor-pointer`}
+            >
+              <span>Scroll down</span>
+              <ChevronDown className="w-3.5 h-3.5 text-amber-300 animate-bounce" />
+            </button>
+          </div>
+        )}
 
         {/* Main Menu Audio Settings Modal */}
         {showAudioSettings && (

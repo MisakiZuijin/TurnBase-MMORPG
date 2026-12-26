@@ -415,7 +415,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
 }) => {
   const [craftTab, setCraftTab] = useState<'refining' | 'smithing' | 'alchemy' | 'cooking'>('refining');
   const [jobsTab, setJobsTab] = useState<'skills' | 'passives' | 'guild'>('skills');
-  const [settingsTab, setSettingsTab] = useState<'general' | 'controls' | 'guide'>('general');
+  const [settingsTab, setSettingsTab] = useState<'gameplay' | 'audio' | 'controls' | 'guide' | 'system'>('gameplay');
   const [chatChannel, setChatChannel] = useState<'region' | 'party'>('region');
   const [chatDraft, setChatDraft] = useState('');
   const [partyCodeDraft, setPartyCodeDraft] = useState('');
@@ -5397,337 +5397,264 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
           {/* === SETTINGS, CONTROLS & FULL GUIDE MODAL === */}
           {activeModal === 'settings' && (
-            <div className="space-y-4 max-w-2xl mx-auto">
-              {/* Settings Tabs */}
-              <div className="flex items-center gap-1.5 border-b border-[#34281b] pb-2">
-                <button
-                  onClick={() => {
-                    audio.uiClick();
-                    setSettingsTab('general');
-                    setRebinding(null);
-                    setRebindError(null);
-                  }}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold cursor-pointer transition ${
-                    settingsTab === 'general'
-                      ? 'bg-[#c88d32] text-[#140f0a]'
-                      : 'bg-[#1c1610] text-[#cbbba0] hover:bg-[#2a2016]'
-                  }`}
-                >
-                  <Settings className="w-3.5 h-3.5" />
-                  General
-                </button>
-                <button
-                  onClick={() => {
-                    audio.uiClick();
-                    setSettingsTab('controls');
-                    setRebinding(null);
-                    setRebindError(null);
-                  }}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold cursor-pointer transition ${
-                    settingsTab === 'controls'
-                      ? 'bg-[#c88d32] text-[#140f0a]'
-                      : 'bg-[#1c1610] text-[#cbbba0] hover:bg-[#2a2016]'
-                  }`}
-                >
-                  <Keyboard className="w-3.5 h-3.5" />
-                  Controls
-                </button>
-                <button
-                  onClick={() => {
-                    audio.uiClick();
-                    setSettingsTab('guide');
-                    setRebinding(null);
-                    setRebindError(null);
-                  }}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold cursor-pointer transition ${
-                    settingsTab === 'guide'
-                      ? 'bg-[#c88d32] text-[#140f0a]'
-                      : 'bg-[#1c1610] text-[#cbbba0] hover:bg-[#2a2016]'
-                  }`}
-                >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  Guide &amp; Tutorial
-                </button>
-              </div>
+            <div className="max-w-4xl mx-auto flex flex-col md:flex-row gap-3.5">
+              {/* Structured Navigation Sidebar (Horizontal scrollable strip on narrow screens, vertical sidebar on md+) */}
+              <nav className="md:w-44 shrink-0 flex md:flex-col gap-1.5 overflow-x-auto md:overflow-visible pb-2 md:pb-0 md:pr-3 border-b md:border-b-0 md:border-r border-[#33271a]">
+                {(
+                  [
+                    { id: 'gameplay', label: 'Gameplay', icon: <Shield className="w-3.5 h-3.5 shrink-0" /> },
+                    {
+                      id: 'audio',
+                      label: muted ? 'Audio (Muted)' : 'Audio',
+                      icon: muted ? (
+                        <VolumeX className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                      ),
+                    },
+                    { id: 'controls', label: 'Controls', icon: <Keyboard className="w-3.5 h-3.5 shrink-0" /> },
+                    { id: 'guide', label: 'Guide', icon: <BookOpen className="w-3.5 h-3.5 shrink-0" /> },
+                    { id: 'system', label: 'Save & Exit', icon: <Save className="w-3.5 h-3.5 shrink-0" /> },
+                  ] as const
+                ).map((tab) => {
+                  const active = settingsTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        audio.uiClick();
+                        setSettingsTab(tab.id);
+                        setRebinding(null);
+                        setRebindError(null);
+                      }}
+                      className={`flex items-center gap-2 px-3 py-2 rounded-md text-xs font-bold cursor-pointer transition-colors whitespace-nowrap text-left border ${
+                        active
+                          ? 'bg-[#c88d32] text-[#140f0a] border-[#f2d085]/70 shadow-sm'
+                          : 'bg-[#1a140f] text-[#cbbba0] border-[#2e2318] hover:bg-[#261d15] hover:text-[#f7ebd4]'
+                      }`}
+                    >
+                      {tab.icon}
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
 
-              {settingsNotice && (
-                <div className="px-3 py-2 bg-[#231b12] border border-[#6b5336] rounded text-xs text-amber-200">
-                  {settingsNotice}
-                </div>
-              )}
+              {/* Main Content Column */}
+              <div className="flex-1 min-w-0 space-y-3.5">
+                {settingsNotice && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[#231b12] border border-[#6b5336] rounded-md text-xs text-amber-200">
+                    <span>{settingsNotice}</span>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsNotice(null)}
+                      className="text-[#b8a58a] hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
 
-              {/* TAB 1: GENERAL */}
-              {settingsTab === 'general' && (
-                <div className="space-y-4">
-                  <div className="p-3.5 bg-[#1a140f] border border-[#3a2d1f] rounded flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div>
-                      <div className="font-display font-bold text-sm text-[#f7ebd4]">
-                        {player.name} — {activeJob.name} (Lv.{player.baseLevel})
+                {/* SECTION 1: GAMEPLAY & AUTO-POTION */}
+                {settingsTab === 'gameplay' && (
+                  <div className="space-y-3.5">
+                    {/* Hero Profile Banner (No Day / Turn clutter) */}
+                    <div className="p-3 bg-[#17120d] border border-[#3a2d1f] rounded-lg flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-10 h-10 rounded-md bg-[#201811] border border-[#56422b] flex items-center justify-center shrink-0">
+                          <img
+                            src={getSpriteDataUrl(getPlayerHeroSpriteKey(player))}
+                            alt={player.name}
+                            className="w-7 h-8 pixelated"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-display font-bold text-sm text-[#f7ebd4] truncate">
+                            {player.name}{' '}
+                            <span className="font-sans text-xs font-semibold text-amber-300">
+                              · {activeJob.name} Lv.{player.baseLevel}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#a8957a] truncate mt-0.5">
+                            Current Region: <span className="text-[#e6d7bd] font-medium">{world.regions[player.regionId]?.name}</span>
+                          </div>
+                        </div>
                       </div>
-                      <div className="text-[#a8957a] mt-0.5">
-                        Location: {world.regions[player.regionId]?.name} · Day {world.day} · Turn {world.turn}
+                      <div className="px-2.5 py-1 rounded bg-[#211810] border border-[#4a3722] font-mono-num text-xs text-amber-300 font-bold shrink-0">
+                        {player.gold} Gold
                       </div>
                     </div>
-                    <div className="font-mono-num text-amber-300 font-bold">{player.gold} Gold</div>
-                  </div>
 
-                  {/* Audio Volume Sliders (Master / BGM / SFX + Mute) */}
-                  <AudioSettingsPanel compact />
+                    {/* Auto-Potion Survival System */}
+                    {(() => {
+                      const ap = player.autoPotion || {
+                        hpEnabled: true,
+                        hpThresholdPct: 45,
+                        mpEnabled: true,
+                        mpThresholdPct: 35,
+                        cureEnabled: true,
+                      };
+                      const cureOn = ap.cureEnabled !== false;
+                      const updateAutoPot = (patch: Partial<typeof ap>) => {
+                        player.autoPotion = { ...ap, ...patch };
+                        onMutate();
+                      };
+                      return (
+                        <div className="p-3.5 bg-[#17120d] border border-[#3a2d1f] rounded-lg space-y-3">
+                          <div className="pb-2 border-b border-[#2c2218]">
+                            <h4 className="font-display text-sm font-bold text-[#f7ebd4]">
+                              Auto-Potion Survival
+                            </h4>
+                            <p className="text-[11px] text-[#9f8c72]">
+                              Automatically drinks HP, MP, or Cure potions from your bag during combat.
+                            </p>
+                          </div>
 
-                  {/* Auto-Potion Survival Settings */}
-                  {(() => {
-                    const ap = player.autoPotion || {
-                      hpEnabled: true,
-                      hpThresholdPct: 45,
-                      mpEnabled: true,
-                      mpThresholdPct: 35,
-                      cureEnabled: true,
-                    };
-                    const cureOn = ap.cureEnabled !== false;
-                    const updateAutoPot = (patch: Partial<typeof ap>) => {
-                      player.autoPotion = { ...ap, ...patch };
-                      onMutate();
-                    };
-                    return (
-                      <div className="p-3.5 bg-[#1a140f] border border-[#3a2d1f] rounded space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <div>
-                            <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
-                              Auto-Potion Survival System
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            {/* HP Auto-Potion Card */}
+                            <div className="p-3 bg-[#120e0a] border border-[#2f2419] rounded-md space-y-2.5">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-bold text-rose-300">Auto HP Potion</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    audio.uiClick();
+                                    updateAutoPot({ hpEnabled: !ap.hpEnabled });
+                                  }}
+                                  className={`px-2.5 py-0.5 rounded text-[10.5px] font-bold cursor-pointer border transition-colors ${
+                                    ap.hpEnabled
+                                      ? 'bg-emerald-950/75 border-emerald-500/70 text-emerald-200'
+                                      : 'bg-[#201912] border-[#423324] text-[#9e8c72]'
+                                  }`}
+                                >
+                                  {ap.hpEnabled ? 'ON' : 'OFF'}
+                                </button>
+                              </div>
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="text-[#9b896f]">Trigger threshold</span>
+                                  <span className="font-mono-num font-bold text-rose-200">
+                                    &le; {ap.hpThresholdPct}% HP
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={15}
+                                  max={85}
+                                  step={5}
+                                  disabled={!ap.hpEnabled}
+                                  value={ap.hpThresholdPct}
+                                  onChange={(e) => updateAutoPot({ hpThresholdPct: Number(e.target.value) })}
+                                  className="w-full h-1.5 bg-[#2c2219] rounded-lg accent-rose-500 cursor-pointer disabled:opacity-35"
+                                />
+                              </div>
                             </div>
-                            <div className="text-[11px] text-[#9f8c72] mt-0.5">
-                              Automatically drinks HP, MP, or Debuff Cure potions from your bag when needed.
+
+                            {/* MP Auto-Potion Card */}
+                            <div className="p-3 bg-[#120e0a] border border-[#2f2419] rounded-md space-y-2.5">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-bold text-sky-300">Auto MP Potion</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    audio.uiClick();
+                                    updateAutoPot({ mpEnabled: !ap.mpEnabled });
+                                  }}
+                                  className={`px-2.5 py-0.5 rounded text-[10.5px] font-bold cursor-pointer border transition-colors ${
+                                    ap.mpEnabled
+                                      ? 'bg-emerald-950/75 border-emerald-500/70 text-emerald-200'
+                                      : 'bg-[#201912] border-[#423324] text-[#9e8c72]'
+                                  }`}
+                                >
+                                  {ap.mpEnabled ? 'ON' : 'OFF'}
+                                </button>
+                              </div>
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="text-[#9b896f]">Trigger threshold</span>
+                                  <span className="font-mono-num font-bold text-sky-200">
+                                    &le; {ap.mpThresholdPct}% MP
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={15}
+                                  max={85}
+                                  step={5}
+                                  disabled={!ap.mpEnabled}
+                                  value={ap.mpThresholdPct}
+                                  onChange={(e) => updateAutoPot({ mpThresholdPct: Number(e.target.value) })}
+                                  className="w-full h-1.5 bg-[#2c2219] rounded-lg accent-sky-500 cursor-pointer disabled:opacity-35"
+                                />
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        {/* HP Auto-Potion Control */}
-                        <div className="p-2.5 bg-[#130f0c] border border-[#2f2419] rounded space-y-2">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold text-rose-300">Auto HP Potion</span>
+                          {/* Auto-Cleanse / Debuff Cure Row */}
+                          <div className="p-3 bg-[#120e0a] border border-[#2f2419] rounded-md flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-emerald-300">
+                                Auto Debuff Cure (Antidote / Salve)
+                              </div>
+                              <div className="text-[11px] text-[#9f8c72] mt-0.5">
+                                Automatically cures Poison, Burn, Bleed, Curse, or Slow if you carry matching potions.
+                              </div>
+                            </div>
                             <button
-                              onClick={() => {
-                                audio.uiClick();
-                                updateAutoPot({ hpEnabled: !ap.hpEnabled });
-                              }}
-                              className={`px-2.5 py-0.5 rounded text-[11px] font-bold cursor-pointer border transition-colors ${
-                                ap.hpEnabled
-                                  ? 'bg-emerald-950/70 border-emerald-500/70 text-emerald-200'
-                                  : 'bg-[#201912] border-[#423324] text-[#9e8c72]'
-                              }`}
-                            >
-                              {ap.hpEnabled ? 'ENABLED' : 'DISABLED'}
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-3">
-                            <input
-                              type="range"
-                              min={15}
-                              max={85}
-                              step={5}
-                              disabled={!ap.hpEnabled}
-                              value={ap.hpThresholdPct}
-                              onChange={(e) => updateAutoPot({ hpThresholdPct: Number(e.target.value) })}
-                              className="flex-1 accent-rose-500 cursor-pointer disabled:opacity-40"
-                            />
-                            <span className="font-mono-num text-xs font-bold text-rose-200 w-16 text-right">
-                              &le; {ap.hpThresholdPct}% HP
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* MP Auto-Potion Control */}
-                        <div className="p-2.5 bg-[#130f0c] border border-[#2f2419] rounded space-y-2">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold text-sky-300">Auto MP Potion</span>
-                            <button
-                              onClick={() => {
-                                audio.uiClick();
-                                updateAutoPot({ mpEnabled: !ap.mpEnabled });
-                              }}
-                              className={`px-2.5 py-0.5 rounded text-[11px] font-bold cursor-pointer border transition-colors ${
-                                ap.mpEnabled
-                                  ? 'bg-emerald-950/70 border-emerald-500/70 text-emerald-200'
-                                  : 'bg-[#201912] border-[#423324] text-[#9e8c72]'
-                              }`}
-                            >
-                              {ap.mpEnabled ? 'ENABLED' : 'DISABLED'}
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-3">
-                            <input
-                              type="range"
-                              min={15}
-                              max={85}
-                              step={5}
-                              disabled={!ap.mpEnabled}
-                              value={ap.mpThresholdPct}
-                              onChange={(e) => updateAutoPot({ mpThresholdPct: Number(e.target.value) })}
-                              className="flex-1 accent-sky-500 cursor-pointer disabled:opacity-40"
-                            />
-                            <span className="font-mono-num text-xs font-bold text-sky-200 w-16 text-right">
-                              &le; {ap.mpThresholdPct}% MP
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Auto-Cleanse / Debuff Cure Control */}
-                        <div className="p-2.5 bg-[#130f0c] border border-[#2f2419] rounded space-y-1">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold text-emerald-300">Auto Debuff Cure (Antidote / Salve)</span>
-                            <button
+                              type="button"
                               onClick={() => {
                                 audio.uiClick();
                                 updateAutoPot({ cureEnabled: !cureOn });
                               }}
-                              className={`px-2.5 py-0.5 rounded text-[11px] font-bold cursor-pointer border transition-colors ${
+                              className={`px-3 py-1 rounded text-[11px] font-bold cursor-pointer border transition-colors shrink-0 ${
                                 cureOn
-                                  ? 'bg-emerald-950/70 border-emerald-500/70 text-emerald-200'
+                                  ? 'bg-emerald-950/75 border-emerald-500/70 text-emerald-200'
                                   : 'bg-[#201912] border-[#423324] text-[#9e8c72]'
                               }`}
                             >
-                              {cureOn ? 'ENABLED' : 'DISABLED'}
+                              {cureOn ? 'ON' : 'OFF'}
                             </button>
                           </div>
-                          <div className="text-[10.5px] text-[#9f8c72]">
-                            Automatically uses matching cure potions when afflicted with Poison, Burn, Bleed, Curse, or Slow.
-                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {/* SECTION 2: AUDIO MIXER */}
+                {settingsTab === 'audio' && (
+                  <div className="space-y-3">
+                    <AudioSettingsPanel />
+                  </div>
+                )}
+
+                {/* SECTION 3: CONTROLS & KEYBINDS */}
+                {settingsTab === 'controls' && (
+                  <div className="space-y-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-[#17120d] border border-[#3a2d1f] rounded-lg text-[11px] text-[#cbbba0]">
+                      <div className="space-y-0.5">
+                        <div>
+                          <strong className="text-amber-300">Desktop:</strong> Left-Click attacks ·{' '}
+                          <strong className="text-emerald-300">SPACE</strong> interacts · Click any key below to rebind.
+                        </div>
+                        <div className="text-[#9f8c72]">
+                          <strong className="text-[#e6d7bd]">Mobile Landscape:</strong> Left Joystick &amp; Potions · Right ATK, 4-Skill Revolver (swipe up/down across 3 sets), Dash &amp; Sub-Weapon.
                         </div>
                       </div>
-                    );
-                  })()}
-
-                  <div className="space-y-2.5">
-                    <div className="text-xs font-bold uppercase tracking-wider text-[#b79f7d]">
-                      Save Data (Auto-saves every 10s &amp; after battles)
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onResetKeybinds();
+                          setRebinding(null);
+                          setRebindError(null);
+                          setSettingsNotice('Controls reset to default layout.');
+                        }}
+                        className="px-3 py-1.5 rounded-md bg-[#2a2016] hover:bg-[#3a2b1c] border border-[#5a4326] text-amber-200 font-semibold cursor-pointer shrink-0"
+                      >
+                        Reset Defaults
+                      </button>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <button
-                        onClick={() => {
-                          onToggleMute();
-                          setSettingsNotice(muted ? 'Audio enabled.' : 'Audio muted.');
-                        }}
-                        className="flex items-center justify-between px-4 py-3 bg-[#1d1711] hover:bg-[#281f17] border border-[#423324] rounded text-xs text-[#f0e2c8] cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2 font-semibold">
-                          {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
-                          Quick Audio Toggle
-                        </span>
-                        <span className={`font-mono-num font-bold ${muted ? 'text-rose-400' : 'text-emerald-400'}`}>
-                          {muted ? 'MUTED' : 'ON'}
-                        </span>
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          onSave();
-                          setSettingsNotice('Game progress saved to local storage!');
-                        }}
-                        className="flex items-center justify-center gap-2 px-4 py-3 bg-[#261d13] hover:bg-[#35281a] border border-[#6b5336] rounded text-xs font-bold text-amber-200 cursor-pointer"
-                      >
-                        <Save className="w-4 h-4 text-amber-300" />
-                        Save Game Now
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2.5 pt-2 border-t border-[#2e241a]">
-                    <div className="text-xs font-bold uppercase tracking-wider text-[#b79f7d]">Exit Game</div>
-                    {!confirmExit ? (
-                      <button
-                        onClick={() => {
-                          setConfirmReset(false);
-                          setConfirmExit(true);
-                        }}
-                        className="w-full flex items-center justify-center gap-2 py-3 bg-[#2b1f15] hover:bg-[#3a2a1c] border border-[#805e32] text-[#f7ebd4] font-bold text-xs rounded cursor-pointer"
-                      >
-                        <LogOut className="w-4 h-4 text-amber-400" />
-                        Exit to Main Menu
-                      </button>
-                    ) : (
-                      <div className="p-3.5 bg-[#221912] border border-[#8c6737] rounded space-y-2.5">
-                        <div className="text-xs text-[#f5e7ce] font-semibold">
-                          Save your progress before returning to the Main Menu?
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            onClick={() => onExitToTitle(true)}
-                            className="flex-1 py-2 px-3 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-xs rounded cursor-pointer"
-                          >
-                            Save &amp; Exit
-                          </button>
-                          <button
-                            onClick={() => onExitToTitle(false)}
-                            className="py-2 px-3 bg-[#2c1a17] hover:bg-[#3d231f] border border-rose-900/70 text-rose-300 font-semibold text-xs rounded cursor-pointer"
-                          >
-                            Exit Without Saving
-                          </button>
-                          <button
-                            onClick={() => setConfirmExit(false)}
-                            className="py-2 px-3 bg-[#1d1711] hover:bg-[#2a2118] text-[#cbbba0] text-xs rounded cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {!confirmReset ? (
-                      <button
-                        onClick={() => {
-                          setConfirmExit(false);
-                          setConfirmReset(true);
-                        }}
-                        className="w-full flex items-center justify-center gap-2 py-2.5 bg-[#1d1312] hover:bg-[#2b1917] border border-rose-950 text-rose-300/90 font-semibold text-xs rounded cursor-pointer"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        Delete Save &amp; Start New Character
-                      </button>
-                    ) : (
-                      <div className="p-3.5 bg-[#241413] border border-rose-800/80 rounded space-y-2.5">
-                        <div className="text-xs text-rose-200 font-semibold">
-                          Warning: Your saved game will be permanently deleted and you will return to Character Creation. Continue?
-                        </div>
-                        <div className="flex gap-2">
-                          <button
-                            onClick={onStartFreshGame}
-                            className="flex-1 py-2 px-3 bg-rose-700 hover:bg-rose-600 text-white font-bold text-xs rounded cursor-pointer"
-                          >
-                            Yes, Delete &amp; Restart
-                          </button>
-                          <button
-                            onClick={() => setConfirmReset(false)}
-                            className="py-2 px-4 bg-[#1d1711] hover:bg-[#2a2118] text-[#cbbba0] text-xs rounded cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* TAB 2: CUSTOM KEYBIND CONTROLS */}
-              {settingsTab === 'controls' && (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-[#1a140f] border border-[#3a2d1f] rounded text-[11px] text-[#cbbba0]">
-                    <span>
-                      <strong className="text-amber-300">Left-Click (LMB)</strong> is dedicated to Basic Attack, and{' '}
-                      <strong className="text-emerald-300">SPACE</strong> is dedicated to Interact (Talk / Chest / Mine / Harvest). Click any key below to rebind.
-                    </span>
-                    <button
-                      onClick={() => {
-                        onResetKeybinds();
-                        setRebinding(null);
-                        setRebindError(null);
-                        setSettingsNotice('Controls reset to default layout.');
-                      }}
-                      className="px-2.5 py-1 rounded bg-[#2a2016] hover:bg-[#3a2b1c] border border-[#5a4326] text-amber-200 font-semibold cursor-pointer shrink-0"
-                    >
-                      Reset Defaults
-                    </button>
-                  </div>
 
                   {rebindError && (
                     <div className="px-3 py-2 bg-rose-950/60 border border-rose-700/70 rounded text-xs text-rose-200 font-semibold">
@@ -5885,13 +5812,144 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 </div>
               )}
 
-              <div className="flex justify-end pt-1">
-                <button
-                  onClick={onClose}
-                  className="px-5 py-2 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-xs rounded cursor-pointer"
-                >
-                  Resume
-                </button>
+                {/* SECTION 5: SAVE, SESSION & DANGER ZONE */}
+                {settingsTab === 'system' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {/* Save & Session Card */}
+                    <div className="p-3.5 bg-[#17120d] border border-[#3a2d1f] rounded-lg flex flex-col justify-between gap-3">
+                      <div className="space-y-2.5">
+                        <div className="pb-2 border-b border-[#2c2218]">
+                          <h4 className="font-display text-sm font-bold text-[#f7ebd4]">
+                            Save &amp; Session
+                          </h4>
+                          <p className="text-[11px] text-[#9f8c72]">
+                            Progress auto-saves every 10 seconds and after battles.
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSave();
+                            setSettingsNotice('Game progress saved!');
+                          }}
+                          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-[#261d13] hover:bg-[#35281a] border border-[#6b5336] rounded-md text-xs font-bold text-amber-200 cursor-pointer transition-colors"
+                        >
+                          <Save className="w-4 h-4 text-amber-300" />
+                          Save Game Now
+                        </button>
+                      </div>
+
+                      <div className="pt-2 border-t border-[#2c2218]">
+                        {!confirmExit ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmReset(false);
+                              setConfirmExit(true);
+                            }}
+                            className="w-full flex items-center justify-center gap-2 py-2.5 bg-[#2b1f15] hover:bg-[#3a2a1c] border border-[#805e32] text-[#f7ebd4] font-bold text-xs rounded-md cursor-pointer transition-colors"
+                          >
+                            <LogOut className="w-4 h-4 text-amber-400" />
+                            Exit to Main Menu
+                          </button>
+                        ) : (
+                          <div className="p-3 bg-[#221912] border border-[#8c6737] rounded-md space-y-2.5">
+                            <div className="text-xs text-[#f5e7ce] font-semibold">
+                              Save before returning to the Main Menu?
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => onExitToTitle(true)}
+                                className="flex-1 py-1.5 px-2.5 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-xs rounded cursor-pointer"
+                              >
+                                Save &amp; Exit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onExitToTitle(false)}
+                                className="py-1.5 px-2.5 bg-[#2c1a17] hover:bg-[#3d231f] border border-rose-900/70 text-rose-300 font-semibold text-xs rounded cursor-pointer"
+                              >
+                                Don&apos;t Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmExit(false)}
+                                className="py-1.5 px-2.5 bg-[#1d1711] hover:bg-[#2a2118] text-[#cbbba0] text-xs rounded cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Danger Zone Card */}
+                    <div className="p-3.5 bg-[#1a1110] border border-rose-950/80 rounded-lg flex flex-col justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <div className="pb-2 border-b border-rose-950/60 flex items-center gap-1.5">
+                          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                          <h4 className="font-display text-sm font-bold text-rose-200">
+                            Danger Zone
+                          </h4>
+                        </div>
+                        <p className="text-[11px] text-[#bfa19b] leading-relaxed">
+                          Permanently erase your local save file and start fresh from Character Creation. This action cannot be undone.
+                        </p>
+                      </div>
+
+                      <div>
+                        {!confirmReset ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmExit(false);
+                              setConfirmReset(true);
+                            }}
+                            className="w-full flex items-center justify-center gap-2 py-2.5 bg-[#261413] hover:bg-[#361b19] border border-rose-800/70 text-rose-200 font-semibold text-xs rounded-md cursor-pointer transition-colors"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Delete Save &amp; New Character
+                          </button>
+                        ) : (
+                          <div className="p-3 bg-[#241211] border border-rose-700/80 rounded-md space-y-2.5">
+                            <div className="text-xs text-rose-200 font-semibold">
+                              Permanently delete your save and restart?
+                            </div>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={onStartFreshGame}
+                                className="flex-1 py-1.5 px-3 bg-rose-700 hover:bg-rose-600 text-white font-bold text-xs rounded cursor-pointer"
+                              >
+                                Yes, Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmReset(false)}
+                                className="py-1.5 px-3 bg-[#1d1711] hover:bg-[#2a2118] text-[#cbbba0] text-xs rounded cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex justify-end pt-1 border-t border-[#2c2218]">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-5 py-2 bg-[#c88d32] hover:bg-[#dba142] text-[#140f0a] font-bold text-xs rounded-md cursor-pointer transition-colors"
+                  >
+                    Resume Game
+                  </button>
+                </div>
               </div>
             </div>
           )}

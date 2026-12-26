@@ -2101,7 +2101,7 @@ export default function App() {
           <div className="w-full max-w-md bg-[#16110d] border border-red-900/70 rounded-md p-6 text-center space-y-5 shadow-2xl">
             <h2 className="font-display text-3xl font-extrabold text-red-400">You Have Fallen</h2>
             <p className="text-sm text-[#cfc0a8]">
-              {player.name} fell in {world.regions[player.regionId].name} on Day {world.day}.
+              {player.name} fell in {world.regions[player.regionId].name}.
             </p>
             <div className="grid grid-cols-3 gap-2 py-3 border-y border-[#34281c] text-center">
               <div>

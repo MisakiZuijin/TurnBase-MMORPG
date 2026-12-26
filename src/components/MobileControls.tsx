@@ -4,6 +4,8 @@ import { ITEM_TEMPLATES } from '../data/items';
 import { calcDashRegenSec, isOreNodeKind, JOB_MAX_DASH_CHARGES } from '../data/balanceConfig';
 import {
   countItem,
+  EquippedActionSlot,
+  getAllActiveJobSkills,
   getDerivedStats,
   getEffectiveSkill,
   getEquippedActionSlots,
@@ -12,9 +14,11 @@ import {
 } from '../engine/gameLogic';
 import { getSubWeaponActiveSkillInfo } from '../engine/realtimeEngine';
 import { getSpriteDataUrl } from '../engine/sprites';
+import { audio } from '../engine/audio';
 import { requestMobileLandscapeFullscreen } from '../hooks/useMobileLandscape';
 import {
   ChevronRight,
+  ChevronsUpDown,
   FlaskConical,
   Hand,
   Maximize2,
@@ -39,6 +43,27 @@ interface MobileControlsProps {
   onInteract: () => void;
 }
 
+// 4-chamber circular revolver arc around the 74px ATK button, with 3 swipe-scrollable sets (12 total slots)
+const REVOLVER_SLOTS_PER_PAGE = 4;
+const REVOLVER_TOTAL_PAGES = 3;
+const REVOLVER_TOTAL_SLOTS = REVOLVER_SLOTS_PER_PAGE * REVOLVER_TOTAL_PAGES; // 12 slots across 3 scrolls
+const ATK_CENTER_X = 39; // px from right edge of combat stage
+const ATK_CENTER_Y = 39; // px from bottom edge of combat stage
+const REVOLVER_RADIUS = 94; // px from ATK center to each skill chamber center
+const REVOLVER_ANGLES_DEG = [2, 32, 62, 92]; // sweeps smoothly from left of ATK up to above ATK
+const SKILL_BTN_SIZE = 44;
+
+interface RevolverGestureState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  anchorX: number;
+  anchorY: number;
+  didDrag: boolean;
+  hasSwitched: boolean;
+  tappedEntry: EquippedActionSlot | null;
+}
+
 export const MobileControls: React.FC<MobileControlsProps> = ({
   player,
   world,
@@ -52,10 +77,182 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 }) => {
   const region = world.regions[player.regionId];
   const derived = getDerivedStats(player);
+
+  // Build up to 12 revolver action slots (3 scrolls x 4 skills):
+  // 1) All equipped action slots first, 2) Additional learned active job skills for pages 2-3
   const equippedSlots = getEquippedActionSlots(player);
-  const activeEquippedSlots = equippedSlots
-    .map((slot, idx) => ({ slot, idx }))
-    .filter((entry): entry is { slot: NonNullable<typeof entry.slot>; idx: number } => Boolean(entry.slot));
+  const revolverAllSlots: EquippedActionSlot[] = [...equippedSlots];
+  const includedSkillIds = new Set(
+    equippedSlots.filter((s) => s.kind === 'skill').map((s) => s.skill.id)
+  );
+  for (const sk of getAllActiveJobSkills(player)) {
+    if (revolverAllSlots.length >= REVOLVER_TOTAL_SLOTS) break;
+    if ((player.skillLevels?.[sk.id] || 0) > 0 && !includedSkillIds.has(sk.id)) {
+      revolverAllSlots.push({ kind: 'skill', skill: sk });
+      includedSkillIds.add(sk.id);
+    }
+  }
+
+  // Revolver cylinder state — 3 scroll pages (0, 1, 2) switched via vertical/arc swipe gesture
+  const [revolverPage, setRevolverPage] = useState(0);
+  const [dragAngleDeg, setDragAngleDeg] = useState(0);
+  const [snapOffsetDeg, setSnapOffsetDeg] = useState(0);
+  const [isSwipingRevolver, setIsSwipingRevolver] = useState(false);
+  const [revolverFlash, setRevolverFlash] = useState(false);
+  const revolverGestureRef = useRef<RevolverGestureState | null>(null);
+  const revolverSnapRafRef = useRef<number | null>(null);
+  const revolverFlashTimerRef = useRef<number | null>(null);
+  const lastWheelTsRef = useRef<number>(0);
+
+  const pageStartIndex = revolverPage * REVOLVER_SLOTS_PER_PAGE;
+  const revolverChambers = Array.from({ length: REVOLVER_SLOTS_PER_PAGE }, (_, chamberIdx) => {
+    const absoluteIndex = pageStartIndex + chamberIdx;
+    return {
+      chamberIdx,
+      slotNumber: absoluteIndex + 1,
+      slot: revolverAllSlots[absoluteIndex] ?? null,
+    };
+  });
+
+  const triggerRevolverScroll = (direction: 1 | -1) => {
+    audio.uiClick();
+    setRevolverPage((prev) => (prev + direction + REVOLVER_TOTAL_PAGES) % REVOLVER_TOTAL_PAGES);
+    setRevolverFlash(true);
+
+    // Directional entrance glide: swiping UP brings new 4 skills gliding upward from below;
+    // swiping DOWN brings previous 4 skills gliding downward from above.
+    setSnapOffsetDeg(direction === 1 ? -18 : 18);
+    if (revolverSnapRafRef.current !== null) {
+      window.cancelAnimationFrame(revolverSnapRafRef.current);
+    }
+    revolverSnapRafRef.current = window.requestAnimationFrame(() => {
+      revolverSnapRafRef.current = window.requestAnimationFrame(() => {
+        setSnapOffsetDeg(0);
+        revolverSnapRafRef.current = null;
+      });
+    });
+
+    if (revolverFlashTimerRef.current !== null) {
+      window.clearTimeout(revolverFlashTimerRef.current);
+    }
+    revolverFlashTimerRef.current = window.setTimeout(() => {
+      setRevolverFlash(false);
+      revolverFlashTimerRef.current = null;
+    }, 220);
+  };
+
+  const activateRevolverSlot = (slot: EquippedActionSlot) => {
+    if (slot.kind === 'throwable') {
+      const qty = countItem(player, slot.templateId);
+      const cd = player.throwableCd || 0;
+      if (qty > 0 && cd <= 0.05) {
+        onUseQuickSlot(slot.templateId);
+      }
+      return;
+    }
+    const sk = slot.skill;
+    const skLv = Math.max(1, getSkillLevel(player, sk.id));
+    const eff = getEffectiveSkill(sk, skLv, player);
+    const cd = player.cooldowns[sk.id] || 0;
+    const canAfford = player.mp >= eff.mpCost && player.stamina >= eff.staminaCost;
+    if (cd <= 0.05 && canAfford) {
+      onSelectSkill(sk);
+    }
+  };
+
+  const handleRevolverPointerDown = (
+    e: React.PointerEvent<Element>,
+    tappedEntry: EquippedActionSlot | null
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (revolverGestureRef.current !== null) return;
+    revolverGestureRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      anchorX: e.clientX,
+      anchorY: e.clientY,
+      didDrag: false,
+      hasSwitched: false,
+      tappedEntry,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRevolverPointerMove = (e: React.PointerEvent<Element>) => {
+    const g = revolverGestureRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    e.preventDefault();
+
+    const totalDist = Math.hypot(e.clientX - g.startX, e.clientY - g.startY);
+    if (!g.didDrag && totalDist >= 12) {
+      g.didDrag = true;
+      setIsSwipingRevolver(true);
+    }
+
+    if (!g.didDrag) return;
+
+    // Swiping UP (dy < 0) or diagonally up-right along the arc gives positive scrollMetric;
+    // Swiping DOWN (dy > 0) or diagonally down-left gives negative scrollMetric.
+    const dx = e.clientX - g.anchorX;
+    const dy = e.clientY - g.anchorY;
+    const scrollMetric = -dy + dx * 0.35;
+
+    // Smooth visual arc rotation while dragging
+    const clampedPreview = Math.max(-20, Math.min(20, scrollMetric * 0.55));
+    setDragAngleDeg(clampedPreview);
+
+    // Continuous scroll threshold: every 36px of swipe clicks cleanly to the next 4-skill set
+    if (Math.abs(scrollMetric) >= 36) {
+      const dir: 1 | -1 = scrollMetric > 0 ? 1 : -1;
+      triggerRevolverScroll(dir);
+      g.hasSwitched = true;
+      g.anchorX = e.clientX;
+      g.anchorY = e.clientY;
+      setDragAngleDeg(0);
+    }
+  };
+
+  const finishRevolverGesture = (e: React.PointerEvent<Element>, cancelled: boolean) => {
+    const g = revolverGestureRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    revolverGestureRef.current = null;
+    setIsSwipingRevolver(false);
+    setDragAngleDeg(0);
+
+    if (cancelled) return;
+
+    if (g.didDrag) {
+      // Allow quick shorter flicks (>= 18px) on release to still snap cleanly
+      if (!g.hasSwitched) {
+        const dx = e.clientX - g.anchorX;
+        const dy = e.clientY - g.anchorY;
+        const scrollMetric = -dy + dx * 0.35;
+        if (Math.abs(scrollMetric) >= 18) {
+          triggerRevolverScroll(scrollMetric > 0 ? 1 : -1);
+        }
+      }
+      return;
+    }
+
+    // Clean tap with no drag -> cast the tapped skill
+    if (g.tappedEntry) {
+      activateRevolverSlot(g.tappedEntry);
+    }
+  };
+
+  const handleRevolverWheel = (e: React.WheelEvent<Element>) => {
+    const now = Date.now();
+    if (now - lastWheelTsRef.current < 160) return;
+    if (Math.abs(e.deltaY) < 4) return;
+    lastWheelTsRef.current = now;
+    triggerRevolverScroll(e.deltaY < 0 ? 1 : -1);
+  };
 
   const subInfo = getSubWeaponActiveSkillInfo(player);
   const offhandTpl = player.equipment.subWeapon
@@ -121,6 +318,14 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         window.clearInterval(atkHoldTimerRef.current);
         atkHoldTimerRef.current = null;
       }
+      if (revolverSnapRafRef.current !== null) {
+        window.cancelAnimationFrame(revolverSnapRafRef.current);
+        revolverSnapRafRef.current = null;
+      }
+      if (revolverFlashTimerRef.current !== null) {
+        window.clearTimeout(revolverFlashTimerRef.current);
+        revolverFlashTimerRef.current = null;
+      }
     };
   }, [onMoveVector]);
 
@@ -130,7 +335,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     const rect = el.getBoundingClientRect();
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
-    const maxR = rect.width * 0.38;
+    const maxR = rect.width * 0.37;
     const dx = clientX - cx;
     const dy = clientY - cy;
     const dist = Math.hypot(dx, dy);
@@ -145,7 +350,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     setKnobOffset({ x: nx * clamped, y: ny * clamped });
 
     const mag = clamped / maxR;
-    if (mag < 0.14) {
+    if (mag < 0.13) {
       onMoveVector(0, 0);
     } else {
       onMoveVector(nx * mag, ny * mag);
@@ -181,9 +386,40 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     }, 190);
   };
 
+  // Precompute subtle SVG revolver arc geometry inside a 176x176 stage
+  const stageSize = 176;
+  const svgAtkCx = stageSize - ATK_CENTER_X;
+  const svgAtkCy = stageSize - ATK_CENTER_Y;
+  const polarToSvg = (radius: number, deg: number) => {
+    const rad = (deg * Math.PI) / 180;
+    return {
+      x: svgAtkCx - radius * Math.cos(rad),
+      y: svgAtkCy - radius * Math.sin(rad),
+    };
+  };
+
+  const trackStart = polarToSvg(REVOLVER_RADIUS, REVOLVER_ANGLES_DEG[0] - 4);
+  const trackEnd = polarToSvg(REVOLVER_RADIUS, REVOLVER_ANGLES_DEG[3] + 4);
+
+  // Outer-edge 3-scroll visual indicator (non-button; shows active page 1 / 2 / 3 along the arc)
+  const indicatorRadius = REVOLVER_RADIUS + 31;
+  const indicatorSegments: [number, number][] = [
+    [22, 37], // Scroll 1 (bottom-most arc segment)
+    [41, 56], // Scroll 2 (middle arc segment)
+    [60, 75], // Scroll 3 (top-most arc segment)
+  ];
+
+  // Visual swipe badge right outside the 3 segments (pure visual/drag hint, NOT a click button)
+  const hintRad = (48.5 * Math.PI) / 180;
+  const hintRadius = REVOLVER_RADIUS + 46;
+  const hintRight = ATK_CENTER_X + hintRadius * Math.cos(hintRad) - 14;
+  const hintBottom = ATK_CENTER_Y + hintRadius * Math.sin(hintRad) - 14;
+
+  const visualAngleOffset = dragAngleDeg + snapOffsetDeg;
+
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
-      {/* === BOTTOM-LEFT: Low-Profile Translucent Joystick + Side-Tucked 1-Tap Quick Potion === */}
+      {/* === BOTTOM-LEFT: Enlarged Mobile-Legends-Style 360° Joystick + Side-Tucked Quick Potion === */}
       <div
         className="fixed flex items-end gap-2.5 pointer-events-none"
         style={{
@@ -191,7 +427,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           bottom: 'max(12px, env(safe-area-inset-bottom))',
         }}
       >
-        {/* Translucent 360° Touch Joystick (94px — low-profile & brightens on touch) */}
+        {/* Enlarged 114px Translucent Analog Thumbstick */}
         <div
           ref={joyBaseRef}
           onPointerDown={(e) => {
@@ -220,27 +456,36 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             if (joyPointerIdRef.current !== e.pointerId) return;
             resetJoystick();
           }}
-          className={`pointer-events-auto touch-game-surface relative w-[94px] h-[94px] rounded-full border-2 flex items-center justify-center transition-opacity transition-colors ${
+          className={`pointer-events-auto touch-game-surface relative w-[114px] h-[114px] rounded-full border-2 flex items-center justify-center transition-opacity transition-colors ${
             joyActive
-              ? 'bg-[#1a140d]/70 border-amber-400/80 opacity-100 shadow-[0_0_16px_rgba(245,158,11,0.2)]'
-              : 'bg-[#120e0b]/42 border-[#6e563a]/55 opacity-75'
+              ? 'bg-[#1a140d]/72 border-amber-400/85 opacity-100 shadow-[0_0_22px_rgba(245,158,11,0.24)]'
+              : 'bg-[#120e0b]/42 border-[#755b3c]/55 opacity-78'
           }`}
         >
-          <div className="pointer-events-none absolute inset-3 rounded-full border border-[#6b5336]/25" />
+          {/* Subtle inner compass ring & cardinal ticks */}
+          <div className="pointer-events-none absolute inset-3.5 rounded-full border border-[#7c6140]/30" />
+          <div className="pointer-events-none absolute top-1.5 left-1/2 -translate-x-1/2 w-1 h-1.5 rounded-full bg-[#b89768]/45" />
+          <div className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 w-1 h-1.5 rounded-full bg-[#b89768]/45" />
+          <div className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 w-1.5 h-1 rounded-full bg-[#b89768]/45" />
+          <div className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 w-1.5 h-1 rounded-full bg-[#b89768]/45" />
+
+          {/* Sculpted 46px Thumb Knob */}
           <div
-            className={`pointer-events-none w-10 h-10 rounded-full border-2 shadow-lg transition-colors ${
+            className={`pointer-events-none w-[46px] h-[46px] rounded-full border-2 shadow-lg transition-colors flex items-center justify-center ${
               joyActive
-                ? 'bg-gradient-to-b from-[#d9a24b] to-[#8c5d1f] border-[#fef3d6]'
-                : 'bg-gradient-to-b from-[#453524]/90 to-[#261c13]/90 border-[#8c6e49]/80'
+                ? 'bg-gradient-to-b from-[#e3ad53] to-[#8c5d1f] border-[#fef3d6]'
+                : 'bg-gradient-to-b from-[#4c3a27]/90 to-[#261c13]/90 border-[#96764f]/80'
             }`}
             style={{
               transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
             }}
-          />
+          >
+            <div className="w-4 h-4 rounded-full border border-[#fef3d6]/25 bg-black/15" />
+          </div>
         </div>
 
         {/* Compact Quick-Consumable Dock beside Joystick (1-Tap Primary + Expandable 4-Slot Tray) */}
-        <div className="pointer-events-auto flex items-center gap-1.5 mb-1">
+        <div className="pointer-events-auto flex items-center gap-1.5 mb-1.5">
           {!potionsOpen ? (
             <div className="flex items-center gap-1">
               <button
@@ -344,13 +589,13 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         </div>
       </div>
 
-      {/* === CONTEXTUAL INTERACT PROMPT (Appears cleanly above right thumb ONLY when near NPC/Chest/Resource) === */}
+      {/* === CONTEXTUAL INTERACT PROMPT (Cleanly above the top of the Revolver Arc ONLY when near NPC/Chest/Node) === */}
       {hasNearbyInteract && (
         <div
           className="fixed pointer-events-auto"
           style={{
             right: 'max(14px, env(safe-area-inset-right))',
-            bottom: 'max(132px, calc(env(safe-area-inset-bottom) + 122px))',
+            bottom: 'max(176px, calc(env(safe-area-inset-bottom) + 168px))',
           }}
         >
           <button
@@ -360,7 +605,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               e.stopPropagation();
               onInteract();
             }}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-[#2f200e]/92 border border-amber-400 text-amber-100 shadow-[0_4px_18px_rgba(245,158,11,0.35)] active:scale-95 transition-transform"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#2f200e]/92 border border-amber-400 text-amber-100 shadow-[0_4px_18px_rgba(245,158,11,0.35)] active:scale-95 transition-transform"
           >
             {nearbyRes ? (
               nearbyResIsOre ? (
@@ -376,171 +621,311 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         </div>
       )}
 
-      {/* === BOTTOM-RIGHT: Unboxed Translucent Skill Buttons + Ergonomic ATK / Dash / Sub Arc === */}
+      {/* === SEPARATED DEDICATED DOCK: Sub-Weapon + Dash (Outside Revolver Rotation, Mobile-Legends Battle-Spell Style) === */}
       <div
-        className="fixed flex items-end gap-2 pointer-events-none"
+        className="fixed flex items-center gap-2 pointer-events-auto"
         style={{
-          right: 'max(14px, env(safe-area-inset-right))',
-          bottom: 'max(12px, env(safe-area-inset-bottom))',
+          right: 'max(182px, calc(env(safe-area-inset-right) + 170px))',
+          bottom: 'max(14px, env(safe-area-inset-bottom))',
         }}
       >
-        {/* Floating Equipped Skills Only (no heavy box background, no empty filler tiles) */}
-        {activeEquippedSlots.length > 0 && (
-          <div
-            className={`pointer-events-auto grid gap-1.5 mb-0.5 ${
-              activeEquippedSlots.length <= 2
-                ? 'grid-cols-2'
-                : activeEquippedSlots.length <= 4
-                  ? 'grid-cols-2'
-                  : 'grid-cols-3'
-            }`}
-          >
-            {activeEquippedSlots.map(({ slot, idx }) => {
-              if (slot.kind === 'throwable') {
-                const tpl = ITEM_TEMPLATES[slot.templateId];
-                const qty = countItem(player, slot.templateId);
-                const cd = player.throwableCd || 0;
-                const disabled = qty <= 0 || cd > 0.05;
-                return (
-                  <button
-                    key={`throw_${slot.templateId}_${idx}`}
-                    type="button"
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (!disabled) onUseQuickSlot(slot.templateId);
-                    }}
-                    className={`relative w-10 h-10 rounded-full border flex flex-col items-center justify-center overflow-hidden shadow-md active:scale-95 transition-transform ${
-                      disabled
-                        ? 'bg-[#120e0b]/60 border-[#2e2419] opacity-45'
-                        : 'bg-[#152217]/82 border-emerald-500/75'
-                    }`}
-                  >
-                    {tpl ? (
-                      <img src={getSpriteDataUrl(tpl.spriteKey)} alt={tpl.name} className="w-5 h-5 pixelated" />
-                    ) : (
-                      <FlaskConical className="w-4 h-4 text-emerald-300" />
-                    )}
-                    <span className="text-[7.5px] font-mono-num font-bold text-emerald-200 leading-none">
-                      x{qty}
-                    </span>
-                    {cd > 0.05 && (
-                      <div className="absolute inset-0 bg-black/72 flex items-center justify-center font-mono-num text-[10px] font-bold text-amber-300">
-                        {cd.toFixed(0)}s
-                      </div>
-                    )}
-                  </button>
-                );
-              }
-
-              const sk = slot.skill;
-              const skLv = Math.max(1, getSkillLevel(player, sk.id));
-              const eff = getEffectiveSkill(sk, skLv, player);
-              const cd = player.cooldowns[sk.id] || 0;
-              const onCd = cd > 0.05;
-              const canAfford = player.mp >= eff.mpCost && player.stamina >= eff.staminaCost;
-              const disabled = onCd || !canAfford;
-
-              return (
-                <button
-                  key={sk.id}
-                  type="button"
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (!disabled) onSelectSkill(sk);
-                  }}
-                  className={`relative w-10 h-10 rounded-full border flex flex-col items-center justify-center px-1 overflow-hidden shadow-md active:scale-95 transition-transform ${
-                    disabled
-                      ? 'bg-[#120e0b]/65 border-[#33271b] opacity-55'
-                      : 'bg-[#1b140e]/82 border-[#6e5435]'
-                  }`}
-                  style={!disabled ? { borderColor: sk.color || '#d4a24c' } : undefined}
-                >
-                  <span className="text-[8.5px] font-bold text-[#f7ebd4] leading-tight text-center truncate max-w-[34px]">
-                    {sk.name.split(' ')[0]}
-                  </span>
-                  {eff.mpCost > 0 && (
-                    <span className="font-mono-num text-[7.5px] text-sky-300 leading-none">
-                      {eff.mpCost}
-                    </span>
-                  )}
-                  {onCd && (
-                    <div className="absolute inset-0 bg-black/75 flex items-center justify-center font-mono-num text-[10px] font-bold text-amber-300">
-                      {cd >= 10 ? `${Math.ceil(cd)}` : cd.toFixed(1)}
-                    </div>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Primary Right-Thumb Cluster: Dash + Sub-Weapon + Big Forged ATK */}
-        <div className="pointer-events-auto relative w-[108px] h-[106px]">
-          {/* Dash Button (Left of ATK) */}
+        {/* Dedicated Sub-Weapon Button (Fixed position, never rotates with skill wheel) */}
+        {subInfo.available && (
           <button
             type="button"
             onPointerDown={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              onDash();
+              if (!onSubCd) onSubWeaponSkill();
             }}
-            className={`absolute left-0 bottom-1 w-10 h-10 rounded-full border-2 flex flex-col items-center justify-center shadow-lg active:scale-95 transition-transform ${
-              curDashCharges > 0
-                ? 'bg-[#11222f]/85 border-cyan-400/80 text-cyan-200'
-                : 'bg-[#120e0b]/70 border-[#33271b] text-[#7a6955] opacity-70'
+            aria-label="Sub-Weapon Skill"
+            className={`relative w-[46px] h-[46px] rounded-full border-2 flex flex-col items-center justify-center shadow-lg overflow-hidden active:scale-95 transition-transform ${
+              onSubCd
+                ? 'bg-[#120e0b]/82 border-[#3d3023] opacity-75'
+                : 'bg-[#132233]/88 border-sky-400/85 text-sky-200 shadow-[0_4px_14px_rgba(56,189,248,0.2)]'
             }`}
           >
-            <Wind className="w-3.5 h-3.5" />
-            <span className="font-mono-num text-[7.5px] font-bold leading-none mt-0.5">
-              {curDashCharges > 0 ? `${curDashCharges}/${maxDashCharges}` : `${dashRegenRem.toFixed(1)}s`}
+            {offhandTpl ? (
+              <img
+                src={getSpriteDataUrl(offhandTpl.spriteKey)}
+                alt={offhandTpl.name}
+                className="w-5 h-5 pixelated"
+              />
+            ) : (
+              <Shield className="w-4 h-4 text-sky-300" />
+            )}
+            <span className="font-mono-num text-[7px] font-bold tracking-wider text-sky-200/90 leading-none mt-0.5">
+              SUB
             </span>
+            {onSubCd && (
+              <div className="absolute inset-0 bg-black/75 flex items-center justify-center font-mono-num text-[10px] font-bold text-sky-200">
+                {subCd.toFixed(1)}
+              </div>
+            )}
           </button>
+        )}
 
-          {/* Sub-Weapon Button (Above-Left of ATK — only bright if sub-weapon skill available) */}
-          {subInfo.available && (
+        {/* Dedicated Dash Button (Fixed position, never rotates with skill wheel) */}
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onDash();
+          }}
+          aria-label="Dash"
+          className={`relative w-[46px] h-[46px] rounded-full border-2 flex flex-col items-center justify-center shadow-lg active:scale-95 transition-transform ${
+            curDashCharges > 0
+              ? 'bg-[#102533]/88 border-cyan-400/85 text-cyan-200 shadow-[0_4px_14px_rgba(34,211,238,0.2)]'
+              : 'bg-[#120e0b]/72 border-[#33271b] text-[#7a6955] opacity-70'
+          }`}
+        >
+          <Wind className="w-4 h-4" />
+          <span className="font-mono-num text-[8px] font-bold leading-none mt-0.5">
+            {curDashCharges > 0 ? `${curDashCharges}/${maxDashCharges}` : `${dashRegenRem.toFixed(1)}s`}
+          </span>
+        </button>
+      </div>
+
+      {/* === BOTTOM-RIGHT: Swipe-Scrollable 4-Slot Revolver Wheel (3 Scrolls) + Enlarged 74px Forged ATK === */}
+      <div
+        className="fixed pointer-events-none"
+        onWheel={handleRevolverWheel}
+        style={{
+          right: 'max(12px, env(safe-area-inset-right))',
+          bottom: 'max(10px, env(safe-area-inset-bottom))',
+          width: `${stageSize}px`,
+          height: `${stageSize}px`,
+        }}
+      >
+        {/* Curved Revolver Arc Track + Invisible Curved Swipe Hit-Band (Swipe up/down anywhere on the arc!) */}
+        <svg
+          width={stageSize}
+          height={stageSize}
+          viewBox={`0 0 ${stageSize} ${stageSize}`}
+          className="pointer-events-none absolute inset-0 overflow-visible"
+        >
+          {/* Wide curved swipe-only touch surface along the revolver ring (does not touch ATK or map) */}
+          <path
+            d={`M ${trackStart.x.toFixed(1)} ${trackStart.y.toFixed(1)} A ${REVOLVER_RADIUS} ${REVOLVER_RADIUS} 0 0 1 ${trackEnd.x.toFixed(1)} ${trackEnd.y.toFixed(1)}`}
+            fill="none"
+            stroke="transparent"
+            strokeWidth={56}
+            strokeLinecap="round"
+            style={{ pointerEvents: 'stroke', touchAction: 'none' }}
+            onPointerDown={(e) => handleRevolverPointerDown(e, null)}
+            onPointerMove={handleRevolverPointerMove}
+            onPointerUp={(e) => finishRevolverGesture(e, false)}
+            onPointerCancel={(e) => finishRevolverGesture(e, true)}
+          />
+
+          {/* Visible Decorative Revolver Rail */}
+          <path
+            d={`M ${trackStart.x.toFixed(1)} ${trackStart.y.toFixed(1)} A ${REVOLVER_RADIUS} ${REVOLVER_RADIUS} 0 0 1 ${trackEnd.x.toFixed(1)} ${trackEnd.y.toFixed(1)}`}
+            fill="none"
+            stroke={
+              isSwipingRevolver || revolverFlash
+                ? 'rgba(251, 191, 36, 0.85)'
+                : 'rgba(212, 162, 76, 0.28)'
+            }
+            strokeWidth={isSwipingRevolver || revolverFlash ? 2.5 : 1.5}
+            strokeDasharray="5 5"
+            className="transition-all duration-150"
+          />
+
+          {/* Outer 3-Scroll Indicator Segments (Visual indicator for Scroll 1 / 2 / 3) */}
+          {indicatorSegments.map(([segStartDeg, segEndDeg], idx) => {
+            const p1 = polarToSvg(indicatorRadius, segStartDeg);
+            const p2 = polarToSvg(indicatorRadius, segEndDeg);
+            const isActive = revolverPage === idx;
+            return (
+              <path
+                key={`scroll_seg_${idx}`}
+                d={`M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} A ${indicatorRadius} ${indicatorRadius} 0 0 1 ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`}
+                fill="none"
+                stroke={isActive ? '#fbbf24' : 'rgba(184, 151, 104, 0.32)'}
+                strokeWidth={isActive ? 3.5 : 2}
+                strokeLinecap="round"
+                className="transition-all duration-200"
+              />
+            );
+          })}
+        </svg>
+
+        {/* Subtle Non-Button Scroll Indicator Badge (Shows current 1/3, 2/3, 3/3 + swipe-up/down cue; also swipeable!) */}
+        <div
+          onPointerDown={(e) => handleRevolverPointerDown(e, null)}
+          onPointerMove={handleRevolverPointerMove}
+          onPointerUp={(e) => finishRevolverGesture(e, false)}
+          onPointerCancel={(e) => finishRevolverGesture(e, true)}
+          style={{
+            right: `${hintRight.toFixed(1)}px`,
+            bottom: `${hintBottom.toFixed(1)}px`,
+            touchAction: 'none',
+          }}
+          className={`pointer-events-auto absolute w-7 h-7 rounded-full border flex flex-col items-center justify-center transition-colors ${
+            isSwipingRevolver || revolverFlash
+              ? 'bg-[#2a1d0f]/92 border-amber-400 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+              : 'bg-[#120e0b]/68 border-[#6e5435]/65 text-[#cbbba0]'
+          }`}
+        >
+          <ChevronsUpDown className="w-3 h-3 text-amber-300 leading-none" />
+          <span className="font-mono-num text-[7.5px] font-extrabold leading-none">
+            {revolverPage + 1}/{REVOLVER_TOTAL_PAGES}
+          </span>
+        </div>
+
+        {/* 4 Circular Revolver Skill Chambers (Tap to cast | Swipe up/down to scroll 4 slots across 3 sets) */}
+        {revolverChambers.map(({ chamberIdx, slotNumber, slot }) => {
+          const effDeg = REVOLVER_ANGLES_DEG[chamberIdx] + visualAngleOffset;
+          const rad = (effDeg * Math.PI) / 180;
+          const rightPos = ATK_CENTER_X + REVOLVER_RADIUS * Math.cos(rad) - SKILL_BTN_SIZE / 2;
+          const bottomPos = ATK_CENTER_Y + REVOLVER_RADIUS * Math.sin(rad) - SKILL_BTN_SIZE / 2;
+
+          // Smooth CSS transition when snapping into place; instant 1:1 follow while dragging
+          const motionClass = isSwipingRevolver
+            ? ''
+            : 'transition-[right,bottom,transform,opacity] duration-200 ease-out';
+
+          if (!slot) {
+            return (
+              <div
+                key={`empty_chamber_${chamberIdx}_${revolverPage}`}
+                onPointerDown={(e) => handleRevolverPointerDown(e, null)}
+                onPointerMove={handleRevolverPointerMove}
+                onPointerUp={(e) => finishRevolverGesture(e, false)}
+                onPointerCancel={(e) => finishRevolverGesture(e, true)}
+                style={{
+                  right: `${rightPos.toFixed(1)}px`,
+                  bottom: `${bottomPos.toFixed(1)}px`,
+                  width: `${SKILL_BTN_SIZE}px`,
+                  height: `${SKILL_BTN_SIZE}px`,
+                  touchAction: 'none',
+                }}
+                className={`pointer-events-auto absolute rounded-full border border-dashed border-[#5c462e]/60 bg-[#120e0b]/45 flex flex-col items-center justify-center ${motionClass}`}
+              >
+                <span className="font-mono-num text-[9px] font-bold text-[#7c6952] leading-none">
+                  {slotNumber}
+                </span>
+              </div>
+            );
+          }
+
+          if (slot.kind === 'throwable') {
+            const tpl = ITEM_TEMPLATES[slot.templateId];
+            const qty = countItem(player, slot.templateId);
+            const cd = player.throwableCd || 0;
+            const disabled = qty <= 0 || cd > 0.05;
+            return (
+              <button
+                key={`throw_${slot.templateId}_${slotNumber}`}
+                type="button"
+                onPointerDown={(e) => handleRevolverPointerDown(e, slot)}
+                onPointerMove={handleRevolverPointerMove}
+                onPointerUp={(e) => finishRevolverGesture(e, false)}
+                onPointerCancel={(e) => finishRevolverGesture(e, true)}
+                style={{
+                  right: `${rightPos.toFixed(1)}px`,
+                  bottom: `${bottomPos.toFixed(1)}px`,
+                  width: `${SKILL_BTN_SIZE}px`,
+                  height: `${SKILL_BTN_SIZE}px`,
+                  touchAction: 'none',
+                }}
+                className={`pointer-events-auto absolute rounded-full border-2 flex flex-col items-center justify-center overflow-hidden shadow-md active:scale-95 ${motionClass} ${
+                  disabled
+                    ? 'bg-[#120e0b]/65 border-[#2e2419] opacity-45'
+                    : 'bg-[#152217]/88 border-emerald-400/80'
+                }`}
+              >
+                <span className="absolute top-0.5 font-mono-num text-[7px] font-bold text-emerald-300/75 leading-none">
+                  {slotNumber}
+                </span>
+                {tpl ? (
+                  <img src={getSpriteDataUrl(tpl.spriteKey)} alt={tpl.name} className="w-5 h-5 pixelated mt-1" />
+                ) : (
+                  <FlaskConical className="w-4 h-4 text-emerald-300 mt-1" />
+                )}
+                <span className="text-[7.5px] font-mono-num font-bold text-emerald-200 leading-none">
+                  x{qty}
+                </span>
+                {cd > 0.05 && (
+                  <div className="absolute inset-0 bg-black/75 flex items-center justify-center font-mono-num text-[10px] font-bold text-amber-300">
+                    {cd.toFixed(0)}s
+                  </div>
+                )}
+              </button>
+            );
+          }
+
+          const sk = slot.skill;
+          const skLv = Math.max(1, getSkillLevel(player, sk.id));
+          const eff = getEffectiveSkill(sk, skLv, player);
+          const cd = player.cooldowns[sk.id] || 0;
+          const onCd = cd > 0.05;
+          const canAfford = player.mp >= eff.mpCost && player.stamina >= eff.staminaCost;
+          const disabled = onCd || !canAfford;
+
+          return (
             <button
+              key={`${sk.id}_${slotNumber}`}
               type="button"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (!onSubCd) onSubWeaponSkill();
+              onPointerDown={(e) => handleRevolverPointerDown(e, slot)}
+              onPointerMove={handleRevolverPointerMove}
+              onPointerUp={(e) => finishRevolverGesture(e, false)}
+              onPointerCancel={(e) => finishRevolverGesture(e, true)}
+              style={{
+                right: `${rightPos.toFixed(1)}px`,
+                bottom: `${bottomPos.toFixed(1)}px`,
+                width: `${SKILL_BTN_SIZE}px`,
+                height: `${SKILL_BTN_SIZE}px`,
+                borderColor: !disabled ? sk.color || '#d4a24c' : undefined,
+                touchAction: 'none',
               }}
-              className={`absolute right-2 top-0 w-10 h-10 rounded-full border-2 flex flex-col items-center justify-center shadow-lg overflow-hidden active:scale-95 transition-transform ${
-                onSubCd
-                  ? 'bg-[#120e0b]/82 border-[#3d3023] opacity-75'
-                  : 'bg-[#152232]/85 border-sky-400/80 text-sky-200'
+              className={`pointer-events-auto absolute rounded-full border-2 flex flex-col items-center justify-center px-1 overflow-hidden shadow-[0_4px_12px_rgba(0,0,0,0.65)] active:scale-95 ${motionClass} ${
+                disabled
+                  ? 'bg-[#120e0b]/70 border-[#33271b] opacity-55'
+                  : 'bg-[#1b140e]/88 border-[#6e5435]'
               }`}
             >
-              {offhandTpl ? (
-                <img src={getSpriteDataUrl(offhandTpl.spriteKey)} alt={offhandTpl.name} className="w-5 h-5 pixelated" />
-              ) : (
-                <Shield className="w-4 h-4 text-sky-300" />
+              <span className="absolute top-0.5 font-mono-num text-[7px] font-bold text-[#bfa98c]/80 leading-none">
+                {slotNumber}
+              </span>
+              <span className="text-[8.5px] font-bold text-[#f7ebd4] leading-tight text-center truncate max-w-[36px] mt-1">
+                {sk.name.split(' ')[0]}
+              </span>
+              {eff.mpCost > 0 && (
+                <span className="font-mono-num text-[7.5px] text-sky-300 leading-none">
+                  {eff.mpCost}
+                </span>
               )}
-              {onSubCd && (
-                <div className="absolute inset-0 bg-black/75 flex items-center justify-center font-mono-num text-[9.5px] font-bold text-sky-200">
-                  {subCd.toFixed(1)}
+              {onCd && (
+                <div className="absolute inset-0 bg-black/75 flex items-center justify-center font-mono-num text-[10px] font-bold text-amber-300">
+                  {cd >= 10 ? `${Math.ceil(cd)}` : cd.toFixed(1)}
                 </div>
               )}
             </button>
-          )}
+          );
+        })}
 
-          {/* Primary Forged ATK Button (Hold to Auto-Attack) */}
-          <button
-            type="button"
-            onPointerDown={startAtkHold}
-            onPointerUp={stopAtkHold}
-            onPointerCancel={stopAtkHold}
-            onPointerLeave={stopAtkHold}
-            className="touch-game-surface absolute right-0 bottom-0 w-[60px] h-[60px] rounded-full border-2 border-[#f5d78e] bg-gradient-to-b from-[#d99d3e] via-[#a86d1f] to-[#5c390f] shadow-[0_6px_20px_rgba(0,0,0,0.72)] flex flex-col items-center justify-center active:scale-95 transition-transform"
-          >
-            <Swords className="w-5 h-5 text-[#fef6e4] drop-shadow" />
-            <span className="text-[8.5px] font-display font-extrabold tracking-wider text-[#fef6e4] leading-none mt-0.5">
-              ATK
-            </span>
-          </button>
-        </div>
+        {/* Enlarged 74px Forged Primary ATK Button (Hold to Auto-Attack) */}
+        <button
+          type="button"
+          onPointerDown={startAtkHold}
+          onPointerUp={stopAtkHold}
+          onPointerCancel={stopAtkHold}
+          onPointerLeave={stopAtkHold}
+          style={{
+            right: `${ATK_CENTER_X - 37}px`,
+            bottom: `${ATK_CENTER_Y - 37}px`,
+          }}
+          className="pointer-events-auto touch-game-surface absolute w-[74px] h-[74px] rounded-full border-[2.5px] border-[#f7dda0] bg-gradient-to-b from-[#e0a242] via-[#ab6f1f] to-[#59360c] shadow-[0_6px_24px_rgba(0,0,0,0.78),0_0_16px_rgba(245,158,11,0.22)] flex flex-col items-center justify-center active:scale-95 transition-transform"
+        >
+          <div className="pointer-events-none absolute inset-1 rounded-full border border-[#fef3d6]/30" />
+          <Swords className="w-6 h-6 text-[#fef6e4] drop-shadow" />
+          <span className="text-[9.5px] font-display font-extrabold tracking-widest text-[#fef6e4] leading-none mt-0.5 drop-shadow">
+            ATK
+          </span>
+        </button>
       </div>
     </div>
   );
